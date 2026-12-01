@@ -35,6 +35,15 @@ while (line := f.readline().rstrip("\n")) != "E":
     lines.append(line)
 assert any(l.startswith("X /") for l in lines), lines
 assert any(l.startswith("I ") for l in lines), lines
+# Memory modules and containers' traffic: answered (empty without tables
+# or containers), never refused as unknown.
+for request in ("d", "n"):
+    f.write(request + "\n")
+    f.flush()
+    lines = []
+    while (line := f.readline().rstrip("\n")) != "E":
+        lines.append(line)
+    assert not any(l.startswith("X ") for l in lines), (request, lines)
 EOF
 python3 /tmp/ask.py
 test "$(su nobody -s /bin/sh -c 'python3 /tmp/ask.py greeting')" = "X denied"
