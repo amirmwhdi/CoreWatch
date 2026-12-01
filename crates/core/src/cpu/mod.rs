@@ -64,6 +64,9 @@ pub struct CpuCollector {
     topology: Arc<Topology>,
     prev: StatTimes,
     rapl: rapl::Reader,
+    /// Power sensors of the processor in hwmon (`power*_input`), for
+    /// machines without RAPL (ARM boards, zenpower); found once.
+    hwmon_power: Option<Vec<std::path::PathBuf>>,
 }
 
 impl CpuCollector {
@@ -79,6 +82,7 @@ impl CpuCollector {
             topology,
             prev,
             rapl: rapl::Reader::new(root),
+            hwmon_power: None,
         })
     }
 
@@ -131,6 +135,13 @@ impl Collector for CpuCollector {
             .collect();
 
         let power = self.rapl.read(root);
+        let mut power_w = power.package_w();
+        if power_w.is_none() && !power.needs_root {
+            let sensors = self
+                .hwmon_power
+                .get_or_insert_with(|| hwmon_power_sensors(root));
+            power_w = read_hwmon_power(sensors);
+        }
         out.cpu = Some(CpuSample {
             info: Arc::clone(&self.info),
             topology: Arc::clone(&self.topology),
@@ -138,11 +149,70 @@ impl Collector for CpuCollector {
             steal: now.total.steal_since(&self.prev.total),
             cores,
             pressure: pressure::read(root, Resource::Cpu),
-            power_w: power.package_w(),
+            power_w,
             power_needs_root: power.needs_root,
-            power_counters: power.needs_root || power.zones.iter().any(|(z, _)| z.is_package()),
+            power_counters: power.needs_root
+                || power.zones.iter().any(|(z, _)| z.is_package())
+                || self.hwmon_power.as_ref().is_some_and(|s| !s.is_empty()),
         });
         self.prev = now;
         Ok(())
     }
+}
+
+/// The processor's power sensors in hwmon: zenpower's core and SoC rails
+/// (`SVI2_P_Core`, `SVI2_P_SoC`), and on ARM boards sensors labeled for
+/// the processor (SCMI's `CPU`, `big`, `little`).
+fn hwmon_power_sensors(root: &SysRoot) -> Vec<std::path::PathBuf> {
+    let Ok(chips) = std::fs::read_dir(root.sys_path("class/hwmon")) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for chip in chips.flatten() {
+        let dir = chip.path();
+        let name = std::fs::read_to_string(dir.join("name")).unwrap_or_default();
+        let name = name.trim();
+        // Graphics cards and batteries report power too: not the processor's.
+        if matches!(name, "amdgpu" | "nouveau" | "i915" | "xe" | "radeon")
+            || name.starts_with("BAT")
+        {
+            continue;
+        }
+        for n in 1..=16 {
+            let input = dir.join(format!("power{n}_input"));
+            if !input.exists() {
+                continue;
+            }
+            let label = std::fs::read_to_string(dir.join(format!("power{n}_label")))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let label = label.trim();
+            let cpu = if name == "zenpower" {
+                label.contains("core") || label.contains("soc")
+            } else {
+                label.starts_with("cpu")
+                    || label.contains("big")
+                    || label.contains("little")
+                    || label == "soc"
+            };
+            if cpu {
+                found.push(input);
+            }
+        }
+    }
+    found
+}
+
+/// The sensors' sum in watts (they report microwatts).
+fn read_hwmon_power(sensors: &[std::path::PathBuf]) -> Option<f32> {
+    let mut total = None;
+    for path in sensors {
+        if let Some(uw) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+        {
+            *total.get_or_insert(0.0) += uw as f32 / 1e6;
+        }
+    }
+    total
 }

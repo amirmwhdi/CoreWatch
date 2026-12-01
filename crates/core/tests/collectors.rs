@@ -1803,3 +1803,30 @@ fn a_containers_traffic_is_found_by_its_namespace() {
     // The same through the service.
     assert_eq!(service(&root).namespaces().unwrap(), found);
 }
+
+#[test]
+fn an_arm_board_reports_processor_power_through_hwmon() {
+    let t = Tree::new("arm-power");
+    t.write(
+        "proc/stat",
+        "cpu  1 0 1 10 0 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0 0 0\n",
+    );
+    t.write("proc/cpuinfo", "processor\t: 0\nCPU part\t: 0xd0b\n");
+    let h = "sys/class/hwmon/hwmon0";
+    t.write(&format!("{h}/name"), "scmi_sensors\n");
+    t.write(&format!("{h}/power1_label"), "big cluster\n");
+    t.write(&format!("{h}/power1_input"), "1500000\n");
+    t.write(&format!("{h}/power2_label"), "little cluster\n");
+    t.write(&format!("{h}/power2_input"), "500000\n");
+    t.write(&format!("{h}/power3_label"), "GPU\n");
+    t.write(&format!("{h}/power3_input"), "900000\n");
+    let root = t.root();
+    let mut cpu = CpuCollector::new(&root)
+        .unwrap()
+        .with_rapl(corewatch_core::helper::rapl::Reader::with_service(None));
+    let mut snap = Snapshot::new();
+    cpu.collect(&root, &mut snap).unwrap();
+    let cpu = snap.cpu.unwrap();
+    assert_eq!(cpu.power_w, Some(2.0));
+    assert!(cpu.power_counters);
+}
