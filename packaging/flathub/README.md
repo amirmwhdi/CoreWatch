@@ -54,3 +54,17 @@ passes.
 
 The screenshots in the metainfo file point at the release tag, so they
 appear only once the tag is pushed.
+
+## The host permission
+
+The manifest asks for `--talk-name=org.freedesktop.Flatpak`, which lets the
+app run commands on the host (`flatpak-spawn --host`), and software centers
+show it as full access to the system. Corewatch needs it for one thing: the
+sandbox has its own process namespace, so the host's processes (their
+names, CPU and memory, and ending or pausing one) can only be read and
+acted on from outside. It runs two fixed shell scripts there
+(`crates/core/src/process/source.rs` and `details.rs`), with no input
+from the network or from other apps. Say this in the submission. If
+Flathub's reviewers refuse it, the alternative is a manifest without the
+permission, whose Processes page lists only the sandbox's own processes;
+every other page works without it.

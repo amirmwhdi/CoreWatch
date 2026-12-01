@@ -19,11 +19,13 @@ BuildRequires:  blueprint-compiler
 BuildRequires:  pkgconfig(gtk4) >= 4.14
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  desktop-file-utils
-BuildRequires:  appstream
+# The same spec builds on Fedora and openSUSE: files and pkgconfig names,
+# not package names, where the two differ (appstream / AppStream).
+BuildRequires:  /usr/bin/appstreamcli
 BuildRequires:  systemd-rpm-macros
 
-Requires:       gtk4 >= 4.14
-Requires:       libadwaita >= 1.5
+# GTK and libadwaita come in through rpm's automatic library
+# dependencies, under each distribution's own package names.
 # pkexec, to turn the system service on from Preferences.
 Recommends:     polkit
 

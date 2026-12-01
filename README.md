@@ -229,7 +229,7 @@ for x86_64 and aarch64 (the Arch package is x86_64 only):
 | --- | --- |
 | `.flatpak` | Any distribution with Flatpak |
 | `.deb` | Ubuntu 24.04 LTS and newer and the distributions built on it (Linux Mint 22, Pop!_OS 24.04), Debian 13 and newer |
-| `.rpm` | Fedora |
+| `.rpm` | Fedora (the spec in `packaging/rpm` builds on openSUSE too) |
 | `.pkg.tar.zst` | Arch Linux and its derivatives |
 | `.AppImage` | Any distribution with GTK 4.14 and libadwaita 1.5 or newer installed |
 
