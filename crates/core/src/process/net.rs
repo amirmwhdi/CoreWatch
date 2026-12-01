@@ -6,6 +6,10 @@
 //! socket. The difference between two dumps, summed per process, is its
 //! speed. UDP (and so QUIC) has no such counters and is not included, and
 //! without root only the user's own processes can be matched to sockets.
+//!
+//! The dump sees only this network namespace's sockets. A container has a
+//! namespace of its own: all its traffic (its interfaces' counters, from
+//! `/proc/<pid>/net/dev`) is given to its first process.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -374,9 +378,155 @@ impl NetTracker {
     }
 }
 
+/// The traffic of a network namespace other than the machine's (a
+/// container's): all its interfaces but loopback, together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Namespace {
+    /// The namespace's inode (`net:[4026532401]`).
+    pub id: u64,
+    /// Its first process, which its traffic is given to.
+    pub pid: u32,
+    pub bytes: SocketBytes,
+}
+
+/// `net:[4026531840]` → 4026531840.
+fn namespace_id(link: &std::path::Path) -> Option<u64> {
+    link.to_str()?
+        .strip_prefix("net:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// The machine's own network namespace: PID 1's, or this process's when
+/// PID 1's cannot be read.
+fn host_namespace(root: &crate::SysRoot) -> Option<u64> {
+    ["1/ns/net", "self/ns/net"]
+        .iter()
+        .find_map(|p| namespace_id(&std::fs::read_link(root.proc_path(p)).ok()?))
+}
+
+/// Every other network namespace that a readable process is in, with its
+/// traffic.
+pub fn namespaces(root: &crate::SysRoot) -> Vec<Namespace> {
+    let Some(host) = host_namespace(root) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(root.proc_path("")) else {
+        return Vec::new();
+    };
+    let mut first: HashMap<u64, u32> = HashMap::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(id) = std::fs::read_link(entry.path().join("ns/net"))
+            .ok()
+            .and_then(|l| namespace_id(&l))
+        else {
+            continue;
+        };
+        if id != host {
+            let p = first.entry(id).or_insert(pid);
+            *p = (*p).min(pid);
+        }
+    }
+    let mut out: Vec<Namespace> = first
+        .into_iter()
+        .filter_map(|(id, pid)| {
+            let text = std::fs::read_to_string(root.proc_path(&format!("{pid}/net/dev"))).ok()?;
+            Some(Namespace {
+                id,
+                pid,
+                bytes: parse_net_dev(&text),
+            })
+        })
+        .collect();
+    out.sort_unstable_by_key(|n| n.id);
+    out
+}
+
+/// All interfaces but loopback in `/proc/<pid>/net/dev`, together.
+pub fn parse_net_dev(text: &str) -> SocketBytes {
+    let mut total = SocketBytes::default();
+    for line in text.lines().skip(2) {
+        let Some((name, fields)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim() == "lo" {
+            continue;
+        }
+        let f: Vec<u64> = fields
+            .split_ascii_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        if let (Some(rx), Some(tx)) = (f.first(), f.get(8)) {
+            total.received += rx;
+            total.sent += tx;
+        }
+    }
+    total
+}
+
+/// Speeds of the containers' namespaces, given to their first processes.
+#[derive(Debug, Default)]
+pub struct NamespaceTracker {
+    prev: HashMap<u64, SocketBytes>,
+    prev_time: Option<Instant>,
+}
+
+impl NamespaceTracker {
+    pub fn pause(&mut self) {
+        self.prev.clear();
+        self.prev_time = None;
+    }
+
+    /// Add each namespace's speed since the last call to its first
+    /// process's in `rates`.
+    pub fn add_rates(&mut self, now: &[Namespace], rates: &mut HashMap<u32, (u64, u64)>) {
+        let time = Instant::now();
+        let secs = self
+            .prev_time
+            .map(|t| time.duration_since(t).as_secs_f64())
+            .filter(|s| *s > 0.0);
+        if let Some(secs) = secs {
+            for ns in now {
+                let Some(before) = self.prev.get(&ns.id) else {
+                    continue;
+                };
+                let rate = rates.entry(ns.pid).or_default();
+                rate.0 += (ns.bytes.received.saturating_sub(before.received) as f64 / secs) as u64;
+                rate.1 += (ns.bytes.sent.saturating_sub(before.sent) as f64 / secs) as u64;
+            }
+        }
+        self.prev = now.iter().map(|ns| (ns.id, ns.bytes)).collect();
+        self.prev_time = Some(time);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_containers_traffic_leaves_out_loopback() {
+        let text = "Inter-|   Receive  |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 300 3 0 0 0 0 0 0\n";
+        assert_eq!(
+            parse_net_dev(text),
+            SocketBytes {
+                sent: 300,
+                received: 1000
+            }
+        );
+        assert_eq!(
+            namespace_id(std::path::Path::new("net:[4026532401]")),
+            Some(4026532401)
+        );
+    }
 
     fn diag_message(inode: u32, sent: u64, received: u64) -> Vec<u8> {
         let mut info = vec![0u8; 232];

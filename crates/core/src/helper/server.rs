@@ -150,6 +150,17 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
                 }
             }
         }
+        "n" => {
+            for ns in net::namespaces(root) {
+                push_line(
+                    out,
+                    &format!(
+                        "N {} {} {} {}",
+                        ns.id, ns.pid, ns.bytes.received, ns.bytes.sent
+                    ),
+                );
+            }
+        }
         "d" => {
             // Only the modules: never the tables' serial numbers.
             if let Some(hw) = crate::memory::dmi::read_tables(root) {

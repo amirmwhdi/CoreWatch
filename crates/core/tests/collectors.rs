@@ -1777,3 +1777,29 @@ fn memory_modules_come_from_udev_or_through_the_service() {
     assert_eq!(hw.installed(), 4 << 30);
     assert_eq!(hw.slots, Some(2));
 }
+
+#[test]
+fn a_containers_traffic_is_found_by_its_namespace() {
+    use corewatch_core::process::net;
+    let t = Tree::new("netns");
+    let link = |pid: u32, ns: u64| {
+        let dir = t.0.join(format!("proc/{pid}/ns"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(format!("net:[{ns}]"), dir.join("net")).unwrap();
+    };
+    link(1, 100);
+    link(20, 100);
+    link(51, 200);
+    link(50, 200);
+    t.write(
+        "proc/50/net/dev",
+        "h1\nh2\n    lo: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n  eth0: 4000 1 0 0 0 0 0 0 1000 1 0 0 0 0 0 0\n",
+    );
+    let root = t.root();
+    let found = net::namespaces(&root);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id, found[0].pid), (200, 50));
+    assert_eq!(found[0].bytes.received, 4000);
+    // The same through the service.
+    assert_eq!(service(&root).namespaces().unwrap(), found);
+}

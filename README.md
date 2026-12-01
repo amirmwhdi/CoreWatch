@@ -209,8 +209,14 @@ management controller) are listed on the overview, without a page.
   [administrator access](#administrator-access) is on, each on the card it
   runs on, with its graphics memory; inside Flatpak only NVIDIA cards
   report it.
-- Download and upload speeds per process count TCP traffic, not UDP or QUIC.
-  For other users' processes they are only shown with administrator access.
+- Download and upload speeds per process count TCP traffic, not UDP or QUIC
+  (video calls, games, and HTTP/3 in browsers go uncounted). A container
+  with a network of its own (Docker, Podman) is counted whole, UDP
+  included, on its first process. For other users' processes and
+  containers they are only shown with administrator access.
+- Installed memory modules (type, speed, slots, maker) come from the
+  firmware, through udev or administrator access. Virtual machines and
+  most ARM boards do not describe them.
 - SATA drives show a temperature through UDisks when the kernel's
   `drivetemp` module is not loaded. Drive health comes from UDisks too, so
   it needs UDisks running. UDisks refreshes both about every ten minutes.

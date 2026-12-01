@@ -22,7 +22,7 @@ pub(crate) use source::{gpu_fds, socket_owners_direct};
 use crate::cpu::{parse_stat, CpuTimes};
 use crate::helper::Helper;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
-use net::NetTracker;
+use net::{NamespaceTracker, NetTracker};
 use source::Reader;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +118,7 @@ pub struct ProcessCollector {
     last: ProcessSample,
     idle_countdown: u32,
     net: NetTracker,
+    namespaces: NamespaceTracker,
     gpu: gpu::GpuTracker,
     /// Card id by DRM node (`renderD128`), from the last search.
     gpu_nodes: HashMap<String, String>,
@@ -152,6 +153,7 @@ impl ProcessCollector {
             last: ProcessSample::default(),
             idle_countdown: 0,
             net: NetTracker::default(),
+            namespaces: NamespaceTracker::default(),
             gpu: gpu::GpuTracker::default(),
             gpu_nodes: HashMap::new(),
             my_uid: current_uid(),
@@ -232,6 +234,7 @@ impl ProcessCollector {
     fn net_rates(&mut self, root: &SysRoot, served: bool) -> Option<HashMap<u32, (u64, u64)>> {
         if !self.active.load(Ordering::Relaxed) {
             self.net.pause();
+            self.namespaces.pause();
             return None;
         }
         let sockets = match net::tcp_sockets() {
@@ -250,7 +253,18 @@ impl ProcessCollector {
             self.net.owners_countdown = net::OWNERS_EVERY;
         }
         self.net.owners_countdown = self.net.owners_countdown.saturating_sub(1);
-        Some(self.net.rates(sockets))
+        let mut rates = self.net.rates(sockets);
+        // Containers' traffic, which the dump above does not see. Other
+        // users' containers (Docker's) through the service. Not from inside
+        // Flatpak, which cannot see the host's processes' namespaces.
+        if self.reader.reads_gpu() {
+            let namespaces = match self.helper.as_mut().filter(|_| served) {
+                Some(helper) => helper.namespaces().unwrap_or_default(),
+                None => net::namespaces(root),
+            };
+            self.namespaces.add_rates(&namespaces, &mut rates);
+        }
+        Some(rates)
     }
 
     /// What each process does on each card while the list is shown, by

@@ -367,6 +367,27 @@ impl Helper {
         Some(Some(extras))
     }
 
+    /// The network namespaces other than the machine's (containers), with
+    /// their traffic.
+    pub fn namespaces(&mut self) -> Option<Vec<crate::process::net::Namespace>> {
+        let mut out = Vec::new();
+        for answer in self.request("n")? {
+            let w: Vec<&str> = answer.split(' ').collect();
+            if let ["N", id, pid, rx, tx] = w.as_slice() {
+                if let (Ok(id), Ok(pid), Ok(received), Ok(sent)) =
+                    (id.parse(), pid.parse(), rx.parse(), tx.parse())
+                {
+                    out.push(crate::process::net::Namespace {
+                        id,
+                        pid,
+                        bytes: crate::process::net::SocketBytes { sent, received },
+                    });
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// The memory modules, from the firmware's tables.
     pub fn memory_modules(&mut self) -> Option<crate::memory::MemoryHardware> {
         let lines = self.request("d")?;
