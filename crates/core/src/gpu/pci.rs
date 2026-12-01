@@ -99,6 +99,20 @@ pub fn model_name(pci_ids: &str, ids: &PciIds) -> Option<String> {
     Some(subsystem.or(bracket).unwrap_or(device_name))
 }
 
+/// A vendor's name in `pci.ids` text (`"Sapphire Technology Limited"`).
+pub fn vendor_name(pci_ids: &str, vendor: &str) -> Option<String> {
+    if vendor.is_empty() {
+        return None;
+    }
+    pci_ids.lines().find_map(|line| {
+        if line.starts_with('\t') || line.starts_with('#') {
+            return None;
+        }
+        let (id, name) = line.split_once(|c: char| c.is_whitespace())?;
+        (id == vendor).then(|| name.trim().to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +163,15 @@ mod tests {
             Some("UHD Graphics 630")
         );
         assert_eq!(name(ids("8086", "ffff", "", "")), None);
+    }
+
+    #[test]
+    fn vendor_names() {
+        assert_eq!(
+            vendor_name(IDS, "10de").as_deref(),
+            Some("NVIDIA Corporation")
+        );
+        assert_eq!(vendor_name(IDS, "1462"), None);
+        assert_eq!(vendor_name(IDS, ""), None);
     }
 }

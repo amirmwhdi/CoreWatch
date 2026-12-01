@@ -9,6 +9,7 @@
 //! The collector talks to NVML through [`NvmlLibrary`] and [`NvmlSession`],
 //! so the tests can stand in for a card that is not there.
 
+use super::reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 use super::EngineClass;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 
@@ -24,25 +25,6 @@ const CLOCK_MEM: c_int = 2;
 const TEMPERATURE_GPU: c_int = 0;
 /// `NVML_VALUE_NOT_AVAILABLE` in a 64-bit field.
 const NOT_AVAILABLE: u64 = u64::MAX;
-
-/// What NVML reports for one card in one tick; each value is `None` when
-/// the card or driver does not support it.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct NvmlReading {
-    pub usage: Option<f32>,
-    pub vram_used: Option<u64>,
-    pub vram_total: Option<u64>,
-    pub freq_mhz: Option<u32>,
-    pub max_freq_mhz: Option<u32>,
-    pub mem_freq_mhz: Option<u32>,
-    pub mem_max_freq_mhz: Option<u32>,
-    pub temp_c: Option<u32>,
-    pub power_w: Option<f32>,
-    pub power_cap_w: Option<f32>,
-    pub fan_percent: Option<f32>,
-    /// The card fell off the bus or needs a reset: nothing else is valid.
-    pub lost: bool,
-}
 
 /// One process on one card, as NVML sees it: for every user, without root.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -77,11 +59,15 @@ pub trait NvmlSession: Send {
     fn device(&mut self, slot: &str) -> Option<usize>;
     fn name(&self, device: usize) -> Option<String>;
     /// Everything the card reports now. Unsupported values stay `None`.
-    fn read(&self, device: usize) -> NvmlReading;
+    fn read(&self, device: usize) -> Reading;
     /// Every process on the card: its engine use since `since` (µs, NVML's
     /// clock; 0 for everything it still has) and its memory, and the newest
     /// sample's time for the next call.
     fn processes(&self, device: usize, since: u64) -> (Vec<NvmlProcess>, u64);
+    /// What does not change: versions, limits, the MIG instances.
+    fn specs(&self, _device: usize) -> Specs {
+        Specs::default()
+    }
 }
 
 /// The driver's own `libnvidia-ml.so.1`.
@@ -117,10 +103,17 @@ impl NvmlSession for Session {
         self.nvml.name(*self.devices.get(device)?)
     }
 
-    fn read(&self, device: usize) -> NvmlReading {
+    fn read(&self, device: usize) -> Reading {
         match self.devices.get(device) {
             Some(d) => self.nvml.read(*d),
-            None => NvmlReading::default(),
+            None => Reading::default(),
+        }
+    }
+
+    fn specs(&self, device: usize) -> Specs {
+        match self.devices.get(device) {
+            Some(d) => self.nvml.specs(*d),
+            None => Specs::default(),
         }
     }
 
@@ -164,7 +157,51 @@ struct Api {
         Option<unsafe extern "C" fn(Device, *mut ProcessSample, *mut c_uint, u64) -> Ret>,
     nvmlDeviceGetComputeRunningProcesses_v3: Option<ProcessListFn>,
     nvmlDeviceGetGraphicsRunningProcesses_v3: Option<ProcessListFn>,
+    nvmlSystemGetDriverVersion: Option<unsafe extern "C" fn(*mut c_char, c_uint) -> Ret>,
+    nvmlDeviceGetVbiosVersion: Option<StringFn>,
+    nvmlDeviceGetEncoderUtilization: Option<UtilFn>,
+    nvmlDeviceGetDecoderUtilization: Option<UtilFn>,
+    nvmlDeviceGetCurrPcieLinkGeneration: Option<U32Fn>,
+    nvmlDeviceGetCurrPcieLinkWidth: Option<U32Fn>,
+    nvmlDeviceGetMaxPcieLinkGeneration: Option<U32Fn>,
+    nvmlDeviceGetMaxPcieLinkWidth: Option<U32Fn>,
+    nvmlDeviceGetPcieThroughput: Option<unsafe extern "C" fn(Device, c_int, *mut c_uint) -> Ret>,
+    /// `nvmlDeviceGetCurrentClocksEventReasons`, or its older name
+    /// `nvmlDeviceGetCurrentClocksThrottleReasons`.
+    clock_event_reasons: Option<unsafe extern "C" fn(Device, *mut u64) -> Ret>,
+    nvmlDeviceGetPerformanceState: Option<U32Fn>,
+    nvmlDeviceGetTemperatureThreshold:
+        Option<unsafe extern "C" fn(Device, c_int, *mut c_uint) -> Ret>,
+    nvmlDeviceGetNumFans: Option<U32Fn>,
+    nvmlDeviceGetFanSpeed_v2: Option<unsafe extern "C" fn(Device, c_uint, *mut c_uint) -> Ret>,
+    nvmlDeviceGetPowerManagementLimitConstraints:
+        Option<unsafe extern "C" fn(Device, *mut c_uint, *mut c_uint) -> Ret>,
+    nvmlDeviceGetTotalEnergyConsumption: Option<unsafe extern "C" fn(Device, *mut u64) -> Ret>,
+    nvmlDeviceGetMigMode: Option<unsafe extern "C" fn(Device, *mut c_uint, *mut c_uint) -> Ret>,
+    nvmlDeviceGetMaxMigDeviceCount: Option<U32Fn>,
+    nvmlDeviceGetMigDeviceHandleByIndex:
+        Option<unsafe extern "C" fn(Device, c_uint, *mut Device) -> Ret>,
 }
+
+type U32Fn = unsafe extern "C" fn(Device, *mut c_uint) -> Ret;
+type UtilFn = unsafe extern "C" fn(Device, *mut c_uint, *mut c_uint) -> Ret;
+type StringFn = unsafe extern "C" fn(Device, *mut c_char, c_uint) -> Ret;
+
+// `nvmlClocksEventReason*` bits.
+const REASON_GPU_IDLE: u64 = 0x1;
+const REASON_SW_POWER_CAP: u64 = 0x4;
+const REASON_HW_SLOWDOWN: u64 = 0x8;
+const REASON_SW_THERMAL: u64 = 0x20;
+const REASON_HW_THERMAL: u64 = 0x40;
+const REASON_HW_POWER_BRAKE: u64 = 0x80;
+// `nvmlTemperatureThresholds_t`.
+const THRESHOLD_SHUTDOWN: c_int = 0;
+const THRESHOLD_SLOWDOWN: c_int = 1;
+// `nvmlPcieUtilCounter_t`.
+const PCIE_TX: c_int = 0;
+const PCIE_RX: c_int = 1;
+/// `NVML_PSTATE_UNKNOWN`.
+const PSTATE_UNKNOWN: c_uint = 32;
 
 /// `nvmlProcessUtilizationSample_t`.
 #[repr(C)]
@@ -244,6 +281,34 @@ impl Nvml {
                 nvmlDeviceGetGraphicsRunningProcesses_v3: optional!(
                     "nvmlDeviceGetGraphicsRunningProcesses_v3"
                 ),
+                nvmlSystemGetDriverVersion: optional!("nvmlSystemGetDriverVersion"),
+                nvmlDeviceGetVbiosVersion: optional!("nvmlDeviceGetVbiosVersion"),
+                nvmlDeviceGetEncoderUtilization: optional!("nvmlDeviceGetEncoderUtilization"),
+                nvmlDeviceGetDecoderUtilization: optional!("nvmlDeviceGetDecoderUtilization"),
+                nvmlDeviceGetCurrPcieLinkGeneration: optional!(
+                    "nvmlDeviceGetCurrPcieLinkGeneration"
+                ),
+                nvmlDeviceGetCurrPcieLinkWidth: optional!("nvmlDeviceGetCurrPcieLinkWidth"),
+                nvmlDeviceGetMaxPcieLinkGeneration: optional!("nvmlDeviceGetMaxPcieLinkGeneration"),
+                nvmlDeviceGetMaxPcieLinkWidth: optional!("nvmlDeviceGetMaxPcieLinkWidth"),
+                nvmlDeviceGetPcieThroughput: optional!("nvmlDeviceGetPcieThroughput"),
+                clock_event_reasons: optional!("nvmlDeviceGetCurrentClocksEventReasons")
+                    .or(optional!("nvmlDeviceGetCurrentClocksThrottleReasons")),
+                nvmlDeviceGetPerformanceState: optional!("nvmlDeviceGetPerformanceState"),
+                nvmlDeviceGetTemperatureThreshold: optional!("nvmlDeviceGetTemperatureThreshold"),
+                nvmlDeviceGetNumFans: optional!("nvmlDeviceGetNumFans"),
+                nvmlDeviceGetFanSpeed_v2: optional!("nvmlDeviceGetFanSpeed_v2"),
+                nvmlDeviceGetPowerManagementLimitConstraints: optional!(
+                    "nvmlDeviceGetPowerManagementLimitConstraints"
+                ),
+                nvmlDeviceGetTotalEnergyConsumption: optional!(
+                    "nvmlDeviceGetTotalEnergyConsumption"
+                ),
+                nvmlDeviceGetMigMode: optional!("nvmlDeviceGetMigMode"),
+                nvmlDeviceGetMaxMigDeviceCount: optional!("nvmlDeviceGetMaxMigDeviceCount"),
+                nvmlDeviceGetMigDeviceHandleByIndex: optional!(
+                    "nvmlDeviceGetMigDeviceHandleByIndex"
+                ),
             };
             match init() {
                 SUCCESS => {}
@@ -283,44 +348,207 @@ impl Nvml {
         Some(name.to_string_lossy().trim().to_owned())
     }
 
-    fn read(&self, d: Device) -> NvmlReading {
+    fn read(&self, d: Device) -> Reading {
         let api = &self.api;
         let u32_of = |f: &dyn Fn(*mut c_uint) -> Ret| {
             let mut value: c_uint = 0;
             (f(&mut value) == SUCCESS).then_some(value)
         };
+        let optional = |f: Option<U32Fn>| f.and_then(|f| u32_of(&|v| unsafe { f(d, v) }));
         // SAFETY (all calls below): a valid device handle and out pointers.
         let mut util = [0 as c_uint; 2];
         let util_ret = unsafe { (api.nvmlDeviceGetUtilizationRates)(d, &mut util) };
         if util_ret == ERROR_GPU_IS_LOST || util_ret == ERROR_RESET_REQUIRED {
-            return NvmlReading {
+            return Reading {
                 lost: true,
-                ..NvmlReading::default()
+                ..Reading::default()
             };
         }
-        let usage = (util_ret == SUCCESS).then(|| (util[0] as f32 / 100.0).clamp(0.0, 1.0));
+        let share = |pct: c_uint| (pct as f32 / 100.0).clamp(0.0, 1.0);
+        let usage = (util_ret == SUCCESS).then(|| share(util[0]));
+        let utilization = |f: Option<UtilFn>| {
+            let f = f?;
+            let (mut value, mut period) = (0, 0);
+            (unsafe { f(d, &mut value, &mut period) } == SUCCESS).then(|| share(value))
+        };
+        let mut engines = Vec::new();
+        if let Some(u) = usage {
+            engines.push((EngineClass::Render3d, u));
+        }
+        if let Some(u) = utilization(api.nvmlDeviceGetEncoderUtilization) {
+            engines.push((EngineClass::VideoEncode, u));
+        }
+        if let Some(u) = utilization(api.nvmlDeviceGetDecoderUtilization) {
+            engines.push((EngineClass::VideoDecode, u));
+        }
         let mut mem = [0u64; 3]; // total, free, used
         let mem_ok = unsafe { (api.nvmlDeviceGetMemoryInfo)(d, &mut mem) } == SUCCESS;
         let clock = |kind| u32_of(&|v| unsafe { (api.nvmlDeviceGetClockInfo)(d, kind, v) });
         let max_clock = |kind| u32_of(&|v| unsafe { (api.nvmlDeviceGetMaxClockInfo)(d, kind, v) });
-        NvmlReading {
+        let threshold = |kind| {
+            let f = api.nvmlDeviceGetTemperatureThreshold?;
+            u32_of(&|v| unsafe { f(d, kind, v) }).map(|c| c as f32)
+        };
+        let temps = u32_of(&|v| unsafe { (api.nvmlDeviceGetTemperature)(d, TEMPERATURE_GPU, v) })
+            .map(|c| Temp {
+                label: String::new(),
+                celsius: c as f32,
+                crit: threshold(THRESHOLD_SLOWDOWN),
+                emergency: threshold(THRESHOLD_SHUTDOWN),
+            })
+            .into_iter()
+            .collect();
+        let fans = match (api.nvmlDeviceGetNumFans, api.nvmlDeviceGetFanSpeed_v2) {
+            (Some(count), Some(speed)) => {
+                let n = u32_of(&|v| unsafe { count(d, v) }).unwrap_or(0);
+                (0..n)
+                    .map(|fan| Fan {
+                        rpm: None,
+                        percent: u32_of(&|v| unsafe { speed(d, fan, v) }).map(share),
+                    })
+                    .collect()
+            }
+            _ => u32_of(&|v| unsafe { (api.nvmlDeviceGetFanSpeed)(d, v) })
+                .map(|p| Fan {
+                    rpm: None,
+                    percent: Some(share(p)),
+                })
+                .into_iter()
+                .collect(),
+        };
+        let throttle = api.clock_event_reasons.and_then(|f| {
+            let mut bits = 0u64;
+            (unsafe { f(d, &mut bits) } == SUCCESS).then(|| throttle_reasons(bits))
+        });
+        let pcie = match (
+            optional(api.nvmlDeviceGetCurrPcieLinkGeneration),
+            optional(api.nvmlDeviceGetCurrPcieLinkWidth),
+        ) {
+            (Some(g), Some(w)) if g > 0 && w > 0 => Some(PcieLink {
+                generation: g.min(u8::MAX as u32) as u8,
+                width: w.min(u8::MAX as u32) as u8,
+            }),
+            _ => None,
+        };
+        let pcie_rx_tx = api.nvmlDeviceGetPcieThroughput.and_then(|f| {
+            let rx = u32_of(&|v| unsafe { f(d, PCIE_RX, v) })?;
+            let tx = u32_of(&|v| unsafe { f(d, PCIE_TX, v) })?;
+            // KB/s.
+            Some((u64::from(rx) * 1024, u64::from(tx) * 1024))
+        });
+        let energy_j = api.nvmlDeviceGetTotalEnergyConsumption.and_then(|f| {
+            let mut mj = 0u64;
+            (unsafe { f(d, &mut mj) } == SUCCESS).then(|| mj as f64 / 1000.0)
+        });
+        Reading {
             usage,
+            engines,
             vram_used: mem_ok.then_some(mem[2]),
             vram_total: mem_ok.then_some(mem[0]).filter(|t| *t > 0),
+            gtt_used: None,
+            memory_busy: (util_ret == SUCCESS).then(|| share(util[1])),
             freq_mhz: clock(CLOCK_GRAPHICS),
             max_freq_mhz: max_clock(CLOCK_GRAPHICS).filter(|m| *m > 0),
             mem_freq_mhz: clock(CLOCK_MEM),
             mem_max_freq_mhz: max_clock(CLOCK_MEM).filter(|m| *m > 0),
-            temp_c: u32_of(&|v| unsafe { (api.nvmlDeviceGetTemperature)(d, TEMPERATURE_GPU, v) }),
+            temps,
             power_w: u32_of(&|v| unsafe { (api.nvmlDeviceGetPowerUsage)(d, v) })
                 .map(|mw| mw as f32 / 1000.0),
             power_cap_w: u32_of(&|v| unsafe { (api.nvmlDeviceGetEnforcedPowerLimit)(d, v) })
                 .map(|mw| mw as f32 / 1000.0)
                 .filter(|w| *w > 0.0),
-            fan_percent: u32_of(&|v| unsafe { (api.nvmlDeviceGetFanSpeed)(d, v) })
-                .map(|p| (p as f32 / 100.0).clamp(0.0, 1.0)),
+            energy_j,
+            fans,
+            voltage_mv: None,
+            throttle,
+            perf_state: optional(api.nvmlDeviceGetPerformanceState)
+                .filter(|p| *p != PSTATE_UNKNOWN),
+            pcie,
+            pcie_rx_tx,
             lost: false,
         }
+    }
+
+    fn specs(&self, d: Device) -> Specs {
+        let api = &self.api;
+        let u32_of = |f: Option<U32Fn>| {
+            let f = f?;
+            let mut value: c_uint = 0;
+            // SAFETY: a valid device handle and out pointer.
+            (unsafe { f(d, &mut value) } == SUCCESS).then_some(value)
+        };
+        let text = |f: &dyn Fn(*mut c_char, c_uint) -> Ret| {
+            let mut buf = [0 as c_char; 96];
+            if f(buf.as_mut_ptr(), buf.len() as c_uint) != SUCCESS {
+                return None;
+            }
+            // SAFETY: NVML NUL-terminates within the given length.
+            let s = unsafe { CStr::from_ptr(buf.as_ptr()) };
+            Some(s.to_string_lossy().trim().to_owned()).filter(|s| !s.is_empty())
+        };
+        // SAFETY (below): valid buffers with their lengths, a valid handle.
+        let driver_version = api
+            .nvmlSystemGetDriverVersion
+            .and_then(|f| text(&|b, n| unsafe { f(b, n) }));
+        let firmware = api
+            .nvmlDeviceGetVbiosVersion
+            .and_then(|f| text(&|b, n| unsafe { f(d, b, n) }));
+        let pcie_max = match (
+            u32_of(api.nvmlDeviceGetMaxPcieLinkGeneration),
+            u32_of(api.nvmlDeviceGetMaxPcieLinkWidth),
+        ) {
+            (Some(g), Some(w)) if g > 0 && w > 0 => Some(PcieLink {
+                generation: g.min(u8::MAX as u32) as u8,
+                width: w.min(u8::MAX as u32) as u8,
+            }),
+            _ => None,
+        };
+        let power_limit_range = api
+            .nvmlDeviceGetPowerManagementLimitConstraints
+            .and_then(|f| {
+                let (mut min, mut max) = (0, 0);
+                (unsafe { f(d, &mut min, &mut max) } == SUCCESS && max > 0)
+                    .then(|| (min as f32 / 1000.0, max as f32 / 1000.0))
+            });
+        Specs {
+            driver_version,
+            firmware,
+            gtt_total: None,
+            pcie_max,
+            power_limit_range,
+            fan_count: u32_of(api.nvmlDeviceGetNumFans),
+            mig_instances: self.mig_instances(d),
+        }
+    }
+
+    /// The names of the MIG instances, when the card is split.
+    fn mig_instances(&self, d: Device) -> Vec<String> {
+        let api = &self.api;
+        let (Some(mode), Some(count), Some(handle)) = (
+            api.nvmlDeviceGetMigMode,
+            api.nvmlDeviceGetMaxMigDeviceCount,
+            api.nvmlDeviceGetMigDeviceHandleByIndex,
+        ) else {
+            return Vec::new();
+        };
+        let (mut current, mut pending) = (0, 0);
+        // SAFETY: a valid device handle and out pointers.
+        if unsafe { mode(d, &mut current, &mut pending) } != SUCCESS || current != 1 {
+            return Vec::new();
+        }
+        let mut max: c_uint = 0;
+        // SAFETY: as above.
+        if unsafe { count(d, &mut max) } != SUCCESS {
+            return Vec::new();
+        }
+        (0..max)
+            .filter_map(|i| {
+                let mut mig: Device = std::ptr::null_mut();
+                // SAFETY: as above.
+                let ok = unsafe { handle(d, i, &mut mig) } == SUCCESS && !mig.is_null();
+                ok.then(|| self.name(mig)).flatten()
+            })
+            .collect()
     }
 
     /// How busy each process kept the card's engines since `since`, and the
@@ -408,6 +636,31 @@ impl Nvml {
     }
 }
 
+/// The reasons in an `nvmlClocksEventReason*` bit set; the card being
+/// idle is not a slowdown.
+fn throttle_reasons(bits: u64) -> Vec<Throttle> {
+    let mut reasons = Vec::new();
+    let mut add = |mask: u64, reason: Throttle| {
+        if bits & mask != 0 && !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    };
+    add(REASON_SW_THERMAL | REASON_HW_THERMAL, Throttle::Thermal);
+    add(
+        REASON_SW_POWER_CAP | REASON_HW_POWER_BRAKE,
+        Throttle::PowerLimit,
+    );
+    add(REASON_HW_SLOWDOWN, Throttle::Hardware);
+    let known = REASON_GPU_IDLE
+        | REASON_SW_THERMAL
+        | REASON_HW_THERMAL
+        | REASON_SW_POWER_CAP
+        | REASON_HW_POWER_BRAKE
+        | REASON_HW_SLOWDOWN;
+    add(!known, Throttle::Other);
+    reasons
+}
+
 impl Drop for Nvml {
     fn drop(&mut self) {
         // SAFETY: NVML was initialized in `open`; the library stays open
@@ -416,5 +669,21 @@ impl Drop for Nvml {
             (self.api.nvmlShutdown)();
             libc::dlclose(self.lib);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slowdown_reasons() {
+        assert_eq!(throttle_reasons(REASON_GPU_IDLE), []);
+        assert_eq!(
+            throttle_reasons(REASON_HW_THERMAL | REASON_SW_POWER_CAP),
+            [Throttle::Thermal, Throttle::PowerLimit]
+        );
+        // Application clocks, sync boost, the display: some other policy.
+        assert_eq!(throttle_reasons(0x2 | 0x100), [Throttle::Other]);
     }
 }

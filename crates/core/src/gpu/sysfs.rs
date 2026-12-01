@@ -1,7 +1,7 @@
 //! The sysfs files of a card read directly (every driver but NVIDIA's own),
 //! found once per card.
 
-use super::nvml::NvmlReading;
+use super::reading::{Fan, PcieLink, Reading, Specs, Temp};
 use super::GpuVendor;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,24 +29,58 @@ pub struct Files {
     pub max_mhz: Option<PathBuf>,
     /// Intel: milliseconds the GT has spent idle (in RC6) since boot.
     pub idle_ms: Option<PathBuf>,
-    pub temp: Option<PathBuf>,
+    /// hwmon temperature channels (`temp1`, `temp2`, …), the first one
+    /// (amdgpu's edge sensor) first.
+    pub temps: Vec<PathBuf>,
     /// Microwatts.
     pub power: Option<PathBuf>,
     pub power_cap: Option<PathBuf>,
+    pub power_cap_min: Option<PathBuf>,
+    pub power_cap_max: Option<PathBuf>,
     pub fan: Option<PathBuf>,
+    /// Fan duty, 0..=`pwm1_max` (255 by default).
+    pub pwm: Option<PathBuf>,
+    pub pwm_max: Option<PathBuf>,
+    /// Core voltage in millivolts (`in0_input`).
+    pub voltage: Option<PathBuf>,
+    /// amdgpu: memory controller load, GTT, VBIOS.
+    pub memory_busy: Option<PathBuf>,
+    pub gtt_used: Option<PathBuf>,
+    pub gtt_total: Option<PathBuf>,
+    pub vbios: Option<PathBuf>,
+    /// The PCI device whose link is the card's real link to the machine:
+    /// the card itself, or the top of the PCIe switch inside the card.
+    pub link: Option<PathBuf>,
     /// amdgpu hwmon `in1_label` is `vddnb`: only APUs have it.
     pub amd_apu: bool,
 }
 
-pub fn find_files(dir: &Path, vendor: GpuVendor, driver: Option<&str>) -> Files {
+/// `dir`: the device the DRM nodes hang off; `pci`: the PCI device, when
+/// the card is on PCI.
+pub fn find_files(
+    dir: &Path,
+    pci: Option<&Path>,
+    vendor: GpuVendor,
+    driver: Option<&str>,
+) -> Files {
     let existing = |p: PathBuf| p.is_file().then_some(p);
     let mut files = Files::default();
     if let Some(hwmon) = first_child(&dir.join("hwmon"), "hwmon") {
         let h = |f: &str| existing(hwmon.join(f));
-        files.temp = h("temp1_input");
+        files.temps = (1..=32)
+            .filter(|i| hwmon.join(format!("temp{i}_input")).is_file())
+            .map(|i| hwmon.join(format!("temp{i}")))
+            .collect();
+        // amdgpu's power1_input is instant and power1_average smoothed: the
+        // average reads steadier.
         files.power = h("power1_average").or_else(|| h("power1_input"));
         files.power_cap = h("power1_cap");
+        files.power_cap_min = h("power1_cap_min");
+        files.power_cap_max = h("power1_cap_max");
         files.fan = h("fan1_input");
+        files.pwm = h("pwm1");
+        files.pwm_max = h("pwm1_max");
+        files.voltage = h("in0_input");
         if vendor == GpuVendor::Amd {
             files.sclk_hz = h("freq1_input");
             files.mclk_hz = h("freq2_input");
@@ -62,6 +96,10 @@ pub fn find_files(dir: &Path, vendor: GpuVendor, driver: Option<&str>) -> Files 
             files.vram_total = f("mem_info_vram_total");
             files.sclk_levels = f("pp_dpm_sclk");
             files.mclk_levels = f("pp_dpm_mclk");
+            files.memory_busy = f("mem_busy_percent");
+            files.gtt_used = f("mem_info_gtt_used");
+            files.gtt_total = f("mem_info_gtt_total");
+            files.vbios = f("vbios_version");
         }
         (GpuVendor::Intel, Some("xe")) => {
             let gt = dir.join("tile0/gt0");
@@ -93,7 +131,30 @@ pub fn find_files(dir: &Path, vendor: GpuVendor, driver: Option<&str>) -> Files 
         }
         _ => {}
     }
+    files.link = pci.map(|pci| link_device(pci, vendor));
     files
+}
+
+/// The device whose PCIe link is the card's link to the machine. AMD and
+/// Intel cards carry a PCIe switch of their own, and the card's own link
+/// is the switch's inside link; the real one is above, at the top of the
+/// card maker's bridges. Climbs from the card while the device above is a
+/// PCI device of the same maker.
+fn link_device(pci: &Path, vendor: GpuVendor) -> PathBuf {
+    let vendor_of = |dir: &Path| fs::read_to_string(dir.join("vendor")).ok();
+    let own = vendor_of(pci);
+    let mut link = pci.to_owned();
+    if !matches!(vendor, GpuVendor::Amd | GpuVendor::Intel) {
+        return link;
+    }
+    while let Some(parent) = link.parent() {
+        let is_pci = parent.join("current_link_speed").is_file();
+        if !is_pci || vendor_of(parent) != own {
+            break;
+        }
+        link = parent.to_owned();
+    }
+    link
 }
 
 /// The first entry of `dir` whose name starts with `prefix`, by name.
@@ -143,7 +204,7 @@ pub fn load_from_idle(idle_ms: u64, wall: Duration) -> Option<f32> {
 
 /// One tick of a card read from sysfs. A file that cannot be read leaves
 /// only its own value out.
-pub fn read_files(f: &Files) -> NvmlReading {
+pub fn read_files(f: &Files) -> Reading {
     let levels = |p: &Option<PathBuf>| {
         p.as_ref()
             .and_then(|p| fs::read_to_string(p).ok())
@@ -153,17 +214,25 @@ pub fn read_files(f: &Files) -> NvmlReading {
     let (sclk_now, sclk_max) = levels(&f.sclk_levels);
     let (mclk_now, mclk_max) = levels(&f.mclk_levels);
     let hz_to_mhz = |p: &Option<PathBuf>| read_num::<u64>(p).map(|hz| (hz / 1_000_000) as u32);
-    let watts = |p: &Option<PathBuf>| {
-        read_num::<u64>(p)
-            .map(|uw| uw as f32 / 1_000_000.0)
-            .filter(|w| *w <= POWER_MAX_W)
-    };
-    NvmlReading {
-        usage: read_num::<f32>(&f.busy)
+    let percent = |p: &Option<PathBuf>| {
+        read_num::<f32>(p)
             .filter(|pct| (0.0..=100.0).contains(pct))
-            .map(|pct| pct / 100.0),
+            .map(|pct| pct / 100.0)
+    };
+    let fan = Fan {
+        rpm: fan_rpm(&f.fan),
+        percent: read_num::<f32>(&f.pwm).and_then(|duty| {
+            let max = read_num::<f32>(&f.pwm_max).unwrap_or(255.0);
+            (max > 0.0 && duty <= max).then(|| duty / max)
+        }),
+    };
+    Reading {
+        usage: percent(&f.busy),
+        engines: Vec::new(),
         vram_used: read_num(&f.vram_used),
         vram_total: read_num(&f.vram_total).filter(|t| *t > 0),
+        gtt_used: read_num(&f.gtt_used),
+        memory_busy: percent(&f.memory_busy),
         // The measured clock is more precise than the level it sits at.
         freq_mhz: hz_to_mhz(&f.sclk_hz)
             .or(sclk_now)
@@ -171,12 +240,78 @@ pub fn read_files(f: &Files) -> NvmlReading {
         max_freq_mhz: sclk_max.or_else(|| read_num(&f.max_mhz)).filter(|m| *m > 0),
         mem_freq_mhz: hz_to_mhz(&f.mclk_hz).or(mclk_now),
         mem_max_freq_mhz: mclk_max.filter(|m| *m > 0),
-        temp_c: read_num::<i64>(&f.temp).and_then(|mc| celsius(mc / 1000)),
+        temps: f.temps.iter().filter_map(|t| read_temp(t)).collect(),
         power_w: watts(&f.power),
         power_cap_w: watts(&f.power_cap).filter(|w| *w > 0.0),
-        fan_percent: None,
+        energy_j: None,
+        fans: if fan == Fan::default() {
+            Vec::new()
+        } else {
+            vec![fan]
+        },
+        voltage_mv: read_num::<u32>(&f.voltage).filter(|mv| *mv > 0),
+        throttle: None,
+        perf_state: None,
+        pcie: f.link.as_deref().and_then(|dir| link_of(dir, "current")),
+        pcie_rx_tx: None,
         lost: false,
     }
+}
+
+/// What a card read from sysfs tells once.
+pub fn read_specs(f: &Files) -> Specs {
+    let range = match (watts(&f.power_cap_min), watts(&f.power_cap_max)) {
+        (Some(min), Some(max)) if max > 0.0 => Some((min, max)),
+        _ => None,
+    };
+    Specs {
+        driver_version: None,
+        firmware: f
+            .vbios
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty()),
+        gtt_total: read_num(&f.gtt_total).filter(|t| *t > 0),
+        pcie_max: f.link.as_deref().and_then(|dir| link_of(dir, "max")),
+        power_limit_range: range,
+        fan_count: f.fan.as_ref().map(|_| 1),
+        mig_instances: Vec::new(),
+    }
+}
+
+/// `current` or `max` link of a PCI device.
+fn link_of(dir: &Path, which: &str) -> Option<PcieLink> {
+    let speed = fs::read_to_string(dir.join(format!("{which}_link_speed"))).ok()?;
+    let width = fs::read_to_string(dir.join(format!("{which}_link_width"))).ok()?;
+    PcieLink::from_sysfs(&speed, &width)
+}
+
+/// Microwatts in a file, as watts.
+fn watts(p: &Option<PathBuf>) -> Option<f32> {
+    read_num::<u64>(p)
+        .map(|uw| uw as f32 / 1_000_000.0)
+        .filter(|w| *w <= POWER_MAX_W)
+}
+
+/// One hwmon temperature channel (`…/temp2`): its value, label and limits.
+fn read_temp(channel: &Path) -> Option<Temp> {
+    let file = |suffix: &str| PathBuf::from(format!("{}_{suffix}", channel.display()));
+    let millis = |suffix: &str| read_num::<i64>(&Some(file(suffix)));
+    let celsius = celsius(millis("input")? / 1000)? as f32;
+    let limit = |suffix: &str| {
+        millis(suffix)
+            .map(|mc| mc as f32 / 1000.0)
+            .filter(|c| *c > 0.0 && *c < 200.0)
+    };
+    Some(Temp {
+        label: fs::read_to_string(file("label"))
+            .map(|l| l.trim().to_owned())
+            .unwrap_or_default(),
+        celsius,
+        crit: limit("crit").or_else(|| limit("max")),
+        emergency: limit("emergency"),
+    })
 }
 
 /// A temperature in °C, or `None` outside [`TEMP_RANGE_C`].

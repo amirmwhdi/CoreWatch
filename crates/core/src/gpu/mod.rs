@@ -31,15 +31,17 @@
 pub mod discover;
 pub mod nvml;
 pub mod pci;
+mod reading;
 mod sysfs;
 
+pub use reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 pub use sysfs::{load_from_idle, parse_dpm_levels};
 
 use crate::process::gpu::CardUsage;
 use crate::stamp::Stamp;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use discover::Found;
-use nvml::{NvmlLibrary, NvmlReading, NvmlSession, NvmlUnavailable, SystemNvml};
+use nvml::{NvmlLibrary, NvmlSession, NvmlUnavailable, SystemNvml};
 use pci::PciIds;
 use std::fs;
 use std::path::PathBuf;
@@ -170,6 +172,16 @@ pub struct GpuInfo {
     pub pci: bool,
     /// Its DRM nodes, e.g. `["card1", "renderD128"]`.
     pub nodes: Vec<String>,
+    /// PCI vendor and device ids, `"1002:747e"`, and the board's
+    /// (subsystem) ids.
+    pub pci_ids: Option<String>,
+    pub board_ids: Option<String>,
+    /// Who made the board, from pci.ids (`"Sapphire Technology Limited"`);
+    /// `None` when it is the chip's maker.
+    pub board_vendor: Option<String>,
+    /// Read once the card is first seen awake (reading a sleeping card
+    /// would wake it); `None` until then.
+    pub specs: Option<Specs>,
 }
 
 /// One graphics card in one sample. Values the driver does not report are
@@ -190,14 +202,34 @@ pub struct GpuDevice {
     /// Memory clock in MHz, now and at most.
     pub mem_freq_mhz: Option<u32>,
     pub mem_max_freq_mhz: Option<u32>,
-    /// Temperature in °C.
+    /// System memory the card has mapped for itself (amdgpu GTT), bytes.
+    pub gtt_used: Option<u64>,
+    /// How busy the memory controller is, 0.0..=1.0.
+    pub memory_busy: Option<f32>,
+    /// Busy share per kind of engine, where the card reports it as a whole
+    /// (NVIDIA's encoder and decoder); else the processes' sum gives it.
+    pub engines: Vec<(EngineClass, f32)>,
+    /// Main temperature in °C (amdgpu's edge sensor, NVIDIA's GPU sensor).
     pub temp_c: Option<u32>,
+    /// Every temperature sensor with its limits, the main one first.
+    pub temps: Vec<Temp>,
     /// Power draw and limit in watts.
     pub power_w: Option<f32>,
     pub power_cap_w: Option<f32>,
-    pub fan_rpm: Option<u32>,
-    /// Fan speed as a share of its maximum (NVIDIA reports only this).
-    pub fan_percent: Option<f32>,
+    /// Energy used since the driver loaded, in joules.
+    pub energy_j: Option<f64>,
+    pub fans: Vec<Fan>,
+    /// Core voltage in millivolts.
+    pub voltage_mv: Option<u32>,
+    /// Why the card runs slower than it could (empty: it does not); `None`
+    /// when the driver does not say.
+    pub throttle: Option<Vec<Throttle>>,
+    /// NVIDIA's performance state, 0 (fastest) to 15.
+    pub perf_state: Option<u32>,
+    /// The PCIe link now; cards slow it down when idle.
+    pub pcie: Option<PcieLink>,
+    /// PCIe traffic, bytes per second received and sent.
+    pub pcie_rx_tx: Option<(u64, u64)>,
 }
 
 impl GpuDevice {
@@ -211,6 +243,25 @@ impl GpuDevice {
             (Some(cur), Some(max)) if max > 0 => Some((cur as f32 / max as f32).clamp(0.0, 1.0)),
             _ => None,
         }
+    }
+
+    /// The sensor closest to its limit, as (temperature, limit); without
+    /// limits, the hottest one.
+    pub fn hottest(&self) -> Option<&Temp> {
+        self.temps.iter().max_by(|a, b| {
+            let margin = |t: &Temp| t.crit.map_or(f32::MAX - t.celsius, |c| c - t.celsius);
+            margin(b).total_cmp(&margin(a))
+        })
+    }
+
+    /// The first fan's speed in RPM.
+    pub fn fan_rpm(&self) -> Option<u32> {
+        self.fans.iter().find_map(|f| f.rpm)
+    }
+
+    /// The first fan's speed as a share of its maximum.
+    pub fn fan_percent(&self) -> Option<f32> {
+        self.fans.iter().find_map(|f| f.percent)
     }
 
     pub fn vram_fraction(&self) -> Option<f32> {
@@ -265,6 +316,17 @@ struct Card {
     last_nvml_usage: Option<f32>,
     /// The idle counter and when it was read, for the next tick's load.
     last_idle: Option<(u64, Stamp)>,
+}
+
+impl Card {
+    /// Replace the card's facts; the samples share them until they change.
+    fn update_info(&mut self, change: impl FnOnce(&mut GpuInfo)) {
+        let mut info = (*self.info).clone();
+        change(&mut info);
+        if info != *self.info {
+            self.info = Arc::new(info);
+        }
+    }
 }
 
 pub struct GpuCollector {
@@ -425,13 +487,20 @@ impl GpuCollector {
         let ids_dir = found.pci.as_ref().unwrap_or(&found.dir);
         let ids = PciIds::read(ids_dir);
         let vendor = GpuVendor::from_pci(&ids.vendor);
-        let files = sysfs::find_files(&found.dir, vendor, driver.as_deref());
+        let files = sysfs::find_files(&found.dir, found.pci.as_deref(), vendor, driver.as_deref());
         let kind = discover::kind(found, vendor, &ids.vendor, driver.as_deref(), files.amd_apu);
         // NVML is opened on a tick, and only for a card that is awake;
         // until then the name comes from pci.ids.
-        let name = pci::model_name(self.pci_ids.as_deref().unwrap_or_default(), &ids)
+        let pci_db = self.pci_ids.as_deref().unwrap_or_default();
+        let name = pci::model_name(pci_db, &ids)
             .map(|model| with_vendor(vendor, &model))
             .unwrap_or_else(|| format!("{} Graphics", vendor.as_str()));
+        let on_pci = found.pci.is_some() && !ids.vendor.is_empty();
+        let pair = |a: &str, b: &str| (!a.is_empty() && !b.is_empty()).then(|| format!("{a}:{b}"));
+        // A board made by the chip's maker has nothing to add.
+        let board_vendor = (on_pci && ids.subsystem_vendor != ids.vendor)
+            .then(|| pci::vendor_name(pci_db, &ids.subsystem_vendor))
+            .flatten();
         let power = found.pci.as_ref().unwrap_or(&found.dir).join("power");
         Card {
             nvidia: driver.as_deref() == Some("nvidia"),
@@ -445,6 +514,12 @@ impl GpuCollector {
                 driver,
                 pci: found.pci.is_some(),
                 nodes: found.nodes.clone(),
+                pci_ids: on_pci.then(|| pair(&ids.vendor, &ids.device)).flatten(),
+                board_ids: on_pci
+                    .then(|| pair(&ids.subsystem_vendor, &ids.subsystem_device))
+                    .flatten(),
+                board_vendor,
+                specs: None,
             }),
             files,
             nvml: None,
@@ -495,11 +570,7 @@ impl GpuCollector {
                         card.nvml = session.device(&card.info.id);
                         card.nvml_seen = 0;
                         if let Some(name) = card.nvml.and_then(|d| session.name(d)) {
-                            if name != card.info.name {
-                                let mut info = (*card.info).clone();
-                                info.name = name;
-                                card.info = Arc::new(info);
-                            }
+                            card.update_info(|info| info.name = name);
                         }
                     }
                     self.nvml = Some(session);
@@ -568,6 +639,11 @@ impl Collector for GpuCollector {
             .collect();
         self.manage_nvml(&asleep, started);
         let nvml_missing = self.nvml_missing();
+        // Every driver but NVIDIA's comes with the kernel.
+        let kernel = root
+            .read_proc("sys/kernel/osrelease")
+            .ok()
+            .map(|r| format!("Linux {}", r.trim()));
         let devices = self
             .cards
             .iter_mut()
@@ -578,8 +654,28 @@ impl Collector for GpuCollector {
                     card.last_idle = None;
                 }
                 let session = self.nvml.as_deref();
+                if !asleep && card.info.specs.is_none() {
+                    // Once, while it is awake: versions, limits, the link.
+                    let specs = match (session, card.nvml) {
+                        (Some(session), Some(device)) => Some(session.specs(device)),
+                        _ if card.nvidia => None, // until NVML is open
+                        _ => Some(sysfs::read_specs(&card.files)),
+                    };
+                    if let Some(mut specs) = specs {
+                        if specs.driver_version.is_none() {
+                            specs.driver_version = if card.nvidia {
+                                fs::read_to_string(root.sys_path("module/nvidia/version"))
+                                    .ok()
+                                    .map(|v| v.trim().to_owned())
+                            } else {
+                                kernel.clone()
+                            };
+                        }
+                        card.update_info(|info| info.specs = Some(specs));
+                    }
+                }
                 let (reading, mut load) = match (asleep, session, card.nvml) {
-                    (true, _, _) => (NvmlReading::default(), Err(Missing::Asleep)),
+                    (true, _, _) => (Reading::default(), Err(Missing::Asleep)),
                     (false, Some(session), Some(device)) => {
                         let reading = session.read(device);
                         card.last_nvml_usage = reading.usage;
@@ -592,7 +688,7 @@ impl Collector for GpuCollector {
                     }
                     // An NVIDIA card while NVML is closed: its files say
                     // nothing, and reading them could keep it awake.
-                    (false, _, _) if card.nvidia => (NvmlReading::default(), Err(nvml_missing)),
+                    (false, _, _) if card.nvidia => (Reading::default(), Err(nvml_missing)),
                     (false, _, _) => {
                         let reading = sysfs::read_files(&card.files);
                         let load = reading.usage.ok_or(Missing::NotSupported);
@@ -612,15 +708,27 @@ impl Collector for GpuCollector {
                     max_freq_mhz: reading.max_freq_mhz,
                     mem_freq_mhz: reading.mem_freq_mhz,
                     mem_max_freq_mhz: reading.mem_max_freq_mhz,
+                    gtt_used: reading.gtt_used,
+                    memory_busy: reading.memory_busy,
+                    engines: reading.engines,
                     temp_c: reading
-                        .temp_c
-                        .filter(|t| sysfs::TEMP_RANGE_C.contains(&i64::from(*t))),
+                        .temps
+                        .first()
+                        .and_then(|t| sysfs::celsius(t.celsius as i64)),
+                    temps: reading
+                        .temps
+                        .into_iter()
+                        .filter(|t| sysfs::celsius(t.celsius as i64).is_some())
+                        .collect(),
                     power_w: reading.power_w,
                     power_cap_w: reading.power_cap_w,
-                    fan_rpm: (!asleep && !card.nvidia)
-                        .then(|| sysfs::fan_rpm(&card.files.fan))
-                        .flatten(),
-                    fan_percent: reading.fan_percent,
+                    energy_j: reading.energy_j,
+                    fans: reading.fans,
+                    voltage_mv: reading.voltage_mv,
+                    throttle: reading.throttle,
+                    perf_state: reading.perf_state,
+                    pcie: reading.pcie,
+                    pcie_rx_tx: reading.pcie_rx_tx,
                 }
             })
             .collect();

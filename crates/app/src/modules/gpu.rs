@@ -7,7 +7,9 @@ use crate::format;
 use crate::widgets::{Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::gpu::{GpuCollector, GpuDevice, GpuKind, Missing};
+use corewatch_core::gpu::{
+    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, Missing, PcieLink, Temp, Throttle,
+};
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
@@ -118,9 +120,18 @@ struct GpuBlock {
     mem_clock: adw::ActionRow,
     vram: adw::ActionRow,
     vram_bar: gtk::LevelBar,
+    gtt: adw::ActionRow,
+    memory_busy: adw::ActionRow,
+    engines: adw::ActionRow,
     temp: adw::ActionRow,
     power: adw::ActionRow,
     fan: adw::ActionRow,
+    voltage: adw::ActionRow,
+    throttle: adw::ActionRow,
+    pcie: adw::ActionRow,
+    driver: adw::ActionRow,
+    firmware: adw::ActionRow,
+    board: adw::ActionRow,
 }
 
 impl GpuBlock {
@@ -183,9 +194,18 @@ impl GpuBlock {
             .valign(gtk::Align::Center)
             .build();
         vram.add_suffix(&vram_bar);
+        let gtt = row("Shared Memory (GTT)");
+        let memory_busy = row("Memory Controller");
+        let engines = row("Engines");
         let temp = row("Temperature");
         let power = row("Power");
         let fan = row("Fan");
+        let voltage = row("Core Voltage");
+        let throttle = row("Slowing Down");
+        let pcie = row("PCIe Link");
+        let driver = row("Driver");
+        let firmware = row("VBIOS");
+        let board = row("Board");
 
         let container = gtk::Box::new(gtk::Orientation::Vertical, 12);
         container.append(&header);
@@ -201,9 +221,18 @@ impl GpuBlock {
             mem_clock,
             vram,
             vram_bar,
+            gtt,
+            memory_busy,
+            engines,
             temp,
             power,
             fan,
+            voltage,
+            throttle,
+            pcie,
+            driver,
+            firmware,
+            board,
         }
     }
 
@@ -252,14 +281,209 @@ impl GpuBlock {
         set(&self.vram, vram);
         self.vram_bar
             .set_value(f64::from(d.vram_fraction().unwrap_or(0.0)));
-        set(&self.temp, d.temp_c.map(|t| format::celsius(t as f32)));
-        set(&self.power, pair(d.power_w, d.power_cap_w, watts));
-        let fan = d
-            .fan_rpm
-            .map(rpm)
-            .or_else(|| d.fan_percent.map(format::percent));
-        set(&self.fan, fan);
+        set(
+            &self.gtt,
+            d.gtt_used.map(|used| {
+                let total = d.info.specs.as_ref().and_then(|s| s.gtt_total);
+                match total {
+                    Some(total) => format::fmt(
+                        "{used} of {total}",
+                        &[
+                            ("used", &format::size(used)),
+                            ("total", &format::size(total)),
+                        ],
+                    ),
+                    None => format::size(used),
+                }
+            }),
+        );
+        set(&self.memory_busy, d.memory_busy.map(format::percent));
+        set(&self.engines, engines_text(&d.engines));
+        set(&self.temp, temps_text(&d.temps));
+        set(&self.power, power_text(d));
+        set(&self.fan, fans_text(d));
+        set(
+            &self.voltage,
+            d.voltage_mv.map(|mv| {
+                format::fmt(
+                    "{volts} V",
+                    &[("volts", &format!("{:.3}", mv as f32 / 1000.0))],
+                )
+            }),
+        );
+        set(&self.throttle, d.throttle.as_deref().map(throttle_text));
+        set(
+            &self.pcie,
+            d.pcie.map(|now| {
+                let max = d.info.specs.as_ref().and_then(|s| s.pcie_max);
+                match max {
+                    Some(max) if max != now => format::fmt(
+                        // the link now and at most, e.g. "Gen 3 x8 of Gen 4 x16"
+                        "{now} of {max}",
+                        &[("now", &link_text(now)), ("max", &link_text(max))],
+                    ),
+                    _ => link_text(now),
+                }
+            }),
+        );
+        set_specs(self, &d.info);
     }
+}
+
+/// The rows of what a card tells once: driver, VBIOS, board.
+fn set_specs(block: &GpuBlock, info: &GpuInfo) {
+    let specs = info.specs.as_ref();
+    set(
+        &block.driver,
+        info.driver.as_ref().map(
+            |driver| match specs.and_then(|s| s.driver_version.as_ref()) {
+                Some(version) => format::fmt(
+                    "{driver}, {version}",
+                    &[("driver", driver), ("version", version)],
+                ),
+                None => driver.clone(),
+            },
+        ),
+    );
+    set(&block.firmware, specs.and_then(|s| s.firmware.clone()));
+    let ids = [info.pci_ids.as_deref(), info.board_ids.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    set(
+        &block.board,
+        match (&info.board_vendor, ids.is_empty()) {
+            (Some(vendor), false) => Some(format::fmt(
+                "{vendor} · {ids}",
+                &[("vendor", vendor), ("ids", &ids)],
+            )),
+            (Some(vendor), true) => Some(vendor.clone()),
+            (None, false) => Some(ids),
+            (None, true) => None,
+        },
+    );
+}
+
+/// "Edge 61 °C (limit 100 °C) · Junction 75 °C (limit 110 °C)".
+fn temps_text(temps: &[Temp]) -> Option<String> {
+    if temps.is_empty() {
+        return None;
+    }
+    let one = |t: &Temp| {
+        let value = format::celsius(t.celsius);
+        let value = match t.crit {
+            Some(crit) => format::fmt(
+                // a temperature and where the card slows down, e.g. "75 °C (limit 110 °C)"
+                "{value} (limit {limit})",
+                &[("value", &value), ("limit", &format::celsius(crit))],
+            ),
+            None => value,
+        };
+        match sensor_name(&t.label) {
+            Some(name) => format::fmt("{name} {value}", &[("name", &name), ("value", &value)]),
+            None => value,
+        }
+    };
+    Some(temps.iter().map(one).collect::<Vec<_>>().join(" · "))
+}
+
+/// The drivers' names of sensors, in words.
+fn sensor_name(label: &str) -> Option<String> {
+    Some(match label {
+        "" => return None,
+        "edge" => String::from("Edge"),
+        "junction" => String::from("Junction"),
+        "mem" | "vram" => String::from("Memory"),
+        "pkg" => String::from("Package"),
+        "mctrl" => String::from("Memory controller"),
+        "pcie" => String::from("PCIe"),
+        other => other.to_owned(),
+    })
+}
+
+fn power_text(d: &GpuDevice) -> Option<String> {
+    let now = pair(d.power_w, d.power_cap_w, watts)?;
+    let range = d.info.specs.as_ref().and_then(|s| s.power_limit_range);
+    Some(match range {
+        Some((min, max)) => format::fmt(
+            // power, its limit, and the range the limit can be set in
+            "{now} (limit can be {min} to {max})",
+            &[("now", &now), ("min", &watts(min)), ("max", &watts(max))],
+        ),
+        None => now,
+    })
+}
+
+/// Every fan: "1480 RPM · 38%", several separated by commas.
+fn fans_text(d: &GpuDevice) -> Option<String> {
+    if d.fans.is_empty() {
+        return None;
+    }
+    let one = |f: &corewatch_core::gpu::Fan| {
+        let parts: Vec<String> = [f.rpm.map(rpm), f.percent.map(format::percent)]
+            .into_iter()
+            .flatten()
+            .collect();
+        parts.join(" · ")
+    };
+    Some(d.fans.iter().map(one).collect::<Vec<_>>().join(", "))
+}
+
+fn engines_text(engines: &[(EngineClass, f32)]) -> Option<String> {
+    if engines.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = engines
+        .iter()
+        .map(|(class, share)| {
+            format::fmt(
+                "{engine} {share}",
+                &[
+                    ("engine", &engine_name(class)),
+                    ("share", &format::percent(*share)),
+                ],
+            )
+        })
+        .collect();
+    Some(list.join(" · "))
+}
+
+pub fn engine_name(class: &EngineClass) -> String {
+    match class {
+        EngineClass::Render3d => String::from("3D"),
+        EngineClass::Compute => String::from("Compute"),
+        EngineClass::Video => String::from("Video"),
+        EngineClass::VideoDecode => String::from("Video decode"),
+        EngineClass::VideoEncode => String::from("Video encode"),
+        EngineClass::VideoEnhance => String::from("Video enhance"),
+        EngineClass::Copy => String::from("Copy"),
+        EngineClass::Other(name) => name.clone(),
+    }
+}
+
+fn throttle_text(reasons: &[Throttle]) -> String {
+    if reasons.is_empty() {
+        return String::from("No");
+    }
+    let words: Vec<String> = reasons
+        .iter()
+        .map(|r| match r {
+            Throttle::Thermal => String::from("Too hot"),
+            Throttle::PowerLimit => String::from("At its power limit"),
+            Throttle::Hardware => String::from("Hardware slowdown"),
+            Throttle::Other => String::from("Other limit"),
+        })
+        .collect();
+    words.join(", ")
+}
+
+/// "Gen 4 x16".
+fn link_text(link: PcieLink) -> String {
+    format::fmt(
+        "Gen {generation} x{width}",
+        &[("generation", &link.generation), ("width", &link.width)],
+    )
 }
 
 /// The load, or why it is not known.

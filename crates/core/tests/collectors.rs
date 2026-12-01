@@ -490,7 +490,7 @@ fn intel_gpu_load_comes_from_its_idle_time() {
 
 #[test]
 fn gpus_of_every_vendor_report_what_their_driver_has() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
+    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing, PcieLink};
 
     let root = fixture("gpus");
     let mut collector = GpuCollector::new(&root).unwrap();
@@ -518,7 +518,42 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
     assert_eq!(amd.temp_c, Some(61));
     assert_eq!(amd.power_w, Some(98.0));
     assert_eq!(amd.power_cap_w, Some(145.0));
-    assert_eq!(amd.fan_rpm, Some(1210));
+    assert_eq!(amd.fan_rpm(), Some(1210));
+    // Every sensor with its name and limits; the junction is closest to
+    // its limit.
+    let temps: Vec<_> = amd
+        .temps
+        .iter()
+        .map(|t| (t.label.as_str(), t.celsius, t.crit, t.emergency))
+        .collect();
+    assert_eq!(
+        temps,
+        [
+            ("edge", 61.0, Some(100.0), Some(105.0)),
+            ("junction", 75.0, Some(110.0), Some(115.0)),
+            ("mem", 70.0, Some(100.0), None),
+        ]
+    );
+    assert_eq!(amd.hottest().unwrap().label, "mem");
+    assert_eq!(amd.memory_busy, Some(0.41));
+    assert_eq!(amd.gtt_used, Some(432013312));
+    assert_eq!(amd.voltage_mv, Some(1050));
+    assert!((amd.fan_percent().unwrap() - 97.0 / 255.0).abs() < 1e-6);
+    // An idle card slows its link down.
+    let link = |generation, width| Some(PcieLink { generation, width });
+    assert_eq!(amd.pcie, link(3, 8));
+    // What it tells once: versions, the board's maker, its limits.
+    assert_eq!(amd.info.pci_ids.as_deref(), Some("1002:67df"));
+    assert_eq!(
+        amd.info.board_vendor.as_deref(),
+        Some("Micro-Star International Co., Ltd. [MSI]")
+    );
+    let specs = amd.info.specs.as_ref().unwrap();
+    assert_eq!(specs.driver_version.as_deref(), Some("Linux 7.3.1-arch1-1"));
+    assert_eq!(specs.firmware.as_deref(), Some("113-D0090200-100"));
+    assert_eq!(specs.gtt_total, Some(16777216000));
+    assert_eq!(specs.pcie_max, link(3, 16));
+    assert_eq!(specs.power_limit_range, Some((120.0, 160.0)));
 
     // Asleep: named, but nothing read (reading would wake it).
     let nvidia = &gpus[1];
@@ -527,6 +562,8 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
     assert!(nvidia.asleep);
     assert_eq!(nvidia.load, Err(Missing::Asleep));
     assert_eq!(nvidia.temp_c, None);
+    // Not even its versions: reading them could wake it.
+    assert_eq!(nvidia.info.specs, None);
 
     let intel = &gpus[2];
     assert_eq!(intel.info.name, "Intel Iris Xe Graphics");
@@ -701,10 +738,8 @@ fn a_card_plugged_in_later_shows_up() {
 /// NVML stand-ins: a library that is not there, one from an older driver
 /// than the one running, and one with a single card.
 mod fake_nvml {
-    use corewatch_core::gpu::nvml::{
-        NvmlLibrary, NvmlProcess, NvmlReading, NvmlSession, NvmlUnavailable,
-    };
-    use corewatch_core::gpu::EngineClass;
+    use corewatch_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
+    use corewatch_core::gpu::{EngineClass, Fan, Reading, Specs, Temp, Throttle};
 
     pub struct Absent;
     impl NvmlLibrary for Absent {
@@ -739,19 +774,49 @@ mod fake_nvml {
         fn name(&self, _: usize) -> Option<String> {
             Some("NVIDIA GeForce RTX 4060 Laptop GPU".into())
         }
-        fn read(&self, _: usize) -> NvmlReading {
+        fn read(&self, _: usize) -> Reading {
             if self.lost {
-                return NvmlReading {
+                return Reading {
                     lost: true,
-                    ..NvmlReading::default()
+                    ..Reading::default()
                 };
             }
-            NvmlReading {
+            Reading {
                 usage: Some(0.71),
+                engines: vec![
+                    (EngineClass::Render3d, 0.71),
+                    (EngineClass::VideoDecode, 0.2),
+                ],
                 vram_used: Some(3 << 30),
                 vram_total: Some(8 << 30),
-                temp_c: Some(64),
-                ..NvmlReading::default()
+                temps: vec![Temp {
+                    label: String::new(),
+                    celsius: 64.0,
+                    crit: Some(87.0),
+                    emergency: Some(102.0),
+                }],
+                fans: vec![
+                    Fan {
+                        rpm: None,
+                        percent: Some(0.4),
+                    },
+                    Fan {
+                        rpm: None,
+                        percent: Some(0.42),
+                    },
+                ],
+                throttle: Some(vec![Throttle::PowerLimit]),
+                perf_state: Some(0),
+                energy_j: Some(1234.5),
+                ..Reading::default()
+            }
+        }
+        fn specs(&self, _: usize) -> Specs {
+            Specs {
+                driver_version: Some("580.95.05".into()),
+                firmware: Some("95.07.36.00.0B".into()),
+                fan_count: Some(2),
+                ..Specs::default()
             }
         }
         fn processes(&self, _: usize, since: u64) -> (Vec<NvmlProcess>, u64) {
@@ -784,6 +849,17 @@ fn nvidia_cards_are_read_through_nvml() {
     assert_eq!(card.info.name, "NVIDIA GeForce RTX 4060 Laptop GPU");
     assert_eq!(card.load, Ok(0.71));
     assert_eq!(card.vram_used, Some(3 << 30));
+    assert_eq!(card.temp_c, Some(64));
+    assert_eq!(card.temps[0].crit, Some(87.0));
+    assert_eq!(card.fans.len(), 2);
+    assert_eq!(
+        card.throttle,
+        Some(vec![corewatch_core::gpu::Throttle::PowerLimit])
+    );
+    assert_eq!(card.engines[1], (EngineClass::VideoDecode, 0.2));
+    let specs = card.info.specs.as_ref().unwrap();
+    assert_eq!(specs.driver_version.as_deref(), Some("580.95.05"));
+    assert_eq!(specs.firmware.as_deref(), Some("95.07.36.00.0B"));
     // Every user's processes, with their card and memory.
     let (pid, usage) = &gpu.processes[0];
     assert_eq!(*pid, 48211);
