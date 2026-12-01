@@ -131,13 +131,18 @@ struct Alert {
 /// A graphics card close to its temperature limit (the junction, not just
 /// the edge), with its video memory almost full, or slowed down for a
 /// minute.
-fn gpu_alerts(s: &Snapshot, list: &mut Vec<Alert>) {
+fn gpu_alerts(s: &Snapshot, limits: &AlertSettings, list: &mut Vec<Alert>) {
     use corewatch_core::gpu::Throttle;
     let Some(gpu) = &s.gpu else { return };
     for d in gpu.gpus() {
         let name = &d.info.name;
         let id = &d.info.id;
-        if let Some((t, crit)) = d.hottest().and_then(|t| Some((t, t.crit?))) {
+        let page = crate::modules::gpu::page_of(gpu, id);
+        if let Some((t, crit)) = d
+            .hottest()
+            .and_then(|t| Some((t, t.crit?)))
+            .filter(|_| limits.gpu_limit)
+        {
             list.push(Alert {
                 id: format!("gpu-limit-{id}"),
                 title: String::from("A graphics card is close to its temperature limit"),
@@ -149,13 +154,13 @@ fn gpu_alerts(s: &Snapshot, list: &mut Vec<Alert>) {
                         ("limit", &format::celsius(crit)),
                     ],
                 ),
-                page: "gpu",
+                page,
                 past: t.celsius >= crit - GPU_NEAR_LIMIT_C,
                 back: t.celsius < crit - GPU_NEAR_LIMIT_C - MARGIN_CELSIUS,
                 hold: HOLD_TEMPERATURE,
             });
         }
-        if let Some(used) = d.vram_fraction() {
+        if let Some(used) = d.vram_fraction().filter(|_| limits.gpu_memory) {
             list.push(Alert {
                 id: format!("gpu-memory-{id}"),
                 title: String::from("Video memory is almost full"),
@@ -163,13 +168,13 @@ fn gpu_alerts(s: &Snapshot, list: &mut Vec<Alert>) {
                     "{name}: apps may slow down or move data to system memory.",
                     &[("name", name)],
                 ),
-                page: "gpu",
+                page,
                 past: used >= GPU_VRAM_FULL,
                 back: used < GPU_VRAM_FULL - MARGIN_SHARE,
                 hold: HOLD_TEMPERATURE,
             });
         }
-        if let Some(reasons) = &d.throttle {
+        if let Some(reasons) = d.throttle.as_ref().filter(|_| limits.gpu_slowdown) {
             let slowing = reasons.iter().any(|r| {
                 matches!(
                     r,
@@ -183,7 +188,7 @@ fn gpu_alerts(s: &Snapshot, list: &mut Vec<Alert>) {
                     "{name} runs below its speed because it is too hot or at its power limit.",
                     &[("name", name)],
                 ),
-                page: "gpu",
+                page,
                 past: slowing,
                 back: !slowing,
                 hold: HOLD_GPU_SLOWDOWN,
@@ -224,7 +229,7 @@ fn alerts(s: &Snapshot, limits: &AlertSettings) -> Vec<Alert> {
                 list.push(temperature(
                     &format!("gpu-temperature-{}", device.info.id),
                     &device.info.name,
-                    "gpu",
+                    crate::modules::gpu::page_of(gpu, &device.info.id),
                     celsius as f32,
                 ));
             }
@@ -248,9 +253,7 @@ fn alerts(s: &Snapshot, limits: &AlertSettings) -> Vec<Alert> {
             hold: HOLD_MEMORY,
         });
     }
-    if limits.gpu {
-        gpu_alerts(s, &mut list);
-    }
+    gpu_alerts(s, limits, &mut list);
     if let Some(d) = &s.disk {
         for fs in &d.filesystems {
             let used = fs.space.used_fraction();

@@ -115,9 +115,21 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
         sensitive: bind alerts_row.active;
       }
 
-      Adw.SwitchRow alert_gpu_row {
-        title: "Graphics Cards";
-        subtitle: "A card close to its temperature limit, its video memory almost full, or slowed down for a minute";
+      Adw.SwitchRow alert_gpu_limit_row {
+        title: "Graphics Card Near Its Limit";
+        subtitle: "A sensor of a graphics card, the junction too, within 10 °C of where the card slows down";
+        sensitive: bind alerts_row.active;
+      }
+
+      Adw.SwitchRow alert_gpu_memory_row {
+        title: "Video Memory Almost Full";
+        subtitle: "A graphics card's video memory above 95% for 10 seconds";
+        sensitive: bind alerts_row.active;
+      }
+
+      Adw.SwitchRow alert_gpu_slowdown_row {
+        title: "Graphics Card Slowed Down";
+        subtitle: "A graphics card held back by heat or its power limit for a minute";
         sensitive: bind alerts_row.active;
       }
 

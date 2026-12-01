@@ -45,7 +45,11 @@ mod imp {
         #[template_child]
         pub alert_busy_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
-        pub alert_gpu_row: TemplateChild<adw::SwitchRow>,
+        pub alert_gpu_limit_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub alert_gpu_memory_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub alert_gpu_slowdown_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub background_row: TemplateChild<adw::SwitchRow>,
     }
@@ -250,9 +254,17 @@ impl PreferencesDialog {
         imp.alert_busy_row.connect_active_notify(|row| {
             update(|s| s.alerts.busy_process = row.is_active());
         });
-        imp.alert_gpu_row.set_active(a.gpu);
-        imp.alert_gpu_row.connect_active_notify(|row| {
-            update(|s| s.alerts.gpu = row.is_active());
+        imp.alert_gpu_limit_row.set_active(a.gpu_limit);
+        imp.alert_gpu_limit_row.connect_active_notify(|row| {
+            update(|s| s.alerts.gpu_limit = row.is_active());
+        });
+        imp.alert_gpu_memory_row.set_active(a.gpu_memory);
+        imp.alert_gpu_memory_row.connect_active_notify(|row| {
+            update(|s| s.alerts.gpu_memory = row.is_active());
+        });
+        imp.alert_gpu_slowdown_row.set_active(a.gpu_slowdown);
+        imp.alert_gpu_slowdown_row.connect_active_notify(|row| {
+            update(|s| s.alerts.gpu_slowdown = row.is_active());
         });
         imp.background_row.set_active(a.background);
         imp.background_row.connect_active_notify(|row| {

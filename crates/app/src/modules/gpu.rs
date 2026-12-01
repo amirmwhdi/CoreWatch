@@ -47,16 +47,13 @@ fn pages(root: &SysRoot) -> Vec<Box<dyn ResourcePage>> {
     if cards.len() < 2 {
         return vec![page()];
     }
+    // The first keeps the plain id, so a saved start page still works.
+    // Eight cards get a page each; more are on the overview.
     cards
         .iter()
+        .zip(PAGE_IDS)
         .enumerate()
-        .map(|(i, card)| {
-            // The first keeps the plain id, so a saved start page still works.
-            let id: &'static str = if i == 0 {
-                "gpu"
-            } else {
-                Box::leak(format!("gpu-{i}").into_boxed_str())
-            };
+        .map(|(i, (card, id))| {
             let page: Box<dyn ResourcePage> = Box::new(GpuPage::new(
                 id,
                 short_name(&card.name),
@@ -73,6 +70,22 @@ pub const MODULE: Module = Module {
     page,
     pages: Some(pages),
 };
+
+/// Page ids of the graphics pages, in the order of the real GPUs.
+const PAGE_IDS: [&str; 8] = [
+    "gpu", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7",
+];
+
+/// The page that shows card `id`: its place among the real GPUs, as
+/// [`pages`] made them (a single "gpu" page for one card).
+pub fn page_of(gpu: &GpuSample, id: &str) -> &'static str {
+    let gpus: Vec<&GpuDevice> = gpu.gpus().collect();
+    if gpus.len() < 2 {
+        return PAGE_IDS[0];
+    }
+    let index = gpus.iter().position(|d| d.info.id == id).unwrap_or(0);
+    PAGE_IDS.get(index).copied().unwrap_or(PAGE_IDS[0])
+}
 
 /// A card's name without its maker's words: "RTX 4060 Laptop GPU",
 /// "Radeon RX 7800 XT", "UHD Graphics 770".

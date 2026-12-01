@@ -682,6 +682,8 @@ impl GpuCollector {
         match self.nvml_unavailable {
             Some(NvmlUnavailable::Missing) => Missing::NeedsLibrary,
             Some(NvmlUnavailable::VersionMismatch) => Missing::NeedsRestart,
+            // Closed so an idle laptop card can sleep ([`NvmlPolicy`]).
+            None if self.nvml_policy.closed_until.is_some() => Missing::Resting,
             _ => Missing::Measuring,
         }
     }
