@@ -287,19 +287,26 @@ mod imp {
             graph.set_overflow(gtk::Overflow::Hidden);
             graph.add_css_class("card");
 
-            // Follow the user's accent color and light/dark style without a restart.
+            // Follow the user's accent color (libadwaita 1.6 and later) and
+            // light/dark style without a restart.
             let style = adw::StyleManager::default();
-            let accent = style.connect_accent_color_notify(glib::clone!(
+            let mut handlers = Vec::new();
+            if style.find_property("accent-color-rgba").is_some() {
+                handlers.push(style.connect_notify_local(
+                    Some("accent-color-rgba"),
+                    glib::clone!(
+                        #[weak]
+                        graph,
+                        move |_, _| graph.queue_draw()
+                    ),
+                ));
+            }
+            handlers.push(style.connect_dark_notify(glib::clone!(
                 #[weak]
                 graph,
                 move |_| graph.queue_draw()
-            ));
-            let dark = style.connect_dark_notify(glib::clone!(
-                #[weak]
-                graph,
-                move |_| graph.queue_draw()
-            ));
-            *self.style_handlers.borrow_mut() = vec![accent, dark];
+            )));
+            *self.style_handlers.borrow_mut() = handlers;
 
             // Scroll only while on screen.
             graph.connect_map(|graph| {
@@ -363,7 +370,7 @@ mod imp {
             let newest_x = w + step - shift;
             let y = |v: f32| h - (v / top).clamp(0.0, 1.0) * (h - 2.0) - 1.0;
 
-            let accent = adw::StyleManager::default().accent_color_rgba();
+            let accent = accent_color(&*self.obj());
             // Adapt visual scale to widget size (crisp rendering on 48px core boxes)
             let stroke = gsk::Stroke::new(if h < 60.0 { 1.6 } else { 2.4 });
             stroke.set_line_cap(gsk::LineCap::Round);
@@ -533,6 +540,21 @@ fn push_capped(series: &RefCell<VecDeque<f32>>, value: f32, capacity: u32) {
     while values.len() > capacity as usize {
         values.pop_front();
     }
+}
+
+/// The accent color: the user's choice on libadwaita 1.6 and later, the
+/// theme's accent before (Ubuntu 24.04's libadwaita 1.5 has no choice).
+fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
+    let style = adw::StyleManager::default();
+    if style.find_property("accent-color-rgba").is_some() {
+        return style.property::<gdk::RGBA>("accent-color-rgba");
+    }
+    // GTK 4.14 has no other way to read a theme color.
+    #[allow(deprecated)]
+    widget
+        .style_context()
+        .lookup_color("accent_bg_color")
+        .unwrap_or_else(|| gdk::RGBA::new(0.208, 0.518, 0.894, 1.0))
 }
 
 #[cfg(test)]

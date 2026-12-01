@@ -4,7 +4,7 @@
 # libadwaita), Fedora and Arch (the newest). Needs Podman or Docker.
 #
 #   tests/container.sh                    all three, every step of the old CI
-#   tests/container.sh debian             one of debian, fedora, arch
+#   tests/container.sh debian             one of debian, ubuntu, fedora, arch
 #   tests/container.sh arch -- test lint  arguments after -- go to run.sh
 #   tests/container.sh --rebuild debian   rebuild the image (new Rust, new packages)
 #
@@ -25,8 +25,8 @@ distros=""
 rebuild=false
 while [ $# -gt 0 ]; do
     case $1 in
-        debian | fedora | arch) distros="$distros $1" ;;
-        all) distros="debian fedora arch" ;;
+        debian | ubuntu | fedora | arch) distros="$distros $1" ;;
+        all) distros="debian ubuntu fedora arch" ;;
         --rebuild) rebuild=true ;;
         --) shift; break ;;
         -h | --help) usage; exit 0 ;;
@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ -n "$distros" ] || distros="debian fedora arch"
+[ -n "$distros" ] || distros="debian ubuntu fedora arch"
 # Without arguments for run.sh: everything the CI job ran, the release build too.
 [ $# -gt 0 ] || set -- versions fmt lint test data build
 

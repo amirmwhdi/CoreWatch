@@ -13,7 +13,7 @@
   <a href="https://github.com/amirmwhdi/CoreWatch/releases"><img src="https://img.shields.io/github/v/release/amirmwhdi/CoreWatch?include_prereleases&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux-informational" alt="Platform: Linux">
-  <img src="https://img.shields.io/badge/GTK-4.18%2B-4a86cf" alt="GTK 4.18 or newer">
+  <img src="https://img.shields.io/badge/GTK-4.14%2B-4a86cf" alt="GTK 4.14 or newer">
 </p>
 
 <p align="center">
@@ -228,10 +228,10 @@ for x86_64 and aarch64 (the Arch package is x86_64 only):
 | Package | For |
 | --- | --- |
 | `.flatpak` | Any distribution with Flatpak |
-| `.deb` | Debian 13 and newer, Ubuntu 26.04 and newer |
+| `.deb` | Ubuntu 24.04 LTS and newer and the distributions built on it (Linux Mint 22, Pop!_OS 24.04), Debian 13 and newer |
 | `.rpm` | Fedora |
 | `.pkg.tar.zst` | Arch Linux and its derivatives |
-| `.AppImage` | Any distribution with GTK 4.18 and libadwaita 1.7 installed |
+| `.AppImage` | Any distribution with GTK 4.14 and libadwaita 1.5 or newer installed |
 
 ```sh
 flatpak install --user corewatch-0.6.1-x86_64.flatpak
@@ -248,15 +248,18 @@ with vendored crates (`scripts/vendored-tarball.sh`).
 
 ## Build from source
 
-Corewatch needs GTK 4.18 or newer, libadwaita 1.7 or newer, and a recent
-stable Rust.
+Corewatch needs GTK 4.14 or newer, libadwaita 1.5 or newer, and Rust 1.92
+or newer (the GTK bindings need it; Debian 13's and Ubuntu 24.04's own
+`rustc` are older, so Rust comes from rustup). On libadwaita 1.5 the graphs
+use the theme's accent color; 1.6 and newer follow the accent the user
+picks.
 
 | Distribution | Install build dependencies |
 | --- | --- |
 | Arch | `sudo pacman -S --needed gtk4 libadwaita blueprint-compiler pkgconf base-devel rustup && rustup default stable` |
 | Debian 13 | `sudo apt install libgtk-4-dev libadwaita-1-dev blueprint-compiler pkg-config build-essential`, then Rust from [rustup.rs](https://rustup.rs) |
 | Fedora 42+ | `sudo dnf install gtk4-devel libadwaita-devel blueprint-compiler gcc`, then Rust from [rustup.rs](https://rustup.rs) |
-| Ubuntu 26.04 | same as Debian |
+| Ubuntu 24.04+ | same as Debian |
 
 Run it straight from the source tree:
 
@@ -265,7 +268,7 @@ cargo run -p corewatch --release
 ```
 
 To install it with its desktop entry, icon and AppStream metadata, use Meson
-(1.7 or newer):
+(1.3 or newer):
 
 ```sh
 meson setup build --prefix=/usr/local
@@ -415,7 +418,7 @@ machine.
 
 ```sh
 tests/run.sh                # formatting, Clippy, tests, desktop entry and metainfo
-tests/ci.sh                 # everything CI did: Debian 13, Fedora, Arch and the Flatpak (Podman or Docker)
+tests/ci.sh                 # everything CI did: Debian 13, Ubuntu 24.04, Fedora, Arch and the Flatpak (Podman or Docker)
 tests/install-hook.sh       # run tests/run.sh before every git push
 ```
 

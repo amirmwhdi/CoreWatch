@@ -8,7 +8,7 @@ hardware, with copies of real machines' files, is in
 
 | Command | Replaces | Needs |
 | --- | --- | --- |
-| `tests/run.sh` | the checks and tests, on your own system | Rust, GTK 4.18, libadwaita 1.7 |
+| `tests/run.sh` | the checks and tests, on your own system | Rust, GTK 4.14, libadwaita 1.5 |
 | `tests/container.sh` | the CI job on Debian 13, Fedora and Arch | Podman or Docker |
 | `tests/flatpak.sh` | the CI Flatpak job | Podman or Docker (or `flatpak-builder` with `--host`) |
 | `tests/ci.sh` | the whole CI workflow: both of the above | Podman or Docker |

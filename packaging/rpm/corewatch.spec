@@ -16,14 +16,14 @@ BuildRequires:  rust
 BuildRequires:  gcc
 BuildRequires:  meson
 BuildRequires:  blueprint-compiler
-BuildRequires:  pkgconfig(gtk4) >= 4.18
-BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
+BuildRequires:  pkgconfig(gtk4) >= 4.14
+BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 BuildRequires:  systemd-rpm-macros
 
-Requires:       gtk4 >= 4.18
-Requires:       libadwaita >= 1.7
+Requires:       gtk4 >= 4.14
+Requires:       libadwaita >= 1.5
 # pkexec, to turn the system service on from Preferences.
 Recommends:     polkit
 

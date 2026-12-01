@@ -2,8 +2,8 @@ project(
   'corewatch',
   version: '0.6.1',
   license: 'GPL-3.0-or-later',
-  # Debian 13 ships Meson 1.7.
-  meson_version: '>= 1.7.0',
+  # Ubuntu 24.04 ships Meson 1.3.
+  meson_version: '>= 1.3.0',
 )
 
 gnome = import('gnome')
@@ -15,8 +15,8 @@ bindir = prefix / get_option('bindir')
 libexecdir = prefix / get_option('libexecdir')
 datadir = prefix / get_option('datadir')
 
-dependency('gtk4', version: '>= 4.18')
-dependency('libadwaita-1', version: '>= 1.7')
+dependency('gtk4', version: '>= 4.14')
+dependency('libadwaita-1', version: '>= 1.5')
 find_program('blueprint-compiler')
 cargo = find_program('cargo')
 

@@ -21,7 +21,7 @@
 }
 
 .cw-dot.primary {
-  background-color: var(--accent-bg-color);
+  background-color: @accent_bg_color;
 }
 
 .cw-dot.secondary {
@@ -42,6 +42,6 @@
 .cw-badge {
   padding: 2px 10px;
   border-radius: 99px;
-  background-color: alpha(var(--accent-bg-color), 0.15);
-  color: var(--accent-color);
+  background-color: alpha(@accent_bg_color, 0.15);
+  color: @accent_color;
 }

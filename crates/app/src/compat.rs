@@ -1,9 +1,11 @@
 //! The only place for code that depends on the GTK or libadwaita version.
 //!
-//! Corewatch builds against a floor (GTK 4.18, libadwaita 1.7, as in Debian 13)
-//! and adds newer APIs behind cumulative Cargo features (`adw-1-8`, ...).
-//! Feature code calls neutral functions defined here; only this module uses
-//! `#[cfg(feature = ...)]` for library versions.
+//! Corewatch builds against a floor (GTK 4.14, libadwaita 1.5, as in Ubuntu
+//! 24.04 LTS) and adds newer APIs behind cumulative Cargo features
+//! (`adw-1-8`, ...), or looks them up at run time (the accent color of
+//! libadwaita 1.6, in `widgets::graph`). Feature code calls neutral
+//! functions defined here; only this module uses `#[cfg(feature = ...)]`
+//! for library versions.
 
 use crate::shortcuts::Group;
 use gtk::prelude::*;
