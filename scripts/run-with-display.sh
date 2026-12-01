@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run a command under a virtual X11 display (Xvfb), so GUI tests work
-# without a desktop session. Used by tests/run.sh.
+# without a desktop session. Used by the CI workflow.
 set -e
 
 if command -v xvfb-run >/dev/null 2>&1; then

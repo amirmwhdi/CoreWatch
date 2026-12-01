@@ -12,12 +12,14 @@ flatpak run io.github.amirmwhdi.Corewatch
 offline. Regenerate it whenever `Cargo.lock` changes:
 
 ```sh
-tests/flatpak.sh --fix
+curl -sSfLO https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+pip install --user aiohttp tomlkit
+python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
 ```
 
-It runs `flatpak-cargo-generator.py` from
+The script comes from
 [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
-`tests/flatpak.sh` (and `tests/ci.sh`) fails when the file is out of date.
+The CI workflow's Flatpak job fails when the file is out of date.
 
 Inside the sandbox `/proc/self/mountinfo` lists the sandbox's own mounts, so
 the Filesystems group on the Disks page is not meaningful there yet. CPU,

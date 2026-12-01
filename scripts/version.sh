@@ -14,9 +14,9 @@
 # today by default.
 #
 # After a bump: review `git diff`, commit as "release: <version>", tag
-# v<version>, push the tag, build and publish the packages
-# (release/build.sh, release/publish.sh; publish.sh then fills in the
-# commit of the Flathub manifest, to commit and push). See release/README.md.
+# v<version> and push the tag. The Release workflow on GitHub builds and
+# publishes the packages, then fills in the commit of the Flathub manifest
+# on main.
 set -eu
 
 cd "$(dirname "$0")/.."

@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/amirmwhdi/CoreWatch/actions/workflows/ci.yml"><img src="https://github.com/amirmwhdi/CoreWatch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/amirmwhdi/CoreWatch/releases"><img src="https://img.shields.io/github/v/release/amirmwhdi/CoreWatch?include_prereleases&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux-informational" alt="Platform: Linux">
@@ -293,7 +294,7 @@ COREWATCH_LOG=corewatch_core=debug cargo run -p corewatch   # custom log filter
 cargo run -p corewatch-core --example print           # CPU and memory in the terminal, no GUI
 COREWATCH_SYSROOT=crates/core/tests/fixtures/basic \
     cargo run -p corewatch                            # read a fake /proc and /sys
-tests/run.sh                                          # lint and tests (see tests/README.md)
+cargo test --workspace                                # the tests (see tests/README.md)
 ```
 
 ## Privacy and permissions
@@ -419,18 +420,20 @@ it. Modules are registered in one place, `crates/app/src/modules/mod.rs`.
 
 ### Testing
 
-Nothing runs on GitHub: the checks that used to be CI run on your own
-machine.
+Every push and pull request runs the CI workflow on GitHub
+(`.github/workflows/ci.yml`): formatting, Clippy, the tests, the desktop
+entry and metainfo and a release build on Ubuntu 24.04 (the oldest GTK and
+libadwaita), Debian 13, Fedora and Arch; the system service under a real
+systemd; and the Flatpak. On your own machine:
 
 ```sh
-tests/run.sh                # formatting, Clippy, tests, desktop entry and metainfo
-tests/ci.sh                 # everything CI did: Debian 13, Ubuntu 24.04, Fedora, Arch and the Flatpak (Podman or Docker)
-tests/install-hook.sh       # run tests/run.sh before every git push
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-[`tests/README.md`](tests/README.md) has the details: single steps, the
-packages that keep any step from being skipped, and where the tests and the
-fake `/proc` and `/sys` trees are.
+[`tests/README.md`](tests/README.md) has the details: what each CI job
+checks, and where the tests and the fake `/proc` and `/sys` trees are.
 
 ### Adding a module
 
@@ -444,8 +447,8 @@ The window and the sampler never change when a module is added.
 ### Releasing
 
 The version is written in Cargo, Meson, the metainfo and every packaging
-recipe. `scripts/version.sh` moves them all at once, and `tests/run.sh`
-fails when they disagree:
+recipe. `scripts/version.sh` moves them all at once, and CI fails when
+they disagree:
 
 ```sh
 scripts/version.sh                          # the current version
@@ -454,16 +457,23 @@ scripts/version.sh bump 0.4.0 notes.txt     # new version, one note per line
 ```
 
 The notes become the metainfo release and the Debian and RPM changelog
-entries. Then commit `release: <version>`, tag `v<version>`, push the tag,
-and build and publish the packages from your machine:
+entries. Then commit `release: <version>`, tag `v<version>` and push the
+tag:
 
 ```sh
-release/build.sh            # every package, into dist/<version>/
-release/publish.sh          # a GitHub release with them
+git commit -am "release: 0.7.0"
+git tag v0.7.0
+git push && git push origin v0.7.0
 ```
 
-[`release/README.md`](release/README.md) walks through a release step by
-step, ARM packages included.
+The Release workflow (`.github/workflows/release.yml`) then builds every
+package on GitHub, for x86_64 and ARM: `.deb` and AppImage on Ubuntu
+24.04, `.rpm` on Fedora, the Arch package and the Flatpak. It publishes
+them as a GitHub release with a `SHA256SUMS` (a pre-release when the
+version has a `-`), and fills in the tag's commit in the Flathub manifest
+on `main`; then update the Flathub repository
+(`packaging/flathub/README.md`). Run the workflow by hand (Actions →
+Release → Run workflow) to build the packages without publishing them.
 
 ## License
 

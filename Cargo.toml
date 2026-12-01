@@ -2,8 +2,7 @@
 resolver = "2"
 members = ["crates/core", "crates/app", "crates/daemon"]
 # Plain `cargo run` and `cargo build` mean the app; the system service is
-# built with `-p corewatch-daemon` or `--workspace` (Meson and tests/run.sh
-# name it).
+# built with `-p corewatch-daemon` or `--workspace` (Meson and CI name it).
 default-members = ["crates/core", "crates/app"]
 
 [workspace.package]

@@ -1,0 +1,178 @@
+name: CI
+
+# Every push and pull request: the checks and tests on the oldest and the
+# newest GTK and libadwaita Corewatch supports, the system service under a
+# real systemd, and the Flatpak.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The floor: the oldest GTK (4.14) and libadwaita (1.5), and the
+          # systems built on Ubuntu 24.04 (Linux Mint 22, Pop!_OS, Zorin).
+          - name: Ubuntu 24.04 (floor)
+            image: ubuntu:24.04
+            deps: >-
+              apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+              ca-certificates curl git build-essential pkg-config
+              libgtk-4-dev libadwaita-1-dev blueprint-compiler
+              meson desktop-file-utils appstream xvfb xauth
+          - name: Debian 13
+            image: debian:trixie
+            deps: >-
+              apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+              ca-certificates curl git build-essential pkg-config
+              libgtk-4-dev libadwaita-1-dev blueprint-compiler
+              meson desktop-file-utils appstream xvfb xauth
+          # The RPM world and recent GNOME.
+          - name: Fedora
+            image: fedora:latest
+            deps: >-
+              dnf install -y --setopt=install_weak_deps=False
+              gtk4-devel libadwaita-devel blueprint-compiler gcc pkgconf-pkg-config
+              git curl which meson desktop-file-utils appstream
+              xorg-x11-server-Xvfb xauth
+          # The edge: the newest GTK and libadwaita.
+          - name: Arch
+            image: archlinux:latest
+            deps: >-
+              pacman -Syu --noconfirm --needed
+              gtk4 libadwaita blueprint-compiler pkgconf base-devel git curl
+              meson desktop-file-utils appstream xorg-server-xvfb xorg-xauth
+    steps:
+      - name: System packages
+        run: ${{ matrix.deps }}
+      - uses: actions/checkout@v4
+      # gtk-rs needs a newer Rust than most distributions ship.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.image }}
+      - name: Versions agree
+        run: scripts/version.sh check
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        # A virtual display lets the template test build the real window.
+        run: scripts/run-with-display.sh cargo test --workspace
+      - name: Desktop entry and metainfo
+        run: |
+          desktop-file-validate data/io.github.amirmwhdi.Corewatch.desktop
+          appstreamcli validate --no-net --explain data/io.github.amirmwhdi.Corewatch.metainfo.xml
+      - name: Release build
+        run: cargo build --workspace --release
+
+  service:
+    name: System service (systemd)
+    # The runner itself boots with systemd: the service is installed as the
+    # packages install it, and checked for its user, its capabilities and
+    # whom it answers.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the service
+        run: cargo build -p corewatch-daemon
+      - name: Install it
+        run: |
+          sudo cp target/debug/corewatch-daemon /usr/libexec/corewatch-daemon
+          sed "s|@libexecdir@|/usr/libexec|" crates/daemon/corewatch-daemon.service.in |
+            sudo tee /etc/systemd/system/corewatch-daemon.service >/dev/null
+          sudo cp crates/daemon/corewatch.sysusers /usr/lib/sysusers.d/corewatch.conf
+          sudo systemd-sysusers corewatch.conf
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now corewatch-daemon.service
+          sleep 1
+          systemctl status --no-pager corewatch-daemon.service
+      - name: Its user and capabilities
+        run: |
+          pid=$(systemctl show -p MainPID --value corewatch-daemon)
+          grep -q "^Uid:[[:space:]]*$(id -u corewatch)[[:space:]]" "/proc/$pid/status"
+          # CAP_SYS_PTRACE (19) and CAP_DAC_READ_SEARCH (2), and nothing else.
+          grep -q "^CapAmb:[[:space:]]*0000000000080004" "/proc/$pid/status"
+          grep -q "^CapEff:[[:space:]]*0000000000080004" "/proc/$pid/status"
+      - name: It answers an administrator and refuses anyone else
+        run: |
+          cat >/tmp/ask.py <<'EOF'
+          import socket, sys
+          s = socket.socket(socket.AF_UNIX)
+          s.connect("/run/corewatch/daemon.sock")
+          f = s.makefile("rw")
+          greeting = f.readline().strip()
+          if len(sys.argv) > 1:
+              print(greeting)
+              sys.exit(0)
+          assert greeting == "V 1", greeting
+
+          def ask(request):
+              f.write(request + "\n")
+              f.flush()
+              lines = []
+              while (line := f.readline().rstrip("\n")) != "E":
+                  lines.append(line)
+              return lines
+
+          # PID 1 belongs to another user than the service's own.
+          lines = ask("p 1")
+          assert any(l.startswith("X /") for l in lines), lines
+          assert any(l.startswith("I ") for l in lines), lines
+          # Memory modules and containers' traffic: answered, never refused.
+          for request in ("d", "n", "r", "f"):
+              lines = ask(request)
+              assert not any(l.startswith("X ") for l in lines), (request, lines)
+          EOF
+          sudo python3 /tmp/ask.py
+          test "$(sudo -u nobody python3 /tmp/ask.py greeting)" = "X denied"
+      - name: The service's log
+        if: always()
+        run: sudo journalctl --no-pager -u corewatch-daemon.service
+
+  flatpak:
+    name: Flatpak (GNOME 49)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo-sources.json matches Cargo.lock
+        run: |
+          pip install --quiet aiohttp tomlkit 2>/dev/null ||
+            pip install --quiet --break-system-packages aiohttp tomlkit
+          curl -sSfL -o /tmp/fcg.py \
+            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 /tmp/fcg.py Cargo.lock -o /tmp/cargo-sources.json
+          if ! diff -u packaging/flatpak/cargo-sources.json /tmp/cargo-sources.json; then
+            echo "::error::cargo-sources.json is out of date: regenerate it (packaging/flatpak/README.md)"
+            exit 1
+          fi
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: corewatch.flatpak
+          manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json
+          cache-key: flatpak-builder-${{ github.sha }}

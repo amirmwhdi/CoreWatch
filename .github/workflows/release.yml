@@ -1,0 +1,325 @@
+name: Release
+
+# A tag v<version> builds every package, for x86_64 and ARM, and publishes
+# a GitHub release with them. Run it by hand (Actions → Release → Run
+# workflow) to build the packages without publishing anything: they are
+# then kept as the run's artifacts.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  source:
+    name: Source tarball
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils gcc libc6-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Every file names the same version (Cargo, Meson, metainfo, packaging).
+          version=$(scripts/version.sh check)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tarball with every crate vendored
+        run: |
+          git config --global --add safe.directory "$PWD"
+          scripts/vendored-tarball.sh "${{ steps.version.outputs.version }}" dist
+      # Build input for the .deb and the AppImage only; never published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  deb:
+    name: deb (${{ matrix.arch }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # Ubuntu 24.04 is the floor: the package installs on it, on Linux Mint
+    # 22 and Pop!_OS, on Debian 13 and on everything newer.
+    container: ubuntu:24.04
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils build-essential debhelper meson blueprint-compiler \
+            libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream
+      # gtk-rs needs a newer Rust than Ubuntu ships.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: source
+      - name: Build
+        run: |
+          v=${{ needs.source.outputs.version }}
+          cp "corewatch-$v.tar.xz" "corewatch_$v.orig.tar.xz"
+          tar -xf "corewatch-$v.tar.xz"
+          cd "corewatch-$v"
+          cp -r packaging/debian debian
+          # -d: cargo and rustc come from rustup above, not from apt.
+          # debhelper points HOME elsewhere: say where rustup's toolchains are.
+          export RUSTUP_HOME="$HOME/.rustup"
+          dpkg-buildpackage -us -uc -b -d
+          mkdir -p ../out
+          cp ../corewatch_*.deb "../out/corewatch-$v-linux-${{ matrix.arch }}.deb"
+      - name: The package installs
+        run: |
+          apt-get install -y ./out/*.deb
+          test -x /usr/bin/corewatch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  rpm:
+    name: rpm (${{ matrix.arch }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # Fedora's own Rust, from the spec's BuildRequires.
+    container: fedora:latest
+    steps:
+      - name: Build tools
+        run: dnf install -y --setopt=install_weak_deps=False rpm-build rpmdevtools dnf-plugins-core git
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          v=${{ needs.source.outputs.version }}
+          spec=packaging/rpm/corewatch.spec
+          dnf builddep -y "$spec"
+          rpmdev-setuptree
+          # The same tarball GitHub serves for the tag, which the spec names.
+          git config --global --add safe.directory "$PWD"
+          git archive --prefix="CoreWatch-$v/" -o ~/rpmbuild/SOURCES/CoreWatch-$v.tar.gz HEAD
+          rpmbuild -bb "$spec"
+          mkdir -p out
+          cp ~/rpmbuild/RPMS/*/corewatch-*.rpm "out/corewatch-$v-linux-${{ matrix.arch }}.rpm"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  arch:
+    name: Arch package
+    needs: source
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cargo meson blueprint-compiler \
+            gtk4 libadwaita appstream desktop-file-utils
+          useradd -m builder
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          v=${{ needs.source.outputs.version }}
+          pkg=/home/builder/pkg
+          mkdir -p "$pkg"
+          cp packaging/arch/PKGBUILD packaging/arch/corewatch.install "$pkg/"
+          # This commit, under the name the PKGBUILD downloads, so makepkg
+          # uses it instead of the tag tarball on GitHub.
+          git config --global --add safe.directory "$PWD"
+          git archive --prefix="CoreWatch-$v/" -o "$pkg/corewatch-$v.tar.gz" HEAD
+          chown -R builder "$pkg"
+          # makepkg refuses to run as root.
+          su builder -c "cd $pkg && makepkg --noconfirm"
+          mkdir -p out
+          cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-linux-x86_64.pkg.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: out/*
+          if-no-files-found: error
+
+  appimage:
+    name: AppImage (${{ matrix.arch }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # Built against Ubuntu 24.04's glibc (2.39), the binary runs there and on
+    # every newer system. GTK and libadwaita come from the system it runs on:
+    # 4.14 / 1.5 or newer.
+    container: ubuntu:24.04
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils file librsvg2-bin \
+            build-essential meson blueprint-compiler desktop-file-utils appstream \
+            libgtk-4-dev libadwaita-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: source
+      - name: Build into a staging tree
+        run: |
+          v=${{ needs.source.outputs.version }}
+          tar -xf "corewatch-$v.tar.xz"
+          cd "corewatch-$v"
+          . scripts/cargo-offline.sh
+          # No system service: an AppImage cannot install one.
+          meson setup build --prefix=/usr -Ddaemon=false
+          meson compile -C build
+          DESTDIR="$GITHUB_WORKSPACE/stage" meson install -C build
+      - name: AppImage
+        run: |
+          v=${{ needs.source.outputs.version }}
+          arch=${{ matrix.arch }}
+          app=io.github.amirmwhdi.Corewatch
+          mkdir -p out AppDir
+          cp -r stage/usr AppDir/usr
+          cp "AppDir/usr/share/applications/$app.desktop" AppDir/
+          # appimagetool wants a PNG for .DirIcon (it refuses an SVG one).
+          rsvg-convert -w 256 -h 256 -o "AppDir/$app.png" \
+            "AppDir/usr/share/icons/hicolor/scalable/apps/$app.svg"
+          ln -s "$app.png" AppDir/.DirIcon
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/corewatch" "$@"\n' >AppDir/AppRun
+          chmod +x AppDir/AppRun
+          base=https://github.com/AppImage
+          curl -fL -o appimagetool "$base/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
+          curl -fL -o runtime "$base/type2-runtime/releases/download/continuous/runtime-$arch"
+          chmod +x appimagetool
+          ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
+            AppDir "out/corewatch-$v-linux-$arch.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak (${{ matrix.arch }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: corewatch-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
+          manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-release-${{ github.sha }}
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: corewatch-*.flatpak
+          if-no-files-found: error
+
+  publish:
+    name: Publish the GitHub release
+    if: github.ref_type == 'tag'
+    needs: [source, deb, rpm, arch, appimage, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Only installable packages
+        run: |
+          cd artifacts
+          rm -f corewatch-*[0-9].tar.xz
+          for f in *; do
+            case "$f" in
+              *.deb | *.rpm | *.pkg.tar.zst | *.AppImage | *.flatpak) ;;
+              *) echo "::error::Unexpected release file: $f"; exit 1 ;;
+            esac
+          done
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * >SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Corewatch ${{ needs.source.outputs.version }}
+          files: artifacts/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          # A version with a "-" (0.7.0-beta.1) is a pre-release.
+          prerelease: ${{ contains(needs.source.outputs.version, '-') }}
+
+  flathub:
+    name: Flathub manifest
+    # The Flathub manifest builds the tag's commit, which exists only after
+    # tagging (scripts/version.sh leaves a placeholder): fill it in on main.
+    if: github.ref_type == 'tag'
+    needs: [source, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fill in the commit
+        run: |
+          manifest=packaging/flathub/io.github.amirmwhdi.Corewatch.json
+          if ! grep -q '"commit": "FILL-IN-AFTER-TAGGING"' "$manifest"; then
+            echo "Already filled in."
+            exit 0
+          fi
+          sed -i "s/\"commit\": \"FILL-IN-AFTER-TAGGING\"/\"commit\": \"$GITHUB_SHA\"/" "$manifest"
+          git config user.name "Amirmahdi"
+          git config user.email "amirmwhdi@users.noreply.github.com"
+          git commit -m "flathub: ${{ needs.source.outputs.version }}" "$manifest"
+          git push origin main
+          echo "Now update the Flathub repository: packaging/flathub/README.md"
