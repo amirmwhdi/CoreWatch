@@ -63,8 +63,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, runner: ubuntu-latest }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
+          # arch: Debian's name for it; file: the name every package's file uses.
+          - { arch: amd64, file: x86_64, runner: ubuntu-latest }
+          - { arch: arm64, file: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     # Ubuntu 24.04 is the floor: the package installs on it, on Linux Mint
     # 22 and Pop!_OS, on Debian 13 and on everything newer.
@@ -93,7 +94,7 @@ jobs:
           export RUSTUP_HOME="$HOME/.rustup"
           dpkg-buildpackage -us -uc -b -d
           mkdir -p ../out
-          cp ../corewatch_*.deb "../out/corewatch-$v-linux-${{ matrix.arch }}.deb"
+          cp ../corewatch_*.deb "../out/corewatch-$v-${{ matrix.file }}.deb"
       - name: The package installs
         run: |
           apt-get install -y ./out/*.deb
@@ -131,7 +132,7 @@ jobs:
           git archive --prefix="CoreWatch-$v/" -o ~/rpmbuild/SOURCES/CoreWatch-$v.tar.gz HEAD
           rpmbuild -bb "$spec"
           mkdir -p out
-          cp ~/rpmbuild/RPMS/*/corewatch-*.rpm "out/corewatch-$v-linux-${{ matrix.arch }}.rpm"
+          cp ~/rpmbuild/RPMS/*/corewatch-*.rpm "out/corewatch-$v-${{ matrix.arch }}.rpm"
       - uses: actions/upload-artifact@v4
         with:
           name: rpm-${{ matrix.arch }}
@@ -164,7 +165,7 @@ jobs:
           # makepkg refuses to run as root.
           su builder -c "cd $pkg && makepkg --noconfirm"
           mkdir -p out
-          cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-linux-x86_64.pkg.tar.zst"
+          cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-x86_64.pkg.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: arch
@@ -226,7 +227,7 @@ jobs:
           curl -fL -o runtime "$base/type2-runtime/releases/download/continuous/runtime-$arch"
           chmod +x appimagetool
           ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
-            AppDir "out/corewatch-$v-linux-$arch.AppImage"
+            AppDir "out/corewatch-$v-$arch.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: appimage-${{ matrix.arch }}
@@ -262,8 +263,8 @@ jobs:
           if-no-files-found: error
 
   publish:
+    # Run by hand, it only checks the files (their names, the checksums).
     name: Publish the GitHub release
-    if: github.ref_type == 'tag'
     needs: [source, deb, rpm, arch, appimage, flatpak]
     runs-on: ubuntu-latest
     permissions:
@@ -273,22 +274,32 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Only installable packages
+      - name: Only installable packages, named by architecture
+        # GitHub lists a release's files by name. Every file is named
+        # corewatch-<version>-<architecture>.<format>, so each architecture's
+        # packages are listed together: aarch64's, then x86_64's.
         run: |
+          v=${{ needs.source.outputs.version }}
           cd artifacts
           rm -f corewatch-*[0-9].tar.xz
           for f in *; do
+            case "$f" in
+              "corewatch-$v-x86_64."* | "corewatch-$v-aarch64."*) ;;
+              *) echo "::error::$f is not named corewatch-$v-<x86_64|aarch64>.<format>"; exit 1 ;;
+            esac
             case "$f" in
               *.deb | *.rpm | *.pkg.tar.zst | *.AppImage | *.flatpak) ;;
               *) echo "::error::Unexpected release file: $f"; exit 1 ;;
             esac
           done
+          ls -1
       - name: Checksums
         run: |
           cd artifacts
           sha256sum * >SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag'
         with:
           name: Corewatch ${{ needs.source.outputs.version }}
           files: artifacts/*

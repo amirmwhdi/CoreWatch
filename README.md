@@ -230,7 +230,10 @@ management controller) are listed on the overview, without a page.
 ## Install
 
 Every [release](https://github.com/amirmwhdi/CoreWatch/releases) has packages
-for x86_64 and aarch64 (the Arch package is x86_64 only):
+for x86_64 and aarch64 (the Arch package is x86_64 only). Each file is
+named `corewatch-<version>-<architecture>.<format>`, so the release lists
+each architecture's packages together: `x86_64` for ordinary PCs and
+laptops, `aarch64` for ARM machines.
 
 | Package | For |
 | --- | --- |
@@ -242,9 +245,9 @@ for x86_64 and aarch64 (the Arch package is x86_64 only):
 
 ```sh
 flatpak install --user corewatch-0.7.0-x86_64.flatpak
-sudo apt install ./corewatch-0.7.0-linux-amd64.deb
-sudo dnf install ./corewatch-0.7.0-linux-x86_64.rpm
-sudo pacman -U corewatch-0.7.0-linux-x86_64.pkg.tar.zst
+sudo apt install ./corewatch-0.7.0-x86_64.deb
+sudo dnf install ./corewatch-0.7.0-x86_64.rpm
+sudo pacman -U corewatch-0.7.0-x86_64.pkg.tar.zst
 ```
 
 Releases contain only installable packages: the program, its desktop entry,
