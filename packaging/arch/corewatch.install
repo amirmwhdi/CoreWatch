@@ -1,0 +1,12 @@
+# The system service's user comes from sysusers.d (pacman's systemd hook).
+
+post_upgrade() {
+    # A running service restarts with the new version; one that is off
+    # stays off.
+    systemctl try-restart corewatch-daemon.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+    # Turned on from Preferences: turn it off before its unit goes away.
+    systemctl disable --now corewatch-daemon.service >/dev/null 2>&1 || true
+}

@@ -25,6 +25,7 @@ pub fn attach(
         let before = helper::availability();
         let verb = match before {
             Availability::Stopped => "enable",
+            Availability::Outdated => "restart",
             Availability::Running | Availability::Denied => "disable",
             _ => return,
         };
@@ -49,8 +50,9 @@ pub fn attach(
     });
 }
 
-/// `pkexec systemctl <verb> --now corewatch-daemon.service`. `Err` with a
-/// message for the user, unless they only closed the password dialog.
+/// `pkexec systemctl <verb> --now corewatch-daemon.service` (`restart`
+/// without `--now`). `Err` with a message for the user, unless they only
+/// closed the password dialog.
 async fn systemctl(verb: &str) -> Result<(), String> {
     let Some(pkexec) = glib::find_program_in_path("pkexec") else {
         return Err(String::from(
@@ -62,13 +64,11 @@ async fn systemctl(verb: &str) -> Result<(), String> {
             "systemctl was not found: this system does not use systemd",
         ));
     };
-    let argv: [&OsStr; 5] = [
-        pkexec.as_os_str(),
-        systemctl.as_os_str(),
-        OsStr::new(verb),
-        OsStr::new("--now"),
-        OsStr::new(helper::UNIT),
-    ];
+    let mut argv: Vec<&OsStr> = vec![pkexec.as_os_str(), systemctl.as_os_str(), OsStr::new(verb)];
+    if verb != "restart" {
+        argv.push(OsStr::new("--now"));
+    }
+    argv.push(OsStr::new(helper::UNIT));
     let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDERR_PIPE)
         .map_err(|e| e.to_string())?;
     let (_, stderr) = process
@@ -111,6 +111,16 @@ fn show(row: &adw::ActionRow, button: &gtk::Button, state: Availability) {
             None,
             false,
         ),
+        Availability::NoSystemd => (
+            "Not available: the service runs under systemd, which this system does not use",
+            None,
+            false,
+        ),
+        Availability::Outdated => (
+            "On, but from another version of Corewatch: restart it to use it",
+            Some("Restart"),
+            true,
+        ),
         Availability::Stopped => (
             "Off: other users' processes and the processor's power are not shown",
             Some("Turn On"),
@@ -135,7 +145,7 @@ fn show(row: &adw::ActionRow, button: &gtk::Button, state: Availability) {
     if let Some(label) = label {
         button.set_label(label);
     }
-    if label == Some("Turn On") {
+    if matches!(label, Some("Turn On" | "Restart")) {
         button.add_css_class("suggested-action");
     } else {
         button.remove_css_class("suggested-action");

@@ -79,6 +79,18 @@ fn open_log_file(
     dir: &Path,
 ) -> Result<tracing_appender::rolling::RollingFileAppender, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
+    // A day's log larger than this (an error repeating with --verbose) is
+    // emptied at start, so logs never fill the disk.
+    const MAX_BYTES: u64 = 50 * 1024 * 1024;
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let big = entry
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > MAX_BYTES);
+        let ours = entry.file_name().to_string_lossy().starts_with("corewatch");
+        if big && ours {
+            let _ = std::fs::File::create(entry.path());
+        }
+    }
     Ok(Builder::new()
         .rotation(Rotation::DAILY)
         .filename_prefix("corewatch")

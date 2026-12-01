@@ -50,6 +50,14 @@ pub fn group(cgroup_file: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
+/// Whether a group is a login session's scope (`session-3`), which holds
+/// every app a desktop starts without a scope of its own.
+pub fn is_session(group: &str) -> bool {
+    group
+        .strip_prefix("session-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Launchers that put their own name before the app ID.
 const LAUNCHERS: [&str; 8] = [
     "gnome", "flatpak", "kde", "xfce", "cosmic", "lxqt", "mate", "budgie",
@@ -107,6 +115,16 @@ fn unescape(unit: &str) -> std::borrow::Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn login_sessions_are_told_apart() {
+        assert!(is_session("session-3"));
+        assert!(is_session("session-c2"));
+        assert!(!is_session("session-"));
+        assert!(!is_session("org.gnome.Nautilus"));
+    }
+
     use super::group;
 
     const USER: &str = "0::/user.slice/user-1000.slice/user@1000.service";

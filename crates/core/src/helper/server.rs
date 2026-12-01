@@ -17,19 +17,24 @@ pub const MAX_ITEMS: usize = 4096;
 /// The longest request line, in bytes.
 const MAX_LINE: u64 = 128 * 1024;
 
+/// How often a connected peer's right to the service is checked again: a
+/// user taken out of the administrator groups loses it within this time.
+pub const RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Greet the client and answer its requests until it hangs up. `allowed`:
-/// whether the peer may use the service; if not, it is told so and the
-/// connection ends.
+/// whether the peer may use the service, asked at once and again every
+/// [`RECHECK`]; when not, it is told so and the connection ends.
 pub fn serve(
     root: &SysRoot,
-    allowed: bool,
+    allowed: &dyn Fn() -> bool,
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> io::Result<()> {
-    if !allowed {
+    if !allowed() {
         output.write_all(b"X denied\n")?;
         return output.flush();
     }
+    let mut checked = std::time::Instant::now();
     writeln!(output, "V {}", super::VERSION)?;
     output.flush()?;
     let mut line = Vec::new();
@@ -46,6 +51,13 @@ pub fn serve(
                 "request too long",
             ));
         }
+        if checked.elapsed() >= RECHECK {
+            if !allowed() {
+                output.write_all(b"X denied\n")?;
+                return output.flush();
+            }
+            checked = std::time::Instant::now();
+        }
         let request = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
         let mut answer = Vec::with_capacity(4096);
         respond(root, &request, &mut answer);
@@ -61,7 +73,12 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
     let items = || args.split(' ').filter(|a| !a.is_empty()).take(MAX_ITEMS);
     match cmd {
         "g" => {
-            let pids: Vec<u32> = items().filter_map(|a| a.parse().ok()).collect();
+            let mut pids: Vec<u32> = items().filter_map(|a| a.parse().ok()).collect();
+            // The DRM clients' list, where debugfs has it, names the few
+            // processes with a GPU open: only theirs are read.
+            if let Some(clients) = drm_clients(root) {
+                pids.retain(|p| clients.contains(p));
+            }
             let mut found: Vec<(u32, Vec<(u32, String)>)> =
                 process::gpu_fds(root, &pids).into_iter().collect();
             found.sort_unstable_by_key(|(pid, _)| *pid);
@@ -89,6 +106,12 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
                 let Ok(text) = root.read_proc(&format!("{pid}/fdinfo/{fd}")) else {
                     continue;
                 };
+                // The descriptor may have been closed and its number reused
+                // for another file since the link was read: only a DRM
+                // file's fdinfo has these.
+                if !text.contains("drm-driver:") && !text.contains("drm-client-id:") {
+                    continue;
+                }
                 push_line(out, &format!("I {pid} {fd}"));
                 for l in text.lines() {
                     push_line(out, &format!("L {l}"));
@@ -129,6 +152,32 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
         }
         _ => push_line(out, "X unknown request"),
     }
+}
+
+/// The processes with a DRM device open, from debugfs
+/// (`/sys/kernel/debug/dri/<n>/clients`: command, tgid, …); `None` when
+/// debugfs is not there or not readable.
+fn drm_clients(root: &SysRoot) -> Option<std::collections::HashSet<u32>> {
+    let dir = std::fs::read_dir(root.sys_path("kernel/debug/dri")).ok()?;
+    let mut pids = std::collections::HashSet::new();
+    let mut any = false;
+    for entry in dir.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path().join("clients")) else {
+            continue;
+        };
+        any = true;
+        // "   command   tgid dev master a   uid      magic"
+        for line in text.lines().skip(1) {
+            if let Some(pid) = line
+                .split_ascii_whitespace()
+                .nth(1)
+                .and_then(|p| p.parse().ok())
+            {
+                pids.insert(pid);
+            }
+        }
+    }
+    any.then_some(pids)
 }
 
 fn process_extras(root: &SysRoot, pid: u32, out: &mut Vec<u8>) {
@@ -202,10 +251,10 @@ mod tests {
         respond(&root, "rm -rf /", &mut out);
         assert_eq!(out, b"X unknown request\n");
         let mut out = Vec::new();
-        serve(&root, false, &b"f\n"[..], &mut out).unwrap();
+        serve(&root, &|| false, &b"f\n"[..], &mut out).unwrap();
         assert_eq!(out, b"X denied\n");
         let mut out = Vec::new();
-        serve(&root, true, &b"p 1\nq\n"[..], &mut out).unwrap();
+        serve(&root, &|| true, &b"p 1\nq\n"[..], &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "V 1\nN\nE\nX unknown request\nE\n"
@@ -217,6 +266,6 @@ mod tests {
         let root = SysRoot::at("/nonexistent");
         let long = vec![b'g'; MAX_LINE as usize + 10];
         let mut out = Vec::new();
-        assert!(serve(&root, true, &long[..], &mut out).is_err());
+        assert!(serve(&root, &|| true, &long[..], &mut out).is_err());
     }
 }

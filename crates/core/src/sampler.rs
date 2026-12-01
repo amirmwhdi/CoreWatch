@@ -18,7 +18,15 @@ struct Slot {
     /// Set after the collector panicked: its state may be half-updated, so
     /// it is not run again. Its page then shows "Data unavailable".
     broken: bool,
+    /// When a slow tick was last logged.
+    slow_logged: Option<Instant>,
 }
+
+/// A collector taking longer than this holds up every page: it is logged.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// At most one slow-tick warning per collector this often.
+const SLOW_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Control messages sent to the running sampler thread.
 pub enum SamplerCommand {
@@ -46,6 +54,7 @@ impl Sampler {
             collector,
             failures: FailureTracker::default(),
             broken: false,
+            slow_logged: None,
         });
     }
 
@@ -78,7 +87,20 @@ impl Sampler {
                 slot.broken = true;
                 continue;
             };
-            let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let elapsed = started.elapsed();
+            if elapsed >= SLOW
+                && slot
+                    .slow_logged
+                    .is_none_or(|at| at.elapsed() >= SLOW_LOG_EVERY)
+            {
+                slot.slow_logged = Some(Instant::now());
+                tracing::warn!(
+                    collector = name,
+                    elapsed_ms = elapsed.as_millis() as u64,
+                    "collector is slow and holds up every page"
+                );
+            }
+            let elapsed_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
             tracing::debug!(
                 collector = name,
                 elapsed_us,

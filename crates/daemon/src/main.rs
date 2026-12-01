@@ -72,17 +72,25 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
         if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
             continue; // dropped: closed at once
         }
-        let allowed = match peer(&stream) {
-            Some((uid, gid)) => helper::allowed(uid, gid),
-            None => false,
-        };
+        let peer = peer(&stream);
+        // Who used it, in the journal.
+        match peer {
+            Some((uid, gid)) if helper::allowed(uid, gid) => {
+                eprintln!("corewatch-daemon: uid {uid} connected");
+            }
+            Some((uid, _)) => {
+                eprintln!("corewatch-daemon: uid {uid} refused: not an administrator")
+            }
+            None => eprintln!("corewatch-daemon: a client without credentials refused"),
+        }
         clients.fetch_add(1, Ordering::Relaxed);
         let clients = Arc::clone(&clients);
         let root = root.clone();
         let spawned = std::thread::Builder::new()
             .name(String::from("client"))
             .spawn(move || {
-                serve(&root, allowed, stream);
+                let allowed = move || peer.is_some_and(|(uid, gid)| helper::allowed(uid, gid));
+                serve(&root, &allowed, stream);
                 clients.fetch_sub(1, Ordering::Relaxed);
             });
         if let Err(e) = spawned {
@@ -92,7 +100,7 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn serve(root: &SysRoot, allowed: bool, stream: UnixStream) {
+fn serve(root: &SysRoot, allowed: &dyn Fn() -> bool, stream: UnixStream) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };

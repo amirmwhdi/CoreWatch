@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    # The user the system service runs as (sysusers.d/corewatch.conf).
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        systemd-sysusers corewatch.conf || true
+    fi
+    # An upgrade: a service that runs restarts with the new version, so it
+    # speaks the protocol of the Corewatch just installed. One that is off
+    # stays off.
+    if [ -d /run/systemd/system ] && [ -n "$2" ]; then
+        deb-systemd-invoke try-restart corewatch-daemon.service >/dev/null || true
+    fi
+fi
+
+#DEBHELPER#

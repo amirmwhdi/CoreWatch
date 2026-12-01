@@ -158,7 +158,10 @@ and Wi-Fi signal strength.
   watching in the background after its window closes.
 - **Smooth graphs** that scroll continuously, like GNOME System Monitor. You
   can turn this off to save power, and it pauses by itself while the
-  system's Power Saver mode is on.
+  system's Power Saver mode is on. Corewatch itself takes about 2% of one
+  core with the Processor page open (measured on a debug build drawing in
+  software, the slowest case); a collector that takes longer than 250 ms
+  is named in the log, since it would hold up every page.
 - **Keyboard shortcuts:** Ctrl+1 to Ctrl+9 open the pages, Ctrl+F searches
   the processes, Delete ends the selected one; Ctrl+? lists them all.
 - **Fits any screen:** the layout adapts down to 360 pixels wide.
@@ -309,13 +312,19 @@ corewatch-daemon.service`: polkit asks for an administrator's password once,
 and from then on the service starts with the computer and Corewatch uses it
 without asking again. **Turn Off** disables it the same way.
 
-The service runs as root, limited by systemd to the two capabilities it
-needs (`CAP_SYS_PTRACE` to read other users' `/proc/<pid>`,
-`CAP_DAC_READ_SEARCH`) and to local sockets. It only reads, and only what a
+The service does not run as root: it runs as its own `corewatch` user
+(created by the package through `sysusers.d`) with only the two
+capabilities it reads with (`CAP_SYS_PTRACE` to read other users'
+`/proc/<pid>`, `CAP_DAC_READ_SEARCH` for root-only files such as the energy
+counters), limited by systemd to local sockets and the system calls of an
+ordinary service. It cannot write to any system file. It only reads, and only what a
 fixed set of requests names; no request takes a path, and of a process's
 open files it reads only the graphics cards' (`/dev/dri/*`). It answers only
 root and members of the `wheel`, `sudo` or `admin` group, checked from the
-connection's credentials, which the kernel provides. The protocol is
+connection's credentials, which the kernel provides, and checked again every
+minute while a connection stays open. It logs who connected to the journal
+(`journalctl -u corewatch-daemon`). Packages restart it when they upgrade
+it; if a different version still runs, Preferences offers to restart it. The protocol is
 described in `crates/core/src/helper/mod.rs`.
 
 The Flatpak and the AppImage cannot install a system service, so there the

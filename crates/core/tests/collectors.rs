@@ -1364,7 +1364,7 @@ fn service(root: &SysRoot) -> corewatch_core::helper::Helper {
     let root = root.clone();
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let _ = corewatch_core::helper::server::serve(&root, true, input, server);
+        let _ = corewatch_core::helper::server::serve(&root, &|| true, input, server);
     });
     corewatch_core::helper::Helper::with_stream(client).unwrap()
 }
@@ -1512,7 +1512,7 @@ fn a_refused_client_is_told_so() {
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
         let root = SysRoot::at("/nonexistent");
-        let _ = corewatch_core::helper::server::serve(&root, false, input, server);
+        let _ = corewatch_core::helper::server::serve(&root, &|| false, input, server);
     });
     let err = corewatch_core::helper::Helper::with_stream(client)
         .err()

@@ -38,3 +38,9 @@ configure_file(
   install: true,
   install_dir: unit_dir,
 )
+
+install_data(
+  'corewatch.sysusers',
+  rename: 'corewatch.conf',
+  install_dir: prefix / 'lib' / 'sysusers.d',
+)

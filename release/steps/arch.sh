@@ -7,7 +7,7 @@ v=$1
 pkg=/home/builder/pkg
 
 mkdir -p "$pkg"
-cp packaging/arch/PKGBUILD "$pkg/"
+cp packaging/arch/PKGBUILD packaging/arch/corewatch.install "$pkg/"
 # The commit being released, under the name the PKGBUILD downloads, so
 # makepkg uses it instead of the tag tarball on GitHub.
 git archive --prefix="CoreWatch-$v/" -o "$pkg/corewatch-$v.tar.gz" HEAD

@@ -13,6 +13,7 @@ hardware, with copies of real machines' files, is in
 | `tests/flatpak.sh` | the CI Flatpak job | Podman or Docker (or `flatpak-builder` with `--host`) |
 | `tests/ci.sh` | the whole CI workflow: both of the above | Podman or Docker |
 | `tests/install-hook.sh` | CI running on every push | git |
+| `tests/service.sh` | the system service under a real systemd: its user, its capabilities, who it answers | Podman or Docker |
 
 ## Every day: `tests/run.sh`
 

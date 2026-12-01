@@ -64,6 +64,8 @@ export CARGO_NET_OFFLINE=true
 %{_bindir}/corewatch
 %{_libexecdir}/corewatch-daemon
 %{_unitdir}/corewatch-daemon.service
+# rpm creates the service's user from it on install.
+%{_sysusersdir}/corewatch.conf
 %{_datadir}/applications/io.github.amirmwhdi.Corewatch.desktop
 %{_datadir}/metainfo/io.github.amirmwhdi.Corewatch.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/io.github.amirmwhdi.Corewatch.svg

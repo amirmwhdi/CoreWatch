@@ -402,9 +402,18 @@ impl ProcessCollector {
                             .cgroup
                             .clone()
                             .or_else(|| self.reader.cgroup(root, stat.pid))
-                            .and_then(|text| cgroup::group(&text))
-                            .map(Arc::from);
-                        (full_name(root, &self.reader, &stat), group)
+                            .and_then(|text| cgroup::group(&text));
+                        let name = full_name(root, &self.reader, &stat);
+                        // Desktops that start apps without a scope of their
+                        // own (XFCE, i3, many Wayland compositors) leave them
+                        // in the login session's scope: group those by
+                        // program name instead of as one "session".
+                        let kernel = stat.pid == 2 || stat.ppid == 2;
+                        let group = match group {
+                            Some(g) if cgroup::is_session(&g) && !kernel => Some(Arc::clone(&name)),
+                            g => g.map(Arc::from),
+                        };
+                        (name, group)
                     }
                 };
                 known.insert(

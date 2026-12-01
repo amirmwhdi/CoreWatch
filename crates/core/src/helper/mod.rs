@@ -50,7 +50,9 @@ pub const UNIT: &str = "corewatch-daemon.service";
 pub const VERSION: u32 = 1;
 
 /// How long one answer may take before the client gives up on the service.
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// The collectors ask from the sampler's thread: a stuck service must not
+/// hold every page for long. A full answer takes a few milliseconds.
+const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the client waits before it tries to connect again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -75,8 +77,14 @@ pub enum Availability {
     Running,
     /// Running, but this user is not an administrator.
     Denied,
+    /// Running, but an older or newer version than this Corewatch (after
+    /// an upgrade, until it is restarted).
+    Outdated,
     /// Installed, not running.
     Stopped,
+    /// This system does not run systemd (Void, Alpine, Devuan, Gentoo with
+    /// OpenRC): the service cannot be turned on from Corewatch.
+    NoSystemd,
     /// Not installed (an AppImage, a build from source without it).
     NotInstalled,
 }
@@ -92,6 +100,8 @@ pub fn availability() -> Availability {
     match Connection::open(Path::new(SOCKET)) {
         Ok(_) => Availability::Running,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Availability::Denied,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Availability::Outdated,
+        Err(_) if !Path::new("/run/systemd/system").exists() => Availability::NoSystemd,
         Err(_) if installed() => Availability::Stopped,
         Err(_) => Availability::NotInstalled,
     }
@@ -128,9 +138,10 @@ impl Connection {
         conn.reader.read_line(&mut greeting)?;
         match greeting.trim_end().split_once(' ') {
             Some(("V", v)) if v.parse() == Ok(VERSION) => Ok(conn),
-            Some(("V", v)) => Err(io::Error::other(format!(
-                "the service speaks version {v}, not {VERSION}: restart it"
-            ))),
+            Some(("V", v)) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the service speaks version {v}, not {VERSION}: restart it"),
+            )),
             Some(("X", "denied")) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
             _ => Err(io::Error::other("the service sent no greeting")),
         }
