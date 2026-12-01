@@ -874,6 +874,12 @@ impl Collector for GpuCollector {
                 if !asleep && intel_igpu && reading.power_w.is_none() {
                     reading.power_w = rapl_power.as_ref().and_then(|p| p.zone_w("uncore"));
                 }
+                // Intel's integrated graphics has no sensor of its own: it
+                // shares the processor's die, so the package temperature is
+                // its temperature too.
+                if !asleep && intel_igpu && reading.temps.is_empty() {
+                    reading.temps.extend(sysfs::cpu_package_temp(root));
+                }
                 let power_needs_root = !asleep
                     && intel_igpu
                     && reading.power_w.is_none()

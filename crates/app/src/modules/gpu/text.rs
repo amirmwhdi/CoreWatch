@@ -135,6 +135,8 @@ pub(super) fn sensor_name(label: &str) -> Option<String> {
         "mctrl" => String::from("Memory controller"),
         "pcie" => String::from("PCIe"),
         "gpu-thermal" | "gpu_thermal" => String::from("GPU"),
+        // Intel's integrated graphics: the processor's die
+        "shared-package" => String::from("Processor package (shared with the graphics)"),
         other => other.to_owned(),
     })
 }

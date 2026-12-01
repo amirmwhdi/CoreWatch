@@ -566,6 +566,42 @@ fn read_temp(channel: &Path) -> Option<Temp> {
 }
 
 /// A temperature in °C, or `None` outside [`TEMP_RANGE_C`].
+/// The label of [`cpu_package_temp`]'s reading.
+pub const SHARED_PACKAGE: &str = "shared-package";
+
+/// The processor package's temperature (coretemp's "Package id 0"), for
+/// Intel's integrated graphics, which sits on the same die.
+pub fn cpu_package_temp(root: &crate::SysRoot) -> Option<Temp> {
+    let dir = fs::read_dir(root.sys_path("class/hwmon")).ok()?;
+    for chip in dir.flatten() {
+        let path = chip.path();
+        if fs::read_to_string(path.join("name")).ok()?.trim() != "coretemp" {
+            continue;
+        }
+        for n in 1..=4 {
+            let label = fs::read_to_string(path.join(format!("temp{n}_label")));
+            if !label.is_ok_and(|l| l.trim() == "Package id 0") {
+                continue;
+            }
+            let milli = |f: &str| {
+                fs::read_to_string(path.join(format!("temp{n}_{f}")))
+                    .ok()?
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .map(|m| m as f32 / 1000.0)
+            };
+            return Some(Temp {
+                label: SHARED_PACKAGE.to_owned(),
+                celsius: milli("input")?,
+                crit: milli("max"),
+                emergency: milli("crit"),
+            });
+        }
+    }
+    None
+}
+
 pub fn celsius(c: i64) -> Option<u32> {
     TEMP_RANGE_C
         .contains(&c)
