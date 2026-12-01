@@ -227,7 +227,16 @@ impl ResourcePage for CpuPage {
                 );
                 self.power.set_visible(true);
             }
-            // The first sample, or no energy counters.
+            (None, false) if !cpu.power_counters => {
+                let why = if cpu.info.virtual_machine {
+                    "Not reported inside a virtual machine"
+                } else {
+                    "Not reported: this processor has no energy counters Linux reads"
+                };
+                self.power.set_subtitle(why);
+                self.power.set_visible(true);
+            }
+            // The first sample: no power until two reads.
             (None, false) => {}
         }
 

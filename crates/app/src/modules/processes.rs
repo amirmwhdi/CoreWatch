@@ -97,6 +97,10 @@ struct ProcessesPage {
     /// The units the row texts were made with.
     units: Cell<u32>,
     count: Cell<usize>,
+    admin_banner: adw::Banner,
+    /// Whether the system service is installed and could be turned on,
+    /// asked once: it does not come and go while Corewatch runs.
+    service_installed: bool,
 }
 
 impl ProcessesPage {
@@ -265,8 +269,23 @@ impl ProcessesPage {
             false,
         );
         add_column(&columns, "Upload", "upload-text", Some("upload"), false);
+        add_column(
+            &columns,
+            "Disk Read",
+            "disk-read-text",
+            Some("disk-read"),
+            false,
+        );
+        add_column(
+            &columns,
+            "Disk Write",
+            "disk-write-text",
+            Some("disk-write"),
+            false,
+        );
         add_column(&columns, "ID", "pid-text", Some("pid"), false);
         columns.sort_by_column(Some(&cpu), gtk::SortType::Descending);
+        column_menu(&columns);
 
         // A new order or a new set of rows starts at the top. Without this
         // GTK keeps the row that was at the top in view, wherever the new
@@ -423,6 +442,9 @@ impl ProcessesPage {
             generation: Cell::new(0),
             units: Cell::new(format::units_generation()),
             count: Cell::new(0),
+            admin_banner: ui.admin_banner.get(),
+            service_installed: corewatch_core::helper::installed()
+                && !std::path::Path::new("/.flatpak-info").exists(),
             root: view.upcast(),
         }
     }
@@ -608,6 +630,9 @@ impl ResourcePage for ProcessesPage {
             return;
         }
         self.generation.set(sample.generation);
+        // Other users' processes are blank but the service could fill them.
+        self.admin_banner
+            .set_revealed(self.service_installed && sample.gpu_access == GpuAccess::Own);
         // The one other field this page reads: NVIDIA cards report usage per
         // process to the GPU collector (NVML), not in the processes' files.
         let mut nvml: HashMap<u32, Vec<CardUsage>> = HashMap::new();
@@ -768,6 +793,60 @@ fn gpu_of(
             detail
         },
     }
+}
+
+/// A right click on any column's title opens a menu that shows or hides
+/// each column but the name; the choice is kept in the settings.
+fn column_menu(columns: &gtk::ColumnView) {
+    let hidden = crate::settings::AppSettings::load_cached().hidden_columns;
+    let group = gio::SimpleActionGroup::new();
+    let menu = gio::Menu::new();
+    let list = columns.columns();
+    for i in 0..list.n_items() {
+        let Some(column) = list.item(i).and_downcast::<gtk::ColumnViewColumn>() else {
+            continue;
+        };
+        let Some(id) = column_id(&column) else {
+            continue; // the name: always shown
+        };
+        column.set_visible(!hidden.contains(&id));
+        let action = gio::SimpleAction::new_stateful(&id, None, &column.is_visible().to_variant());
+        action.connect_change_state(glib::clone!(
+            #[weak]
+            column,
+            move |action, state| {
+                let Some(visible) = state.and_then(|s| s.get::<bool>()) else {
+                    return;
+                };
+                action.set_state(&visible.to_variant());
+                column.set_visible(visible);
+                let mut settings = crate::settings::AppSettings::load();
+                let id = action.name().to_string();
+                settings.hidden_columns.retain(|c| *c != id);
+                if !visible {
+                    settings.hidden_columns.push(id);
+                }
+                settings.save();
+            }
+        ));
+        group.add_action(&action);
+        let title = column.title().map(|t| t.to_string()).unwrap_or_default();
+        menu.append(Some(&title), Some(&format!("columns.{id}")));
+    }
+    columns.insert_action_group("columns", Some(&group));
+    let menu: gio::MenuModel = menu.upcast();
+    for i in 0..list.n_items() {
+        if let Some(column) = list.item(i).and_downcast::<gtk::ColumnViewColumn>() {
+            column.set_header_menu(Some(&menu));
+        }
+    }
+}
+
+/// A column's id, from its title (`Disk Read` → `disk-read`); `None` for
+/// the name column, which always shows.
+fn column_id(column: &gtk::ColumnViewColumn) -> Option<String> {
+    let title = column.title()?.to_string();
+    (title != "Name").then(|| title.to_ascii_lowercase().replace(' ', "-"))
 }
 
 #[cfg(test)]

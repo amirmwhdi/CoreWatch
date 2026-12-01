@@ -1496,6 +1496,9 @@ fn the_service_reads_other_processes_files() {
     assert_eq!(extras.io, Some((4096, 8192)));
     assert_eq!(extras.sockets, vec![9001]);
     assert_eq!(extras.pss, Some(512 * 1024));
+    let io = helper.disk_io(&[4242, 1]).unwrap();
+    assert_eq!(io.get(&4242), Some(&(4096, 8192)));
+    assert!(!io.contains_key(&1));
     assert_eq!(helper.process(1).unwrap(), None, "a process that is gone");
 
     let zones = helper.rapl().unwrap();
@@ -1670,4 +1673,31 @@ fn usb_drives_and_emmc_are_told_apart() {
             (String::from("sda"), DiskKind::Usb),
         ]
     );
+}
+
+#[test]
+fn each_process_reads_and_writes_at_some_speed() {
+    use corewatch_core::process::{ProcessCollector, ProcessSource};
+    use std::sync::atomic::AtomicBool;
+
+    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    let t = Tree::new("process-io");
+    t.write("proc/stat", "cpu  1 0 1 10 0 0 0 0\n");
+    t.write(
+        "proc/77/stat",
+        "77 (writer) S 1 77 77 0 -1 0 0 0 0 0 10 5 0 0 20 0 1 0 500 0 0\n",
+    );
+    t.write("proc/77/statm", "100 50 10 0 0 0 0\n");
+    t.write("proc/77/io", "read_bytes: 1000\nwrite_bytes: 0\n");
+    let root = t.root();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    t.write("proc/77/io", "read_bytes: 1000\nwrite_bytes: 100000\n");
+    collector.collect(&root, &mut snap).unwrap();
+    let p = &snap.processes.unwrap().processes[0];
+    assert_eq!(p.disk_read, Some(0));
+    let w = p.disk_write.unwrap();
+    assert!((100_000..=600_000).contains(&w), "{w} B/s");
 }

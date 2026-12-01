@@ -231,7 +231,11 @@ impl ResourcePage for OverviewPage {
                 _ if g.asleep => String::from("Asleep"),
                 (Some(usage), _) => format::percent(usage),
                 (None, Some(mhz)) => format::fmt("{cur} MHz", &[("cur", &mhz)]),
-                (None, None) => "—".to_owned(),
+                // No load and no clock (nouveau): what it does report.
+                (None, None) => g
+                    .temp_c
+                    .map(|t| format::celsius(t as f32))
+                    .unwrap_or_else(|| "—".to_owned()),
             };
             let share = if g.asleep {
                 Some(0.0)

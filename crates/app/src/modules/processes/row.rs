@@ -68,6 +68,15 @@ mod imp {
         pub upload: Cell<u64>,
         #[property(get)]
         pub upload_text: RefCell<String>,
+        /// Storage bytes per second; 0 when unknown.
+        #[property(get)]
+        pub disk_read: Cell<u64>,
+        #[property(get)]
+        pub disk_read_text: RefCell<String>,
+        #[property(get)]
+        pub disk_write: Cell<u64>,
+        #[property(get)]
+        pub disk_write_text: RefCell<String>,
         /// 0.0..=1.0; 0 when unknown, so unknown sorts with idle.
         #[property(get)]
         pub gpu: Cell<f32>,
@@ -120,6 +129,10 @@ impl ProcessRow {
         *imp.download_text.borrow_mut() = speed_text(info.download);
         imp.upload.set(info.upload.unwrap_or(0));
         *imp.upload_text.borrow_mut() = speed_text(info.upload);
+        imp.disk_read.set(info.disk_read.unwrap_or(0));
+        *imp.disk_read_text.borrow_mut() = disk_text(info.disk_read);
+        imp.disk_write.set(info.disk_write.unwrap_or(0));
+        *imp.disk_write_text.borrow_mut() = disk_text(info.disk_write);
         row.set_gpu(gpu, false);
         row
     }
@@ -267,6 +280,20 @@ impl ProcessRow {
         set_text(&imp.upload_text, speed_text(Some(upload)), || {
             self.notify_upload_text()
         });
+        let read: u64 = members.iter().map(ProcessRow::disk_read).sum();
+        if imp.disk_read.replace(read) != read {
+            self.notify_disk_read();
+        }
+        set_text(&imp.disk_read_text, disk_text(Some(read)), || {
+            self.notify_disk_read_text()
+        });
+        let write: u64 = members.iter().map(ProcessRow::disk_write).sum();
+        if imp.disk_write.replace(write) != write {
+            self.notify_disk_write();
+        }
+        set_text(&imp.disk_write_text, disk_text(Some(write)), || {
+            self.notify_disk_write_text()
+        });
     }
 
     pub fn set_icon(&self, icon: gio::Icon) {
@@ -318,6 +345,20 @@ impl ProcessRow {
         set_text(&imp.upload_text, speed_text(info.upload), || {
             self.notify_upload_text()
         });
+        let read = info.disk_read.unwrap_or(0);
+        if imp.disk_read.replace(read) != read {
+            self.notify_disk_read();
+        }
+        set_text(&imp.disk_read_text, disk_text(info.disk_read), || {
+            self.notify_disk_read_text()
+        });
+        let write = info.disk_write.unwrap_or(0);
+        if imp.disk_write.replace(write) != write {
+            self.notify_disk_write();
+        }
+        set_text(&imp.disk_write_text, disk_text(info.disk_write), || {
+            self.notify_disk_write_text()
+        });
         self.set_gpu(gpu, relabel);
     }
 }
@@ -331,6 +372,15 @@ fn set_text(cell: &RefCell<String>, text: String, notify: impl FnOnce()) {
 
 /// Empty for an idle process, a dash when the speed is unknown (another
 /// user's process).
+/// Storage speed in bytes per second; empty when idle, a dash when unknown.
+fn disk_text(rate: Option<u64>) -> String {
+    match rate {
+        Some(0) => String::new(),
+        Some(rate) => format::speed(rate),
+        None => "—".to_owned(),
+    }
+}
+
 fn speed_text(rate: Option<u64>) -> String {
     match rate {
         Some(0) => String::new(),

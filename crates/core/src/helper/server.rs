@@ -95,6 +95,17 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
                 }
             }
         }
+        "o" => {
+            for pid in items().filter_map(|a| a.parse::<u32>().ok()) {
+                if let Some((read, written)) = root
+                    .read_proc(&format!("{pid}/io"))
+                    .ok()
+                    .and_then(|t| process::parse_io(&t))
+                {
+                    push_line(out, &format!("B {pid} {read} {written}"));
+                }
+            }
+        }
         "f" => {
             let owners = process::socket_owners_direct(root);
             let mut list: Vec<(u32, u32)> = owners.sockets.into_iter().collect();

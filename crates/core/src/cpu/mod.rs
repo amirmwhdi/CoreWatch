@@ -44,6 +44,9 @@ pub struct CpuSample {
     /// The counters are there, but only root can read them and the system
     /// service is not running.
     pub power_needs_root: bool,
+    /// The processor has energy counters at all (none in virtual machines,
+    /// on ARM, on processors older than Sandy Bridge or Zen).
+    pub power_counters: bool,
     /// Share of the time the host took for other guests (virtual machines
     /// only; 0 elsewhere).
     pub steal: f32,
@@ -137,6 +140,7 @@ impl Collector for CpuCollector {
             pressure: pressure::read(root, Resource::Cpu),
             power_w: power.package_w(),
             power_needs_root: power.needs_root,
+            power_counters: power.needs_root || power.zones.iter().any(|(z, _)| z.is_package()),
         });
         self.prev = now;
         Ok(())

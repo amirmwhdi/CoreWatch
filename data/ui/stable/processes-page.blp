@@ -51,6 +51,15 @@ template $CwProcessesPage: Adw.Bin {
         }
       }
 
+      // Shown while other users' processes show no graphics, network or
+      // disk use and the system service could read them (processes.rs).
+      Adw.Banner admin_banner {
+        title: "Other users' processes show no graphics, network or disk use without administrator access";
+        button-label: "Preferences";
+        action-name: "app.preferences";
+        revealed: false;
+      }
+
       ScrolledWindow {
         vexpand: true;
 

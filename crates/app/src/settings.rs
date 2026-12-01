@@ -179,7 +179,19 @@ pub struct AppSettings {
     pub group_processes: bool,
     /// How far back graphs reach; one of [`HISTORY_MINUTES`].
     pub history_minutes: u32,
+    /// The process list's columns the user hid, by their sort key
+    /// (`disk-read`, `gpu-card`).
+    pub hidden_columns: Vec<String>,
     pub alerts: AlertSettings,
+}
+
+/// Columns hidden until the user shows them (right click on a column's
+/// title): the list stays readable in a narrow window.
+pub fn default_hidden_columns() -> Vec<String> {
+    ["gpu-memory", "graphics-card", "disk-read", "disk-write"]
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 impl Default for AppSettings {
@@ -193,6 +205,7 @@ impl Default for AppSettings {
             last_page: String::new(),
             group_processes: false,
             history_minutes: 1,
+            hidden_columns: default_hidden_columns(),
             alerts: AlertSettings::default(),
         }
     }
@@ -263,6 +276,16 @@ impl AppSettings {
                     .and_then(|m| u32::try_from(m).ok())
                     .filter(|m| HISTORY_MINUTES.contains(m))
                     .unwrap_or(1),
+                hidden_columns: key_file
+                    .string("Processes", "hidden_columns")
+                    .ok()
+                    .map(|l| {
+                        l.split(',')
+                            .filter(|c| !c.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(default_hidden_columns),
                 alerts: {
                     let default = AlertSettings::default();
                     let flag = |key: &str, d: bool| key_file.boolean("Alerts", key).unwrap_or(d);
@@ -337,6 +360,11 @@ impl AppSettings {
             "General",
             "history_minutes",
             i32::try_from(self.history_minutes).unwrap_or(1),
+        );
+        key_file.set_string(
+            "Processes",
+            "hidden_columns",
+            &self.hidden_columns.join(","),
         );
         let a = &self.alerts;
         key_file.set_boolean("Alerts", "enabled", a.enabled);

@@ -259,7 +259,21 @@ impl DiskBlock {
         let temp_c = device
             .temp_c
             .or_else(|| crate::drive_smart::celsius(&device.name));
-        self.temp.set_visible(temp_c.is_some());
+        // Drives that never report one say so; others (UDisks may still
+        // be asked) show the row once a value comes.
+        let never = match device.kind {
+            DiskKind::Usb | DiskKind::Removable => {
+                Some("Not reported: USB enclosures and card readers hide the drive's sensor")
+            }
+            DiskKind::Emmc => Some("Not reported by eMMC"),
+            _ => None,
+        };
+        self.temp.set_visible(temp_c.is_some() || never.is_some());
+        if let (None, Some(why)) = (temp_c, never) {
+            if self.temp.subtitle().as_deref() != Some(why) {
+                self.temp.set_subtitle(why);
+            }
+        }
         if let Some(temp) = temp_c {
             let text = format::celsius(temp);
             if self.temp.subtitle().as_deref() != Some(text.as_str()) {

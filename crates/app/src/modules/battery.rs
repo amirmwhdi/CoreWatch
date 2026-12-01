@@ -192,9 +192,11 @@ impl ResourcePage for BatteryPage {
             (Some(health_pct), _, _) => {
                 self.health.set_subtitle(&format::percent(health_pct));
             }
-            // The driver does not report the design capacity: say nothing
-            // instead of guessing.
-            _ => self.health.set_visible(false),
+            // The driver does not report the design capacity: no guess,
+            // but say so.
+            _ => self
+                .health
+                .set_subtitle("Not reported by the battery's driver"),
         }
 
         // AC adapter

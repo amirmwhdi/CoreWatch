@@ -25,6 +25,8 @@ mod imp {
         pub end_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub columns: TemplateChild<gtk::ColumnView>,
+        #[template_child]
+        pub admin_banner: TemplateChild<adw::Banner>,
     }
 
     #[glib::object_subclass]

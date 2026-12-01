@@ -27,6 +27,10 @@ pub(super) fn add_column(
         if !text {
             label.add_css_class("numeric");
         }
+        // The name keeps room for a readable name however many columns show.
+        if property == "name" {
+            label.set_width_chars(16);
+        }
         // Each item is a tree row; its own item is the process (or app).
         let process = item
             .property_expression("item")

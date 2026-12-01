@@ -22,6 +22,7 @@
 //! | `g <pid>…` | `D <pid> <fd> <node>`: GPU descriptors (`/dev/dri/<node>`) |
 //! | `i <pid>:<fd>…` | `I <pid> <fd>`, then the fdinfo lines, each as `L <line>`; only for GPU descriptors |
 //! | `f` | `O <inode> <pid>`: the owner of every socket |
+//! | `o <pid>…` | `B <pid> <read> <written>`: bytes each process read from and wrote to storage |
 //! | `p <pid>` | `X <exe>`, `I <read> <written>`, `M <pss bytes>`, `S <inode>`… for one process; `N` if it is gone |
 //! | `r` | `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones |
 
@@ -297,6 +298,25 @@ impl Helper {
             }
         }
         Some(texts)
+    }
+
+    /// Bytes each of `pids` read from and wrote to storage.
+    pub fn disk_io(&mut self, pids: &[u32]) -> Option<HashMap<u32, (u64, u64)>> {
+        let mut found = HashMap::new();
+        for chunk in pids.chunks(server::MAX_ITEMS) {
+            let line = request_line('o', chunk.iter().map(u32::to_string));
+            for answer in self.request(&line)? {
+                let mut words = answer.split(' ');
+                if let (Some("B"), Some(pid), Some(r), Some(w)) =
+                    (words.next(), words.next(), words.next(), words.next())
+                {
+                    if let (Ok(pid), Ok(r), Ok(w)) = (pid.parse(), r.parse(), w.parse()) {
+                        found.insert(pid, (r, w));
+                    }
+                }
+            }
+        }
+        Some(found)
     }
 
     /// The owner of every socket of every process.

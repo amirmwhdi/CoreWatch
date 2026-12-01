@@ -55,6 +55,11 @@ pub struct ProcessInfo {
     /// `None` when unknown (another user's process, or the list hidden).
     pub download: Option<u64>,
     pub upload: Option<u64>,
+    /// Bytes per second read from and written to storage while the list
+    /// is shown; `None` when unknown (another user's process without the
+    /// system service, Flatpak, the list hidden, the first scan).
+    pub disk_read: Option<u64>,
+    pub disk_write: Option<u64>,
     /// The app (its ID, the name of its `.desktop` file) or service it
     /// belongs to; `None` outside any (kernel threads, containers without
     /// systemd). See [`cgroup::group`].
@@ -122,6 +127,9 @@ pub struct ProcessCollector {
     helper: Option<Helper>,
     /// Whether the last scan read through the service.
     served: bool,
+    /// Each process's storage counters at the last scan, by (pid, start).
+    io_prev: HashMap<(u32, u64), (u64, u64)>,
+    io_at: Option<std::time::Instant>,
 }
 
 impl ProcessCollector {
@@ -149,6 +157,8 @@ impl ProcessCollector {
             my_uid: current_uid(),
             helper: None,
             served: false,
+            io_prev: HashMap::new(),
+            io_at: None,
         };
         if source == ProcessSource::Direct && root.is_host() && collector.my_uid != 0 {
             collector.helper = Some(Helper::new());
@@ -163,6 +173,58 @@ impl ProcessCollector {
         self.helper = Some(helper);
         self.scan(root)?;
         Ok(self)
+    }
+
+    /// Storage speeds by pid, for the processes in `own` (whose start times
+    /// it has): their `io` files, other users' through the service. `None`
+    /// inside Flatpak (the host's files are not read for this).
+    fn disk_rates(
+        &mut self,
+        root: &SysRoot,
+        own: &HashMap<u32, u64>,
+        direct: &dyn Fn(u32) -> bool,
+    ) -> Option<HashMap<u32, (u64, u64)>> {
+        if !self.reader.reads_gpu() {
+            return None;
+        }
+        let mut now: HashMap<u32, (u64, u64)> = HashMap::new();
+        let mut others = Vec::new();
+        for &pid in own.keys() {
+            if direct(pid) {
+                if let Some(io) = root
+                    .read_proc(&format!("{pid}/io"))
+                    .ok()
+                    .and_then(|t| parse_io(&t))
+                {
+                    now.insert(pid, io);
+                }
+            } else {
+                others.push(pid);
+            }
+        }
+        if let (Some(helper), false) = (self.helper.as_mut(), others.is_empty()) {
+            now.extend(helper.disk_io(&others).unwrap_or_default());
+        }
+        let at = std::time::Instant::now();
+        let secs = self
+            .io_at
+            .replace(at)
+            .map(|then| at.duration_since(then).as_secs_f64())
+            .filter(|s| *s > 0.0);
+        let mut rates = HashMap::new();
+        let mut prev = HashMap::with_capacity(now.len());
+        for (pid, io) in now {
+            let Some(&start) = own.get(&pid) else {
+                continue;
+            };
+            if let (Some(secs), Some(before)) = (secs, self.io_prev.get(&(pid, start))) {
+                let rate = |a: u64, b: u64| (a.saturating_sub(b) as f64 / secs) as u64;
+                rates.insert(pid, (rate(io.0, before.0), rate(io.1, before.1)));
+            }
+            prev.insert((pid, start), io);
+        }
+        self.io_prev = prev;
+        Some(rates)
     }
 
     /// Speeds by pid while the list is shown; `None` otherwise or when the
@@ -296,6 +358,9 @@ impl ProcessCollector {
             .map(|p| (p.stat.pid, p.stat.start_ticks))
             .collect();
         let gpu_usage = self.gpu_usage(root, &own, &direct);
+        let disk_rates = shown
+            .then(|| self.disk_rates(root, &own, &direct))
+            .flatten();
         let gpu_access = match (&gpu_usage, self.reader.reads_gpu()) {
             (_, false) => GpuAccess::None,
             (None, true) => GpuAccess::Paused,
@@ -365,6 +430,10 @@ impl ProcessCollector {
                     _ => (None, None),
                 };
                 let readable = everyone || raw.uid == Some(self.my_uid);
+                let (disk_read, disk_write) = disk_rates
+                    .as_ref()
+                    .and_then(|r| r.get(&stat.pid).copied())
+                    .unzip();
                 let gpu_cards: Vec<gpu::CardUsage> = gpu_usage
                     .as_ref()
                     .filter(|_| readable)
@@ -388,6 +457,8 @@ impl ProcessCollector {
                     start_ticks: stat.start_ticks,
                     download,
                     upload,
+                    disk_read,
+                    disk_write,
                     gpu,
                     gpu_cards,
                     group,
