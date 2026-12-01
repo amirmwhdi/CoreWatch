@@ -616,7 +616,10 @@ impl ResourcePage for ProcessesPage {
                 GpuAccess::None => {
                     "Not known: inside Flatpak the processes' graphics use cannot be read"
                 }
-                _ => "Not known: another user's process needs administrator rights",
+                _ => {
+                    "Not known: another user's process needs administrator rights \
+                     (Preferences > Administrator Access)"
+                }
             },
             ..GpuNames::default()
         };

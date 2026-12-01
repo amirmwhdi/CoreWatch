@@ -833,12 +833,16 @@ fn nouveau_reports_its_sensors_but_no_load() {
 #[test]
 fn intel_integrated_power_needs_root() {
     use corewatch_core::gpu::GpuCollector;
+    use corewatch_core::helper::rapl;
 
     let t = Tree::new("gpu-igpu-power");
     let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
     t.node("card0", &igpu);
     let root = t.root();
-    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    // The counters need root, and the system service is not running.
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
+        .unwrap()
+        .with_rapl(rapl::Reader::needing_root(None));
     let mut snap = Snapshot::new();
     collector.collect(&root, &mut snap).unwrap();
     let card = snap.gpu.unwrap().devices.remove(0);
@@ -1214,4 +1218,170 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
     assert_eq!(card.card.as_deref(), Some("0000:01:00.0"));
     assert_eq!(card.memory, Some(2 << 20));
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A system service on `root`, at the other end of a socket pair, and a
+/// client connected to it.
+fn service(root: &SysRoot) -> corewatch_core::helper::Helper {
+    use std::os::unix::net::UnixStream;
+    let (client, server) = UnixStream::pair().unwrap();
+    let root = root.clone();
+    std::thread::spawn(move || {
+        let input = std::io::BufReader::new(server.try_clone().unwrap());
+        let _ = corewatch_core::helper::server::serve(&root, true, input, server);
+    });
+    corewatch_core::helper::Helper::with_stream(client).unwrap()
+}
+
+/// RAPL zones: a package and its `uncore` (Intel graphics).
+fn rapl_zones(t: &Tree, package_uj: u64, uncore_uj: u64) {
+    let z = "sys/class/powercap/intel-rapl:0";
+    t.write(&format!("{z}/name"), "package-0\n");
+    t.write(&format!("{z}/energy_uj"), &format!("{package_uj}\n"));
+    t.write(&format!("{z}/max_energy_range_uj"), "262143328850\n");
+    let u = "sys/class/powercap/intel-rapl:0/intel-rapl:0:1";
+    t.write(&format!("{u}/name"), "uncore\n");
+    t.write(&format!("{u}/energy_uj"), &format!("{uncore_uj}\n"));
+    t.write(&format!("{u}/max_energy_range_uj"), "262143328850\n");
+    if t.0
+        .join("sys/class/powercap/intel-rapl:0:1")
+        .symlink_metadata()
+        .is_err()
+    {
+        t.link("sys/class/powercap/intel-rapl:0:1", u);
+    }
+    // The MMIO copy of the package zone is not counted twice.
+    t.write("sys/class/powercap/intel-rapl-mmio:0/name", "package-0\n");
+    t.write("sys/class/powercap/intel-rapl-mmio:0/energy_uj", "5\n");
+}
+
+#[test]
+fn intel_integrated_power_comes_through_the_service() {
+    use corewatch_core::gpu::GpuCollector;
+    use corewatch_core::helper::rapl;
+
+    let t = Tree::new("gpu-igpu-service");
+    let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
+    t.node("card0", &igpu);
+    rapl_zones(&t, 1_000_000, 1_000_000);
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
+        .unwrap()
+        .with_rapl(rapl::Reader::needing_root(Some(service(&root))));
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.take().unwrap().devices.remove(0);
+    assert!(!card.power_needs_root);
+    assert_eq!(card.power_w, None, "one read gives no power yet");
+    std::thread::sleep(Duration::from_millis(250));
+    rapl_zones(&t, 9_000_000, 2_000_000);
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.unwrap().devices.remove(0);
+    // 1 J in a quarter of a second or a little more.
+    let w = card.power_w.unwrap();
+    assert!((1.0..=4.1).contains(&w), "{w} W");
+}
+
+#[test]
+fn processor_power_from_its_energy_counters() {
+    use corewatch_core::helper::rapl;
+
+    let t = Tree::new("cpu-rapl");
+    let basic = fixture("basic");
+    for file in ["stat", "cpuinfo"] {
+        t.write(&format!("proc/{file}"), &basic.read_proc(file).unwrap());
+    }
+    rapl_zones(&t, 10_000_000, 0);
+    let root = t.root();
+    let mut collector = CpuCollector::new(&root)
+        .unwrap()
+        .with_rapl(rapl::Reader::with_service(None));
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    assert_eq!(snap.cpu.as_ref().unwrap().power_w, None);
+    std::thread::sleep(Duration::from_millis(250));
+    rapl_zones(&t, 13_000_000, 0);
+    collector.collect(&root, &mut snap).unwrap();
+    let cpu = snap.cpu.unwrap();
+    let w = cpu.power_w.unwrap();
+    assert!((1.0..=12.1).contains(&w), "{w} W");
+    assert!(!cpu.power_needs_root);
+
+    // No counters at all: no power, and nothing that needs root.
+    let root = fixture("basic");
+    let mut collector = CpuCollector::new(&root).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let cpu = snap.cpu.unwrap();
+    assert_eq!((cpu.power_w, cpu.power_needs_root), (None, false));
+}
+
+#[test]
+fn the_service_reads_other_processes_files() {
+    let t = Tree::new("service-processes");
+    let pid = "proc/4242";
+    t.write(
+        &format!("{pid}/stat"),
+        "4242 (game) S 1 4242 4242 0 -1 0 0 0 0 0 10 5 0 0 20 0 3 0 777 0 0\n",
+    );
+    t.write(
+        &format!("{pid}/io"),
+        "rchar: 1\nwchar: 2\nread_bytes: 4096\nwrite_bytes: 8192\n",
+    );
+    t.link(&format!("{pid}/exe"), "/usr/bin/game");
+    t.link(&format!("{pid}/fd/3"), "/dev/dri/renderD128");
+    // A socket link's target is not a path in the tree.
+    std::os::unix::fs::symlink("socket:[9001]", t.0.join(format!("{pid}/fd/4"))).unwrap();
+    t.link(&format!("{pid}/fd/5"), "/home/someone/secret.txt");
+    t.write(
+        &format!("{pid}/fdinfo/3"),
+        "drm-driver:\tamdgpu\ndrm-client-id:\t7\ndrm-engine-gfx:\t1000 ns\n",
+    );
+    t.write(&format!("{pid}/fdinfo/5"), "pos:\t0\nflags:\t0100000\n");
+    let root = t.root();
+    let mut helper = service(&root);
+    assert!(helper.connected());
+
+    let fds = helper.gpu_fds(&[4242, 1]).unwrap();
+    assert_eq!(fds[&4242], vec![(3, String::from("renderD128"))]);
+    assert!(!fds.contains_key(&1));
+
+    // Only GPU descriptors' fdinfo is given: not the private file's.
+    let infos = helper.fdinfo(&[(4242, 3), (4242, 5)]).unwrap();
+    assert_eq!(infos.len(), 1);
+    assert!(infos[&(4242, 3)].contains("drm-engine-gfx:\t1000 ns\n"));
+
+    let owners = helper.socket_owners().unwrap();
+    assert_eq!(owners.sockets.get(&9001), Some(&4242));
+
+    let extras = helper.process(4242).unwrap().unwrap();
+    assert_eq!(extras.executable.as_deref(), Some("/usr/bin/game"));
+    assert_eq!(extras.io, Some((4096, 8192)));
+    assert_eq!(extras.sockets, vec![9001]);
+    assert_eq!(helper.process(1).unwrap(), None, "a process that is gone");
+
+    let zones = helper.rapl().unwrap();
+    assert!(zones.is_empty());
+}
+
+#[test]
+fn a_refused_client_is_told_so() {
+    use std::os::unix::net::UnixStream;
+    let (client, server) = UnixStream::pair().unwrap();
+    std::thread::spawn(move || {
+        let input = std::io::BufReader::new(server.try_clone().unwrap());
+        let root = SysRoot::at("/nonexistent");
+        let _ = corewatch_core::helper::server::serve(&root, false, input, server);
+    });
+    let err = corewatch_core::helper::Helper::with_stream(client)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn no_service_means_no_connection() {
+    let mut helper = corewatch_core::helper::Helper::at("/nonexistent/daemon.sock");
+    assert!(!helper.connected());
+    assert!(helper.socket_owners().is_none());
 }

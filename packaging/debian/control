@@ -18,7 +18,12 @@ Rules-Requires-Root: no
 Package: corewatch
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: pkexec
 Description: modern system monitor for Linux
  Corewatch is a native system monitor built with GTK 4 and libadwaita. It
  shows live graphs for the processor, memory, graphics, disks and battery,
  and follows the system light and dark style.
+ .
+ It comes with an optional system service, corewatch-daemon, turned off
+ until it is turned on from Preferences, that reads for Corewatch what only
+ root may: other users' processes and the processor's energy counters.

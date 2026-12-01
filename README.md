@@ -73,8 +73,9 @@ listen) right from the list.
 </p>
 
 Total usage over the last minute, a small graph for each logical core, the
-processor's model, core and thread count and current frequency, and its
-temperature sensors and fan.
+processor's model, core and thread count and current frequency, its power
+(from its energy counters, with [administrator access](#administrator-access)),
+and its temperature sensors and fan.
 
 ### Graphics
 
@@ -176,6 +177,7 @@ and Wi-Fi signal strength.
 | Temperature | °C or °F |
 | Sizes | Binary (KiB, MiB) or decimal (kB, MB) |
 | Network speed | Bytes or bits per second |
+| Administrator access | Turn the system service on or off (see [below](#administrator-access)) |
 
 ### Graphics cards
 
@@ -200,11 +202,12 @@ management controller) are listed on the overview, without a page.
 - Graphics card usage per process comes from the driver: amdgpu, Intel
   (i915, xe) and other drivers that report it in `/proc/<pid>/fdinfo`, and
   the proprietary NVIDIA driver through NVML. Like the network speeds, it
-  is shown for your own processes unless Corewatch runs as root, each on
-  the card it runs on, with its graphics memory; inside Flatpak only
-  NVIDIA cards report it.
+  is shown for your own processes unless
+  [administrator access](#administrator-access) is on, each on the card it
+  runs on, with its graphics memory; inside Flatpak only NVIDIA cards
+  report it.
 - Download and upload speeds per process count TCP traffic, not UDP or QUIC.
-  For other users' processes they are only shown when Corewatch runs as root.
+  For other users' processes they are only shown with administrator access.
 - SATA drives show a temperature through UDisks when the kernel's
   `drivetemp` module is not loaded. Drive health comes from UDisks too, so
   it needs UDisks running. UDisks refreshes both about every ten minutes.
@@ -286,6 +289,39 @@ tests/run.sh                                          # lint and tests (see test
 Corewatch reads `/proc` and `/sys` and nothing leaves your computer. It never
 connects to the internet, and it needs no root password.
 
+### Administrator access
+
+Linux shows a user only their own processes' open files, and since 5.10 only
+root may read the processor's energy counters (RAPL). Without root, then,
+Corewatch cannot show:
+
+- the graphics card use and graphics memory of other users' processes
+  (the proprietary NVIDIA driver is the exception: NVML reports everyone's);
+- their download and upload speeds, and in their details window their disk
+  reads and writes, program file and network connections;
+- the processor's power, and the power of Intel integrated graphics.
+
+The `.deb`, `.rpm` and Arch packages come with a small system service,
+`corewatch-daemon`, that reads these for Corewatch, the way LACT's service
+does for it. It is installed turned off. **Preferences > Administrator
+Access > Turn On** runs `pkexec systemctl enable --now
+corewatch-daemon.service`: polkit asks for an administrator's password once,
+and from then on the service starts with the computer and Corewatch uses it
+without asking again. **Turn Off** disables it the same way.
+
+The service runs as root, limited by systemd to the two capabilities it
+needs (`CAP_SYS_PTRACE` to read other users' `/proc/<pid>`,
+`CAP_DAC_READ_SEARCH`) and to local sockets. It only reads, and only what a
+fixed set of requests names; no request takes a path, and of a process's
+open files it reads only the graphics cards' (`/dev/dri/*`). It answers only
+root and members of the `wheel`, `sudo` or `admin` group, checked from the
+connection's credentials, which the kernel provides. The protocol is
+described in `crates/core/src/helper/mod.rs`.
+
+The Flatpak and the AppImage cannot install a system service, so there the
+option is shown turned off with the reason. Running Corewatch itself as root
+also shows everything, but is not recommended for a desktop app.
+
 The Flatpak asks for a few extra permissions, each one explained in
 [`packaging/flatpak/README.md`](packaging/flatpak/README.md): it reads the
 host's processes, app icons and graphics card names, asks UDisks for drive
@@ -334,6 +370,7 @@ your computer unless you attach them yourself.
 ```
 crates/core       corewatch-core: reads /proc and /sys, no GTK
 crates/app        corewatch: the GTK app
+crates/daemon     corewatch-daemon: the optional system service (administrator access)
 data/ui/stable    Blueprint files for the UI, compiled into the binary
 data              desktop entry, metainfo, icon (installed by Meson)
 packaging         Flatpak manifest, Arch PKGBUILD, Debian and RPM packaging

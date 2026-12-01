@@ -115,26 +115,7 @@ impl Reader {
     /// Which processes hold GPU descriptors (`/dev/dri/*`), among `pids`,
     /// with the device node each points to (`renderD128`).
     pub fn gpu_fds(&self, root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<(u32, String)>> {
-        let mut found = HashMap::new();
-        for &pid in pids {
-            // Other users' descriptors cannot be read without root.
-            let Ok(fds) = std::fs::read_dir(root.proc_path(&format!("{pid}/fd"))) else {
-                continue;
-            };
-            let gpu: Vec<(u32, String)> = fds
-                .flatten()
-                .filter_map(|fd| {
-                    let target = std::fs::read_link(fd.path()).ok()?;
-                    let node = target.strip_prefix("/dev/dri/").ok()?;
-                    let number = fd.file_name().to_str()?.parse().ok()?;
-                    Some((number, node.to_string_lossy().into_owned()))
-                })
-                .collect();
-            if !gpu.is_empty() {
-                found.insert(pid, gpu);
-            }
-        }
-        found
+        gpu_fds(root, pids)
     }
 
     /// A process's cgroup file, for its group (see `cgroup.rs`). Inside
@@ -279,7 +260,34 @@ fn read_at(dir: &impl std::os::fd::AsFd, path: &str, buf: &mut Vec<u8>) -> rusti
     }
 }
 
-fn socket_owners_direct(root: &SysRoot) -> Owners {
+/// Which of `pids` hold GPU descriptors (`/dev/dri/*`), with the device
+/// node each points to (`renderD128`). Other users' descriptors cannot be
+/// read without root: they are left out.
+pub(crate) fn gpu_fds(root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<(u32, String)>> {
+    let mut found = HashMap::new();
+    for &pid in pids {
+        let Ok(fds) = std::fs::read_dir(root.proc_path(&format!("{pid}/fd"))) else {
+            continue;
+        };
+        let gpu: Vec<(u32, String)> = fds
+            .flatten()
+            .filter_map(|fd| {
+                let target = std::fs::read_link(fd.path()).ok()?;
+                let node = target.strip_prefix("/dev/dri/").ok()?;
+                let number = fd.file_name().to_str()?.parse().ok()?;
+                Some((number, node.to_string_lossy().into_owned()))
+            })
+            .collect();
+        if !gpu.is_empty() {
+            found.insert(pid, gpu);
+        }
+    }
+    found
+}
+
+/// Which process owns which socket, among the processes whose descriptors
+/// can be read.
+pub(crate) fn socket_owners_direct(root: &SysRoot) -> Owners {
     let mut owners = Owners::default();
     let Ok(entries) = std::fs::read_dir(root.proc_path("")) else {
         return owners;
@@ -296,12 +304,7 @@ fn socket_owners_direct(root: &SysRoot) -> Owners {
             let Ok(target) = std::fs::read_link(fd.path()) else {
                 continue;
             };
-            let inode = target
-                .to_str()
-                .and_then(|t| t.strip_prefix("socket:["))
-                .and_then(|t| t.strip_suffix(']'))
-                .and_then(|t| t.parse().ok());
-            if let Some(inode) = inode {
+            if let Some(inode) = target.to_str().and_then(super::net::socket_inode) {
                 owners.sockets.entry(inode).or_insert(pid);
             }
         }

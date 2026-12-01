@@ -13,11 +13,14 @@ mod parse;
 mod source;
 mod users;
 
+pub(crate) use details::parse_io;
 pub use details::{details, Details};
 pub use parse::{parse_passwd, parse_proc_stat, parse_statm, ProcStat};
 pub use source::{current_uid, send_signal, set_priority, ProcessSignal, ProcessSource};
+pub(crate) use source::{gpu_fds, socket_owners_direct};
 
 use crate::cpu::{parse_stat, CpuTimes};
+use crate::helper::Helper;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use net::NetTracker;
 use source::Reader;
@@ -74,7 +77,8 @@ pub enum GpuAccess {
     /// Not read: the list is not shown.
     #[default]
     Paused,
-    /// Every process's: Corewatch runs as root.
+    /// Every process's: Corewatch runs as root, or reads through the
+    /// system service (`helper`).
     All,
     /// Only the user's own processes': other users' need root.
     Own,
@@ -113,6 +117,11 @@ pub struct ProcessCollector {
     /// Card id by DRM node (`renderD128`), from the last search.
     gpu_nodes: HashMap<String, String>,
     my_uid: u32,
+    /// The system service, for other users' processes; `None` where it
+    /// cannot be used (Flatpak, root, a test tree).
+    helper: Option<Helper>,
+    /// Whether the last scan read through the service.
+    served: bool,
 }
 
 impl ProcessCollector {
@@ -138,14 +147,27 @@ impl ProcessCollector {
             gpu: gpu::GpuTracker::default(),
             gpu_nodes: HashMap::new(),
             my_uid: current_uid(),
+            helper: None,
+            served: false,
         };
+        if source == ProcessSource::Direct && root.is_host() && collector.my_uid != 0 {
+            collector.helper = Some(Helper::new());
+        }
         collector.scan(root)?;
         Ok(collector)
     }
 
+    /// Read other users' processes through `helper`, connected to a
+    /// service; for tests. Scans again, so the next sample uses it.
+    pub fn with_helper(mut self, root: &SysRoot, helper: Helper) -> Result<Self, CollectError> {
+        self.helper = Some(helper);
+        self.scan(root)?;
+        Ok(self)
+    }
+
     /// Speeds by pid while the list is shown; `None` otherwise or when the
     /// kernel gives no socket counters.
-    fn net_rates(&mut self, root: &SysRoot) -> Option<HashMap<u32, (u64, u64)>> {
+    fn net_rates(&mut self, root: &SysRoot, served: bool) -> Option<HashMap<u32, (u64, u64)>> {
         if !self.active.load(Ordering::Relaxed) {
             self.net.pause();
             return None;
@@ -158,7 +180,10 @@ impl ProcessCollector {
             }
         };
         if self.net.owners_countdown == 0 && self.net.needs_owners(&sockets) {
-            let owners = self.reader.socket_owners(root);
+            let owners = match self.helper.as_mut().filter(|_| served) {
+                Some(helper) => helper.socket_owners().unwrap_or_default(),
+                None => self.reader.socket_owners(root),
+            };
             self.net.set_owners(owners, &sockets);
             self.net.owners_countdown = net::OWNERS_EVERY;
         }
@@ -168,19 +193,26 @@ impl ProcessCollector {
 
     /// What each process does on each card while the list is shown, by
     /// pid; `None` otherwise or when it cannot be read. `own`: the
-    /// processes whose descriptors can be read, with their start times.
+    /// processes whose descriptors can be read, with their start times;
+    /// those not `direct` are read through the service.
     fn gpu_usage(
         &mut self,
         root: &SysRoot,
         own: &HashMap<u32, u64>,
+        direct: &dyn Fn(u32) -> bool,
     ) -> Option<HashMap<u32, Vec<gpu::CardUsage>>> {
         if !self.active.load(Ordering::Relaxed) || !self.reader.reads_gpu() {
             self.gpu.pause();
             return None;
         }
         if self.gpu.find_countdown == 0 {
-            let pids: Vec<u32> = own.keys().copied().collect();
-            self.gpu.fds = self.reader.gpu_fds(root, &pids);
+            let (mine, others): (Vec<u32>, Vec<u32>) = own.keys().partition(|p| direct(**p));
+            self.gpu.fds = self.reader.gpu_fds(root, &mine);
+            if let (Some(helper), false) = (self.helper.as_mut(), others.is_empty()) {
+                self.gpu
+                    .fds
+                    .extend(helper.gpu_fds(&others).unwrap_or_default());
+            }
             // Which card each device node belongs to, for drivers that do
             // not name the card (off PCI).
             if !self.gpu.fds.is_empty() {
@@ -193,17 +225,28 @@ impl ProcessCollector {
         let mut usage = HashMap::new();
         let holders: Vec<(u32, Vec<(u32, String)>)> =
             self.gpu.fds.iter().map(|(p, f)| (*p, f.clone())).collect();
+        // Other users' fdinfo files, all in one request.
+        let wanted: Vec<(u32, u32)> = holders
+            .iter()
+            .filter(|(pid, _)| !direct(*pid) && own.contains_key(pid))
+            .flat_map(|(pid, fds)| fds.iter().map(|(fd, _)| (*pid, *fd)))
+            .collect();
+        let mut fetched = match (self.helper.as_mut(), wanted.is_empty()) {
+            (Some(helper), false) => helper.fdinfo(&wanted).unwrap_or_default(),
+            _ => HashMap::new(),
+        };
         for (pid, fds) in holders {
             let Some(&start) = own.get(&pid) else {
                 continue;
             };
             let mut clients: Vec<gpu::ClientCounters> = Vec::new();
             for (fd, node) in fds {
-                let Some(mut client) = self
-                    .reader
-                    .fdinfo(root, pid, fd)
-                    .and_then(|text| gpu::parse_fdinfo(&text))
-                else {
+                let text = if direct(pid) {
+                    self.reader.fdinfo(root, pid, fd)
+                } else {
+                    fetched.remove(&(pid, fd))
+                };
+                let Some(mut client) = text.and_then(|text| gpu::parse_fdinfo(&text)) else {
                     continue;
                 };
                 if client.card.is_none() {
@@ -228,18 +271,35 @@ impl ProcessCollector {
 
     fn scan(&mut self, root: &SysRoot) -> Result<(), CollectError> {
         let scan = self.reader.scan(root)?;
-        let rates = self.net_rates(root);
+        // Only while the list is shown: the service is asked for nothing
+        // else, and a scan in the background does not connect.
+        let shown = self.active.load(Ordering::Relaxed);
+        let served = shown && self.helper.as_mut().is_some_and(Helper::connected);
+        if served != self.served {
+            // Other users' processes came into reach, or went out of it:
+            // look for their sockets and GPU descriptors again now.
+            self.served = served;
+            self.net.unowned.clear();
+            self.net.owners_countdown = 0;
+            self.gpu.find_countdown = 0;
+        }
+        let everyone = self.my_uid == 0 || served;
+        let rates = self.net_rates(root, served);
+        let my_uid = self.my_uid;
+        let uids: HashMap<u32, Option<u32>> =
+            scan.processes.iter().map(|p| (p.stat.pid, p.uid)).collect();
+        let direct = move |pid: u32| my_uid == 0 || uids.get(&pid) == Some(&Some(my_uid));
         let own: HashMap<u32, u64> = scan
             .processes
             .iter()
-            .filter(|p| self.my_uid == 0 || p.uid == Some(self.my_uid))
+            .filter(|p| everyone || p.uid == Some(self.my_uid))
             .map(|p| (p.stat.pid, p.stat.start_ticks))
             .collect();
-        let gpu_usage = self.gpu_usage(root, &own);
+        let gpu_usage = self.gpu_usage(root, &own, &direct);
         let gpu_access = match (&gpu_usage, self.reader.reads_gpu()) {
             (_, false) => GpuAccess::None,
             (None, true) => GpuAccess::Paused,
-            (Some(_), true) if self.my_uid == 0 => GpuAccess::All,
+            (Some(_), true) if everyone => GpuAccess::All,
             (Some(_), true) => GpuAccess::Own,
         };
         let cpu_now = scan
@@ -298,13 +358,13 @@ impl ProcessCollector {
                 let (download, upload) = match &rates {
                     // Own processes (all of them for root) can be matched to
                     // sockets; others show no speed rather than a wrong zero.
-                    Some(rates) if raw.uid == Some(self.my_uid) || self.my_uid == 0 => {
+                    Some(rates) if everyone || raw.uid == Some(self.my_uid) => {
                         let (rx, tx) = rates.get(&stat.pid).copied().unwrap_or_default();
                         (Some(rx), Some(tx))
                     }
                     _ => (None, None),
                 };
-                let readable = self.my_uid == 0 || raw.uid == Some(self.my_uid);
+                let readable = everyone || raw.uid == Some(self.my_uid);
                 let gpu_cards: Vec<gpu::CardUsage> = gpu_usage
                     .as_ref()
                     .filter(|_| readable)

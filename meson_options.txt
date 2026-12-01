@@ -5,3 +5,17 @@ option(
   value: 'default',
   description: 'development builds the debug profile of the Rust code',
 )
+
+option(
+  'daemon',
+  type: 'boolean',
+  value: true,
+  description: 'install corewatch-daemon and its systemd unit, which read what only root may (off for Flatpak and the AppImage)',
+)
+
+option(
+  'systemdunitdir',
+  type: 'string',
+  value: '',
+  description: 'where the systemd unit goes; empty for <prefix>/lib/systemd/system',
+)

@@ -817,7 +817,9 @@ impl CardView {
                 &watts(w),
                 &d.power_cap_w.map_or_else(String::new, |c| of(watts(c))),
             ),
-            (None, true) => self.power.set("—", "Needs administrator rights"),
+            (None, true) => self
+                .power
+                .set("—", "Turn on Administrator Access in Preferences"),
             (None, false) => self.power.show(false),
         }
 
@@ -839,7 +841,9 @@ impl CardView {
         self.slowing.set(d.throttle.as_deref().map(throttle_text));
         self.power_now.set(match (d.power_w, d.power_needs_root) {
             (Some(w), _) => Some(watts(w)),
-            (None, true) => Some(String::from("Needs administrator rights")),
+            (None, true) => Some(String::from(
+                "Needs administrator rights: turn on Administrator Access in Preferences",
+            )),
             (None, false) => None,
         });
         self.power_limit.set(d.power_cap_w.map(|cap| {
@@ -1118,9 +1122,10 @@ impl CardView {
             Some(GpuAccess::None) => {
                 Some("Inside Flatpak the processes' graphics use cannot be read.")
             }
-            Some(GpuAccess::Own) => {
-                Some("Other users' processes are not shown without administrator rights.")
-            }
+            Some(GpuAccess::Own) => Some(
+                "Other users' processes are not shown without administrator rights: \
+                     turn on Administrator Access in Preferences.",
+            ),
             _ => None,
         };
         self.processes.set_description(note);

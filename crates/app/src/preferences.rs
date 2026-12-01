@@ -52,6 +52,10 @@ mod imp {
         pub alert_gpu_slowdown_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub background_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub admin_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub admin_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -270,6 +274,8 @@ impl PreferencesDialog {
         imp.background_row.connect_active_notify(|row| {
             update(|s| s.alerts.background = row.is_active());
         });
+
+        crate::admin::attach(&dialog, &imp.admin_row, &imp.admin_button);
 
         dialog
     }

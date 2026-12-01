@@ -1,5 +1,6 @@
 //! Corewatch: a modern system monitor for Linux.
 
+mod admin;
 mod alerts;
 mod app_icons;
 mod battery_history;

@@ -384,8 +384,14 @@ impl Window {
 
     fn show_io(&self, io: Option<(u64, u64)>) {
         let Some(now) = io else {
-            set(&self.disk_read, "Not known for another user's process");
-            set(&self.disk_write, "Not known for another user's process");
+            set(
+                &self.disk_read,
+                "Not known for another user's process without Administrator Access",
+            );
+            set(
+                &self.disk_write,
+                "Not known for another user's process without Administrator Access",
+            );
             return;
         };
         let at = Instant::now();
@@ -421,7 +427,7 @@ impl Window {
             self.connections.remove(&row);
         }
         let rows: Vec<adw::ActionRow> = match &connections {
-            None => vec![note("Not readable for another user's process")],
+            None => vec![note("Not readable for another user's process without Administrator Access (Preferences)")],
             Some(list) if list.is_empty() => vec![note("No TCP connections")],
             Some(list) => list.iter().map(connection_row).collect(),
         };

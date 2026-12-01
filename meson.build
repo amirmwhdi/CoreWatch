@@ -12,6 +12,7 @@ application_id = 'io.github.amirmwhdi.Corewatch'
 
 prefix = get_option('prefix')
 bindir = prefix / get_option('bindir')
+libexecdir = prefix / get_option('libexecdir')
 datadir = prefix / get_option('datadir')
 
 dependency('gtk4', version: '>= 4.18')
@@ -21,6 +22,9 @@ cargo = find_program('cargo')
 
 subdir('data')
 subdir('crates/app')
+if get_option('daemon')
+  subdir('crates/daemon')
+endif
 
 gnome.post_install(
   gtk_update_icon_cache: true,

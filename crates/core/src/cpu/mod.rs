@@ -1,4 +1,4 @@
-//! CPU module: model, total and per-core usage, frequency.
+//! CPU module: model, total and per-core usage, frequency, power.
 
 mod info;
 mod stat;
@@ -8,6 +8,7 @@ pub use info::CpuInfo;
 pub use stat::{parse_stat, CoreTimes, CpuTimes, StatTimes};
 pub use topology::{parse_cpu_list, CoreKind, Topology};
 
+use crate::helper::rapl;
 use crate::pressure::{self, Pressure, Resource};
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::sync::Arc;
@@ -37,6 +38,12 @@ pub struct CpuSample {
     pub cores: Vec<CoreSample>,
     /// How much of the time tasks waited for a CPU; `None` without PSI.
     pub pressure: Option<Pressure>,
+    /// Power of the whole processor, from its energy counters (RAPL);
+    /// `None` without them, and on the first sample.
+    pub power_w: Option<f32>,
+    /// The counters are there, but only root can read them and the system
+    /// service is not running.
+    pub power_needs_root: bool,
 }
 
 impl CpuSample {
@@ -50,6 +57,7 @@ pub struct CpuCollector {
     info: Arc<CpuInfo>,
     topology: Arc<Topology>,
     prev: StatTimes,
+    rapl: rapl::Reader,
 }
 
 impl CpuCollector {
@@ -64,7 +72,14 @@ impl CpuCollector {
             info,
             topology,
             prev,
+            rapl: rapl::Reader::new(root),
         })
+    }
+
+    /// Read the energy counters through `reader` (tests).
+    pub fn with_rapl(mut self, reader: rapl::Reader) -> Self {
+        self.rapl = reader;
+        self
     }
 }
 
@@ -96,12 +111,15 @@ impl Collector for CpuCollector {
             })
             .collect();
 
+        let power = self.rapl.read(root);
         out.cpu = Some(CpuSample {
             info: Arc::clone(&self.info),
             topology: Arc::clone(&self.topology),
             usage: now.total.usage_since(&self.prev.total),
             cores,
             pressure: pressure::read(root, Resource::Cpu),
+            power_w: power.package_w(),
+            power_needs_root: power.needs_root,
         });
         self.prev = now;
         Ok(())

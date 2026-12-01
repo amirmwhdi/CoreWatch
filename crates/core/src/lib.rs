@@ -18,6 +18,7 @@ pub mod cpu;
 pub mod disk;
 pub mod error;
 pub mod gpu;
+pub mod helper;
 pub mod memory;
 pub mod network;
 pub mod pressure;

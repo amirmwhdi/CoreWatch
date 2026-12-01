@@ -37,6 +37,7 @@ mod sysfs;
 pub use reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 pub use sysfs::{load_from_idle, parse_dpm_levels};
 
+use crate::helper::rapl;
 use crate::process::gpu::CardUsage;
 use crate::stamp::Stamp;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
@@ -239,7 +240,8 @@ pub struct GpuDevice {
     /// PCIe traffic, bytes per second received and sent.
     pub pcie_rx_tx: Option<(u64, u64)>,
     /// The power draw exists but only root can read it (Intel's integrated
-    /// graphics, through the processor's RAPL counters).
+    /// graphics, through the processor's RAPL counters), and the system
+    /// service that would read it is not running.
     pub power_needs_root: bool,
 }
 
@@ -357,6 +359,9 @@ pub struct GpuCollector {
     pci_ids: Option<String>,
     rediscover_every: Duration,
     next_discovery: Instant,
+    /// The processor's energy counters, for the power of Intel integrated
+    /// graphics; made when such a card is first read.
+    rapl: Option<rapl::Reader>,
 }
 
 /// How often the list of cards is read again.
@@ -512,6 +517,7 @@ impl GpuCollector {
             pci_ids: read_pci_ids(root),
             rediscover_every: REDISCOVER_EVERY,
             next_discovery: Instant::now(),
+            rapl: None,
         };
         collector.discover(root);
         if collector.cards.is_empty() {
@@ -526,6 +532,12 @@ impl GpuCollector {
     /// The cards found, in the order samples list them.
     pub fn cards(&self) -> Vec<Arc<GpuInfo>> {
         self.cards.iter().map(|c| Arc::clone(&c.info)).collect()
+    }
+
+    /// Read the processor's energy counters through `reader` (tests).
+    pub fn with_rapl(mut self, reader: rapl::Reader) -> Self {
+        self.rapl = Some(reader);
+        self
     }
 
     /// Look for cards every `every` instead of [`REDISCOVER_EVERY`] (tests).
@@ -739,6 +751,16 @@ impl Collector for GpuCollector {
             .collect();
         self.manage_nvml(&asleep, started);
         let nvml_missing = self.nvml_missing();
+        // Intel integrated graphics report no power of their own: the
+        // processor's `uncore` energy counter has it.
+        let wants_rapl = self.cards.iter().zip(&asleep).any(|(card, asleep)| {
+            !asleep && card.info.vendor == GpuVendor::Intel && card.info.kind == GpuKind::Integrated
+        });
+        let rapl_power = wants_rapl.then(|| {
+            self.rapl
+                .get_or_insert_with(|| rapl::Reader::new(root))
+                .read(root)
+        });
         // Every driver but NVIDIA's comes with the kernel.
         let kernel = root
             .read_proc("sys/kernel/osrelease")
@@ -825,10 +847,15 @@ impl Collector for GpuCollector {
                         });
                     }
                 }
+                let intel_igpu =
+                    card.info.vendor == GpuVendor::Intel && card.info.kind == GpuKind::Integrated;
+                if !asleep && intel_igpu && reading.power_w.is_none() {
+                    reading.power_w = rapl_power.as_ref().and_then(|p| p.zone_w("uncore"));
+                }
                 let power_needs_root = !asleep
+                    && intel_igpu
                     && reading.power_w.is_none()
-                    && card.info.vendor == GpuVendor::Intel
-                    && card.info.kind == GpuKind::Integrated;
+                    && rapl_power.as_ref().is_some_and(|p| p.needs_root);
                 GpuDevice {
                     info: Arc::clone(&card.info),
                     asleep,

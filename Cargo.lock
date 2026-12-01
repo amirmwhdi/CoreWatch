@@ -110,6 +110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "corewatch-daemon"
+version = "0.6.1"
+dependencies = [
+ "corewatch-core",
+ "libc",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

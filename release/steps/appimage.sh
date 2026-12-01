@@ -12,7 +12,8 @@ tar -xf "/work/corewatch-$v.tar.xz"
     cd "corewatch-$v"
     # shellcheck disable=SC1091 # in the unpacked tarball
     . scripts/cargo-offline.sh
-    meson setup build --prefix=/usr
+    # No system service: an AppImage cannot install one.
+    meson setup build --prefix=/usr -Ddaemon=false
     meson compile -C build
     DESTDIR=/tmp/appimage/stage meson install -C build
 )

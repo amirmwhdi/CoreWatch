@@ -22,7 +22,7 @@ pub struct Details {
     /// Seconds after boot the process started.
     pub started_secs: f64,
     /// Bytes read from and written to storage since the process started;
-    /// `None` for other users' processes.
+    /// `None` for other users' processes, unless the system service runs.
     pub io: Option<(u64, u64)>,
     /// Inodes of its sockets; `None` when its descriptors cannot be read.
     pub sockets: Option<Vec<u32>>,
@@ -31,10 +31,23 @@ pub struct Details {
 /// Read the details of the process that started at `start_ticks`.
 /// [`io::ErrorKind::NotFound`] when it has ended (or its pid was reused).
 pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<Details> {
-    let parts = match source {
+    let mut parts = match source {
         ProcessSource::Direct => read_direct(pid),
         ProcessSource::FlatpakHost => read_host(pid)?,
     };
+    let unread = parts.executable.is_none() || parts.io.is_none() || parts.sockets.is_none();
+    if source == ProcessSource::Direct && unread && super::current_uid() != 0 {
+        // Another user's process: what only root can read comes through
+        // the system service, when it runs.
+        let mut helper = crate::helper::Helper::new();
+        if let Some(Some(extras)) = helper.process(pid) {
+            parts.executable = parts.executable.or(extras.executable);
+            parts.io = parts.io.or(extras.io);
+            if parts.sockets.is_none() {
+                parts.sockets = Some(extras.sockets);
+            }
+        }
+    }
     let stat = parts
         .stat
         .as_deref()
@@ -75,7 +88,9 @@ fn read_direct(pid: u32) -> Parts {
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     let sockets = std::fs::read_dir(format!("{dir}/fd")).ok().map(|fds| {
         fds.flatten()
-            .filter_map(|fd| socket_inode(&std::fs::read_link(fd.path()).ok()?.to_string_lossy()))
+            .filter_map(|fd| {
+                super::net::socket_inode(&std::fs::read_link(fd.path()).ok()?.to_string_lossy())
+            })
             .collect()
     });
     Parts {
@@ -161,7 +176,7 @@ fn join_args(raw: &[u8]) -> String {
 }
 
 /// `read_bytes` and `write_bytes` of `/proc/<pid>/io`: what reached storage.
-fn parse_io(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn parse_io(text: &str) -> Option<(u64, u64)> {
     let field = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))?
@@ -170,13 +185,6 @@ fn parse_io(text: &str) -> Option<(u64, u64)> {
             .ok()
     };
     Some((field("read_bytes:")?, field("write_bytes:")?))
-}
-
-fn socket_inode(link: &str) -> Option<u32> {
-    link.strip_prefix("socket:[")?
-        .strip_suffix(']')?
-        .parse()
-        .ok()
 }
 
 #[cfg(test)]

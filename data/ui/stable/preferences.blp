@@ -68,6 +68,24 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
       }
     }
 
+    // Filled in admin.rs from the state of the system service.
+    Adw.PreferencesGroup {
+      title: "Administrator Access";
+      description: "Other users' processes and the processor's power can only be read with administrator rights. A small system service reads them for Corewatch: it is turned on once, with an administrator's password, and starts with the computer from then on. It only reads, and answers only administrators.";
+
+      Adw.ActionRow admin_row {
+        title: "System Service";
+        subtitle: "…";
+        subtitle-selectable: true;
+
+        [suffix]
+        Gtk.Button admin_button {
+          valign: center;
+          label: "Turn On";
+        }
+      }
+    }
+
     Adw.PreferencesGroup {
       title: "Alerts";
       description: "A notification when something needs attention";

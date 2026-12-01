@@ -1,0 +1,31 @@
+# Corewatch's system service. Corewatch turns it on from Preferences >
+# Administrator Access (systemctl enable --now corewatch-daemon.service);
+# packages install it turned off.
+[Unit]
+Description=Corewatch system service (reads process and energy counters for Corewatch)
+Documentation=https://github.com/amirmwhdi/CoreWatch#administrator-access
+
+[Service]
+Type=simple
+ExecStart=@libexecdir@/corewatch-daemon
+RuntimeDirectory=corewatch
+RuntimeDirectoryMode=0755
+Restart=on-failure
+
+# It only reads /proc and /sys. No mount namespace (ProtectSystem and
+# friends): the paths of other processes' open files must read as they do
+# on the host (/dev/dri/renderD128).
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete @clock @debug
+
+[Install]
+WantedBy=multi-user.target

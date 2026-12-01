@@ -1,0 +1,354 @@
+//! The system service that reads what only root may read.
+//!
+//! Without root, Corewatch sees only the user's own processes' open files:
+//! other users' GPU use, disk reads and writes and network speeds stay
+//! unknown, and so does the processor's energy counter (RAPL), which gives
+//! the power of the processor and of an Intel integrated GPU. The service
+//! `corewatch-daemon` runs as root under systemd, as LACT's does: the user
+//! turns it on once from Preferences (one administrator password, asked by
+//! polkit), and from then on Corewatch reads these through it.
+//!
+//! The service only reads, and only what a fixed set of requests names:
+//! no request takes a path. It answers only root and members of an
+//! administrator group (`wheel`, `sudo`, `admin`), checked from the
+//! socket's peer credentials ([`access`]).
+//!
+//! The protocol is lines of text on a unix socket ([`SOCKET`]). On connect
+//! the service greets with `V <version>`, or `X denied` and closes. Each
+//! request is one line; its answer is lines ending with one `E`:
+//!
+//! | request | answer |
+//! |---|---|
+//! | `g <pid>…` | `D <pid> <fd> <node>`: GPU descriptors (`/dev/dri/<node>`) |
+//! | `i <pid>:<fd>…` | `I <pid> <fd>`, then the fdinfo lines, each as `L <line>`; only for GPU descriptors |
+//! | `f` | `O <inode> <pid>`: the owner of every socket |
+//! | `p <pid>` | `X <exe>`, `I <read> <written>`, `S <inode>`… for one process; `N` if it is gone |
+//! | `r` | `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones |
+
+mod access;
+pub mod rapl;
+pub mod server;
+
+pub use access::allowed;
+
+use crate::process::net::Owners;
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Where the service listens.
+pub const SOCKET: &str = "/run/corewatch/daemon.sock";
+
+/// The systemd unit that runs it.
+pub const UNIT: &str = "corewatch-daemon.service";
+
+/// The protocol version in the greeting. A client refuses a service that
+/// speaks another one (an old service still running after an upgrade).
+pub const VERSION: u32 = 1;
+
+/// How long one answer may take before the client gives up on the service.
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long the client waits before it tries to connect again.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// Where systemd looks for unit files, the administrator's first.
+const UNIT_DIRS: &[&str] = &[
+    "/etc/systemd/system",
+    "/run/systemd/system",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+];
+
+/// Whether the service can be used, as the Preferences row shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Corewatch itself runs as root: it reads everything already.
+    Root,
+    /// Inside Flatpak: the sandbox cannot reach a system service.
+    Sandboxed,
+    /// Running, and it answers this user.
+    Running,
+    /// Running, but this user is not an administrator.
+    Denied,
+    /// Installed, not running.
+    Stopped,
+    /// Not installed (an AppImage, a build from source without it).
+    NotInstalled,
+}
+
+/// Find out whether the service can be used, now. Quick: one connect.
+pub fn availability() -> Availability {
+    if crate::process::current_uid() == 0 {
+        return Availability::Root;
+    }
+    if Path::new("/.flatpak-info").exists() {
+        return Availability::Sandboxed;
+    }
+    match Connection::open(Path::new(SOCKET)) {
+        Ok(_) => Availability::Running,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Availability::Denied,
+        Err(_) if installed() => Availability::Stopped,
+        Err(_) => Availability::NotInstalled,
+    }
+}
+
+/// Whether systemd has the unit file.
+pub fn installed() -> bool {
+    UNIT_DIRS
+        .iter()
+        .any(|dir| Path::new(dir).join(UNIT).exists())
+}
+
+/// One open connection.
+struct Connection {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Connection {
+    /// Connect and read the greeting. [`io::ErrorKind::PermissionDenied`]
+    /// when the service refuses this user.
+    fn open(path: &Path) -> io::Result<Self> {
+        Self::from_stream(UnixStream::connect(path)?)
+    }
+
+    fn from_stream(stream: UnixStream) -> io::Result<Self> {
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let mut conn = Self {
+            writer: stream.try_clone()?,
+            reader: BufReader::with_capacity(64 * 1024, stream),
+        };
+        let mut greeting = String::new();
+        conn.reader.read_line(&mut greeting)?;
+        match greeting.trim_end().split_once(' ') {
+            Some(("V", v)) if v.parse() == Ok(VERSION) => Ok(conn),
+            Some(("V", v)) => Err(io::Error::other(format!(
+                "the service speaks version {v}, not {VERSION}: restart it"
+            ))),
+            Some(("X", "denied")) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            _ => Err(io::Error::other("the service sent no greeting")),
+        }
+    }
+
+    /// Send one request and collect its lines up to the closing `E`.
+    fn request(&mut self, line: &str) -> io::Result<Vec<String>> {
+        self.writer.write_all(line.as_bytes())?;
+        self.writer.write_all(b"\n")?;
+        let mut lines = Vec::new();
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            if self.reader.read_line(&mut buf)? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the service closed the connection",
+                ));
+            }
+            let text = buf.strip_suffix('\n').unwrap_or(&buf);
+            if text == "E" {
+                return Ok(lines);
+            }
+            lines.push(text.to_owned());
+        }
+    }
+}
+
+/// What the service tells about one process, for its details window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessExtras {
+    pub executable: Option<String>,
+    pub io: Option<(u64, u64)>,
+    pub sockets: Vec<u32>,
+}
+
+/// A connection to the service, opened when first needed and opened again
+/// after it breaks (the service restarted, or was turned on later). While
+/// the service is away, a connect is tried at most every few seconds.
+pub struct Helper {
+    path: PathBuf,
+    conn: Option<Connection>,
+    next_try: Option<Instant>,
+}
+
+impl Default for Helper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Helper {
+    pub fn new() -> Self {
+        Self::at(SOCKET)
+    }
+
+    /// A service listening somewhere else; for tests.
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            conn: None,
+            next_try: None,
+        }
+    }
+
+    /// Already connected to `stream` (one end of a socket pair); for tests.
+    pub fn with_stream(stream: UnixStream) -> io::Result<Self> {
+        Ok(Self {
+            path: PathBuf::new(),
+            conn: Some(Connection::from_stream(stream)?),
+            next_try: None,
+        })
+    }
+
+    /// Whether the service answers; connects if it is time to try.
+    pub fn connected(&mut self) -> bool {
+        self.connect();
+        self.conn.is_some()
+    }
+
+    fn connect(&mut self) {
+        if self.conn.is_some() || self.next_try.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        match Connection::open(&self.path) {
+            Ok(conn) => {
+                tracing::info!("connected to the system service");
+                self.conn = Some(conn);
+                self.next_try = None;
+            }
+            Err(e) => {
+                if self.next_try.is_none() && e.kind() != io::ErrorKind::NotFound {
+                    tracing::debug!("system service: {e}");
+                }
+                self.next_try = Some(Instant::now() + RETRY);
+            }
+        }
+    }
+
+    /// One request; `None` when the service is away or the request failed
+    /// (the connection is then dropped, and opened again later).
+    fn request(&mut self, line: &str) -> Option<Vec<String>> {
+        // An old connection may have been closed by the service (it
+        // restarted, or the connection sat unused for long): one more try
+        // on a fresh one.
+        let had_connection = self.conn.is_some();
+        for attempt in 0..2 {
+            self.connect();
+            let conn = self.conn.as_mut()?;
+            match conn.request(line) {
+                Ok(lines) => return Some(lines),
+                Err(e) => {
+                    tracing::debug!("system service: {e}");
+                    self.conn = None;
+                    if attempt == 1 || !had_connection {
+                        self.next_try = Some(Instant::now() + RETRY);
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// GPU descriptors of `pids`, with the device node each points to.
+    pub fn gpu_fds(&mut self, pids: &[u32]) -> Option<HashMap<u32, Vec<(u32, String)>>> {
+        let mut found: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
+        for chunk in pids.chunks(server::MAX_ITEMS) {
+            let line = request_line('g', chunk.iter().map(u32::to_string));
+            for answer in self.request(&line)? {
+                let mut words = answer.split(' ');
+                if let (Some("D"), Some(pid), Some(fd), Some(node)) =
+                    (words.next(), words.next(), words.next(), words.next())
+                {
+                    if let (Ok(pid), Ok(fd)) = (pid.parse(), fd.parse()) {
+                        found.entry(pid).or_default().push((fd, node.to_owned()));
+                    }
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// The fdinfo text of each GPU descriptor in `wanted`.
+    pub fn fdinfo(&mut self, wanted: &[(u32, u32)]) -> Option<HashMap<(u32, u32), String>> {
+        let mut texts: HashMap<(u32, u32), String> = HashMap::new();
+        for chunk in wanted.chunks(server::MAX_ITEMS) {
+            let line = request_line('i', chunk.iter().map(|(p, f)| format!("{p}:{f}")));
+            let mut current = None;
+            for answer in self.request(&line)? {
+                if let Some(rest) = answer.strip_prefix("I ") {
+                    current = rest.split_once(' ').and_then(|(p, f)| {
+                        let key = (p.parse().ok()?, f.parse().ok()?);
+                        texts.insert(key, String::new());
+                        Some(key)
+                    });
+                } else if let (Some(text), Some(key)) = (answer.strip_prefix("L "), current) {
+                    if let Some(all) = texts.get_mut(&key) {
+                        all.push_str(text);
+                        all.push('\n');
+                    }
+                }
+            }
+        }
+        Some(texts)
+    }
+
+    /// The owner of every socket of every process.
+    pub fn socket_owners(&mut self) -> Option<Owners> {
+        let mut owners = Owners::default();
+        for answer in self.request("f")? {
+            let mut words = answer.split(' ');
+            if let (Some("O"), Some(inode), Some(pid)) = (words.next(), words.next(), words.next())
+            {
+                if let (Ok(inode), Ok(pid)) = (inode.parse(), pid.parse()) {
+                    owners.sockets.entry(inode).or_insert(pid);
+                }
+            }
+        }
+        Some(owners)
+    }
+
+    /// What only root can read about one process; `Some(None)` when it is
+    /// gone.
+    pub fn process(&mut self, pid: u32) -> Option<Option<ProcessExtras>> {
+        let mut extras = ProcessExtras::default();
+        for answer in self.request(&format!("p {pid}"))? {
+            if answer == "N" {
+                return Some(None);
+            } else if let Some(exe) = answer.strip_prefix("X ") {
+                extras.executable = Some(exe.to_owned());
+            } else if let Some(io) = answer.strip_prefix("I ") {
+                extras.io = io
+                    .split_once(' ')
+                    .and_then(|(r, w)| Some((r.parse().ok()?, w.parse().ok()?)));
+            } else if let Some(inode) = answer.strip_prefix("S ") {
+                extras.sockets.extend(inode.parse::<u32>().ok());
+            }
+        }
+        Some(Some(extras))
+    }
+
+    /// The RAPL energy counters.
+    pub fn rapl(&mut self) -> Option<Vec<rapl::Zone>> {
+        Some(
+            self.request("r")?
+                .iter()
+                .filter_map(|l| rapl::Zone::parse_line(l))
+                .collect(),
+        )
+    }
+}
+
+/// `<cmd> <item> <item>…`
+fn request_line(cmd: char, items: impl Iterator<Item = String>) -> String {
+    let mut line = String::from(cmd);
+    for item in items {
+        line.push(' ');
+        line.push_str(&item);
+    }
+    line
+}

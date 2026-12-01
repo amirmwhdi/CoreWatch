@@ -272,6 +272,14 @@ impl Drop for NetlinkSocket {
     }
 }
 
+/// The inode of a descriptor link to a socket (`socket:[4567]`).
+pub fn socket_inode(link: &str) -> Option<u32> {
+    link.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
 /// Which process owns which socket.
 #[derive(Debug, Default)]
 pub struct Owners {

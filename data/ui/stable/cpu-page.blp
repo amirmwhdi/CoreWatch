@@ -41,6 +41,14 @@ template $CwCpuPage: Adw.Bin {
             subtitle-selectable: true;
           }
 
+          // From the energy counters; hidden on processors without them.
+          Adw.ActionRow power {
+            title: "Power";
+            subtitle: "…";
+            subtitle-selectable: true;
+            visible: false;
+          }
+
           // Hidden on kernels without pressure information.
           Adw.ActionRow pressure {
             title: "Pressure";

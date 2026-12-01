@@ -20,9 +20,12 @@ BuildRequires:  pkgconfig(gtk4) >= 4.18
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
 BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
+BuildRequires:  systemd-rpm-macros
 
 Requires:       gtk4 >= 4.18
 Requires:       libadwaita >= 1.7
+# pkexec, to turn the system service on from Preferences.
+Recommends:     polkit
 
 %description
 Corewatch is a native system monitor for Linux. It shows live graphs for the
@@ -44,10 +47,23 @@ export CARGO_NET_OFFLINE=true
 %install
 %meson_install
 
+# corewatch-daemon.service stays off (no preset): the user turns it on from
+# Corewatch's Preferences.
+%post
+%systemd_post corewatch-daemon.service
+
+%preun
+%systemd_preun corewatch-daemon.service
+
+%postun
+%systemd_postun_with_restart corewatch-daemon.service
+
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/corewatch
+%{_libexecdir}/corewatch-daemon
+%{_unitdir}/corewatch-daemon.service
 %{_datadir}/applications/io.github.amirmwhdi.Corewatch.desktop
 %{_datadir}/metainfo/io.github.amirmwhdi.Corewatch.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/io.github.amirmwhdi.Corewatch.svg

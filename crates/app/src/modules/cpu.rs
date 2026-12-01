@@ -1,4 +1,5 @@
-//! CPU page: total usage graph, model, frequency, one small graph per core.
+//! CPU page: total usage graph, model, frequency, power, one small graph per
+//! core.
 
 use super::{Module, ResourcePage};
 use crate::format;
@@ -31,6 +32,7 @@ struct CpuPage {
     model: adw::ActionRow,
     usage: adw::ActionRow,
     freq: adw::ActionRow,
+    power: adw::ActionRow,
     pressure: adw::ActionRow,
     info_set: Cell<bool>,
     threads_desc: RefCell<String>,
@@ -49,6 +51,7 @@ impl CpuPage {
             model: ui.model.get(),
             usage: ui.usage.get(),
             freq: ui.freq.get(),
+            power: ui.power.get(),
             pressure: ui.pressure.get(),
             info_set: Cell::new(false),
             threads_desc: RefCell::default(),
@@ -155,6 +158,25 @@ impl ResourcePage for CpuPage {
             None => String::from("Unknown"),
         });
 
+        match (cpu.power_w, cpu.power_needs_root) {
+            (Some(w), _) => {
+                // e.g. "14.2 W (whole processor)"
+                self.power.set_subtitle(&format::fmt(
+                    "{w} W (whole processor)",
+                    &[("w", &format!("{w:.1}"))],
+                ));
+                self.power.set_visible(true);
+            }
+            (None, true) => {
+                self.power.set_subtitle(
+                    "Needs administrator rights: turn on Administrator Access in Preferences",
+                );
+                self.power.set_visible(true);
+            }
+            // The first sample, or no energy counters.
+            (None, false) => {}
+        }
+
         // The system-wide "full" line of the CPU is always zero: some only.
         format::set_pressure_row(&self.pressure, cpu.pressure.as_ref(), false);
 
@@ -224,6 +246,8 @@ mod view {
             pub usage: TemplateChild<adw::ActionRow>,
             #[template_child]
             pub freq: TemplateChild<adw::ActionRow>,
+            #[template_child]
+            pub power: TemplateChild<adw::ActionRow>,
             #[template_child]
             pub pressure: TemplateChild<adw::ActionRow>,
             #[template_child]

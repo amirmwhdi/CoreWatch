@@ -4,6 +4,11 @@
 repository. It is the same as `packaging/flatpak/` except that Corewatch is
 built from a release tag on GitHub instead of the local folder.
 
+From the first release after 0.6.1 on, add `"config-opts": ["-Ddaemon=false"]`
+to the `corewatch` module, as in `packaging/flatpak/`: a Flatpak cannot
+install the system service. Release 0.6.1 does not know that option yet and
+its build would stop at it.
+
 ## First submission
 
 1. Push the release tag (for example `v0.3.0`) and put its commit hash in
