@@ -250,6 +250,7 @@ impl GpuBlock {
         // share of its maximum there.
         let graph_value = match d.load {
             _ if d.asleep => Some(0.0),
+            Err(Missing::Resting) => Some(0.0),
             Ok(load) => Some(load),
             Err(Missing::Measuring) => None,
             Err(_) => d.freq_fraction(),
@@ -403,6 +404,9 @@ fn sensor_name(label: &str) -> Option<String> {
 }
 
 fn power_text(d: &GpuDevice) -> Option<String> {
+    if d.power_needs_root {
+        return Some(String::from("Needs administrator rights"));
+    }
     let now = pair(d.power_w, d.power_cap_w, watts)?;
     let range = d.info.specs.as_ref().and_then(|s| s.power_limit_range);
     Some(match range {
@@ -492,6 +496,7 @@ fn load_text(load: Result<f32, Missing>) -> String {
         Ok(load) => format::percent(load),
         Err(Missing::Measuring) => "…".to_owned(),
         Err(Missing::Asleep) => String::from("Asleep"),
+        Err(Missing::Resting) => String::from("Idle, left alone so it can sleep"),
         Err(Missing::Resetting) => String::from("The card is resetting"),
         Err(Missing::NeedsLibrary) => String::from("Needs NVIDIA's management library (NVML)"),
         Err(Missing::NeedsRestart) => String::from("Restart needed after a driver update"),

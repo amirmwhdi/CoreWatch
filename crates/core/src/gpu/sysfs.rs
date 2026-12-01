@@ -1,7 +1,7 @@
 //! The sysfs files of a card read directly (every driver but NVIDIA's own),
 //! found once per card.
 
-use super::reading::{Fan, PcieLink, Reading, Specs, Temp};
+use super::reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 use super::GpuVendor;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,16 @@ pub struct Files {
     pub power_cap: Option<PathBuf>,
     pub power_cap_min: Option<PathBuf>,
     pub power_cap_max: Option<PathBuf>,
-    pub fan: Option<PathBuf>,
+    /// Fans' speeds in RPM (`fan1_input`, …).
+    pub fans: Vec<PathBuf>,
+    /// Energy used, in microjoules (Intel's cards report this instead of
+    /// the power).
+    pub energy: Option<PathBuf>,
+    /// Intel: the highest clock the hardware can run (RP0), in MHz.
+    pub rp0_mhz: Option<PathBuf>,
+    /// Why the clock is held back: xe's `throttle/reasons` list, or the
+    /// folder of i915's `throttle_reason_*` files.
+    pub throttle: Option<ThrottleSource>,
     /// Fan duty, 0..=`pwm1_max` (255 by default).
     pub pwm: Option<PathBuf>,
     pub pwm_max: Option<PathBuf>,
@@ -53,6 +62,13 @@ pub struct Files {
     pub link: Option<PathBuf>,
     /// amdgpu hwmon `in1_label` is `vddnb`: only APUs have it.
     pub amd_apu: bool,
+}
+
+pub enum ThrottleSource {
+    /// xe: one file listing the reasons, `none` when there are none.
+    Xe(PathBuf),
+    /// i915: a folder of `throttle_reason_<name>` files holding 0 or 1.
+    I915(PathBuf),
 }
 
 /// `dir`: the device the DRM nodes hang off; `pci`: the PCI device, when
@@ -74,13 +90,24 @@ pub fn find_files(
         // amdgpu's power1_input is instant and power1_average smoothed: the
         // average reads steadier.
         files.power = h("power1_average").or_else(|| h("power1_input"));
-        files.power_cap = h("power1_cap");
+        // The limit: amdgpu's cap, else the sustained limit (Intel's PL1,
+        // nouveau). xe's first channel is the card, the second the package.
+        files.power_cap = h("power1_cap")
+            .or_else(|| h("power1_max"))
+            .or_else(|| h("power2_max"));
         files.power_cap_min = h("power1_cap_min");
         files.power_cap_max = h("power1_cap_max");
-        files.fan = h("fan1_input");
+        files.energy = h("energy1_input").or_else(|| h("energy2_input"));
+        files.fans = (1..=8)
+            .filter_map(|i| h(&format!("fan{i}_input")))
+            .collect();
         files.pwm = h("pwm1");
         files.pwm_max = h("pwm1_max");
-        files.voltage = h("in0_input");
+        // amdgpu's in1 is the APU's northbridge; xe has the core on in1.
+        files.voltage = match driver {
+            Some("xe") => h("in1_input").or_else(|| h("in0_input")),
+            _ => h("in0_input"),
+        };
         if vendor == GpuVendor::Amd {
             files.sclk_hz = h("freq1_input");
             files.mclk_hz = h("freq2_input");
@@ -105,7 +132,9 @@ pub fn find_files(
             let gt = dir.join("tile0/gt0");
             files.act_mhz = existing(gt.join("freq0/act_freq"));
             files.max_mhz = existing(gt.join("freq0/max_freq"));
+            files.rp0_mhz = existing(gt.join("freq0/rp0_freq"));
             files.idle_ms = existing(gt.join("gtidle/idle_residency_ms"));
+            files.throttle = existing(gt.join("freq0/throttle/reasons")).map(ThrottleSource::Xe);
         }
         (GpuVendor::Intel, _) => {
             if let Some(card) = first_child(&dir.join("drm"), "card") {
@@ -116,9 +145,15 @@ pub fn find_files(
                         files.act_mhz = act;
                         files.max_mhz = existing(gt.join("gt_max_freq_mhz"))
                             .or_else(|| existing(gt.join("rps_max_freq_mhz")));
+                        files.rp0_mhz = existing(gt.join("gt_RP0_freq_mhz"))
+                            .or_else(|| existing(gt.join("rps_RP0_freq_mhz")));
                         break;
                     }
                 }
+                files.throttle = [card.join("gt/gt0"), card.clone()]
+                    .into_iter()
+                    .find(|dir| dir.join("throttle_reason_status").is_file())
+                    .map(ThrottleSource::I915);
                 // RC6 counts idle time only while it is enabled.
                 files.idle_ms = [card.join("gt/gt0"), card.join("power")]
                     .into_iter()
@@ -219,13 +254,27 @@ pub fn read_files(f: &Files) -> Reading {
             .filter(|pct| (0.0..=100.0).contains(pct))
             .map(|pct| pct / 100.0)
     };
-    let fan = Fan {
-        rpm: fan_rpm(&f.fan),
-        percent: read_num::<f32>(&f.pwm).and_then(|duty| {
-            let max = read_num::<f32>(&f.pwm_max).unwrap_or(255.0);
-            (max > 0.0 && duty <= max).then(|| duty / max)
+    // The duty belongs to the first fan.
+    let duty = read_num::<f32>(&f.pwm).and_then(|duty| {
+        let max = read_num::<f32>(&f.pwm_max).unwrap_or(255.0);
+        (max > 0.0 && duty <= max).then(|| duty / max)
+    });
+    let mut fans: Vec<Fan> = f
+        .fans
+        .iter()
+        .map(|p| Fan {
+            rpm: fan_rpm(&Some(p.clone())),
+            percent: None,
+        })
+        .collect();
+    match fans.first_mut() {
+        Some(first) => first.percent = duty,
+        None if duty.is_some() => fans.push(Fan {
+            rpm: None,
+            percent: duty,
         }),
-    };
+        None => {}
+    }
     Reading {
         usage: percent(&f.busy),
         engines: Vec::new(),
@@ -237,20 +286,19 @@ pub fn read_files(f: &Files) -> Reading {
         freq_mhz: hz_to_mhz(&f.sclk_hz)
             .or(sclk_now)
             .or_else(|| read_num(&f.act_mhz)),
-        max_freq_mhz: sclk_max.or_else(|| read_num(&f.max_mhz)).filter(|m| *m > 0),
+        max_freq_mhz: sclk_max
+            .or_else(|| read_num(&f.rp0_mhz))
+            .or_else(|| read_num(&f.max_mhz))
+            .filter(|m| *m > 0),
         mem_freq_mhz: hz_to_mhz(&f.mclk_hz).or(mclk_now),
         mem_max_freq_mhz: mclk_max.filter(|m| *m > 0),
         temps: f.temps.iter().filter_map(|t| read_temp(t)).collect(),
         power_w: watts(&f.power),
         power_cap_w: watts(&f.power_cap).filter(|w| *w > 0.0),
-        energy_j: None,
-        fans: if fan == Fan::default() {
-            Vec::new()
-        } else {
-            vec![fan]
-        },
+        energy_j: read_num::<u64>(&f.energy).map(|uj| uj as f64 / 1e6),
+        fans,
         voltage_mv: read_num::<u32>(&f.voltage).filter(|mv| *mv > 0),
-        throttle: None,
+        throttle: f.throttle.as_ref().and_then(read_throttle),
         perf_state: None,
         pcie: f.link.as_deref().and_then(|dir| link_of(dir, "current")),
         pcie_rx_tx: None,
@@ -275,8 +323,59 @@ pub fn read_specs(f: &Files) -> Specs {
         gtt_total: read_num(&f.gtt_total).filter(|t| *t > 0),
         pcie_max: f.link.as_deref().and_then(|dir| link_of(dir, "max")),
         power_limit_range: range,
-        fan_count: f.fan.as_ref().map(|_| 1),
+        fan_count: (!f.fans.is_empty()).then_some(f.fans.len() as u32),
         mig_instances: Vec::new(),
+    }
+}
+
+/// Why Intel's GT runs slower than it could.
+fn read_throttle(source: &ThrottleSource) -> Option<Vec<Throttle>> {
+    let names: Vec<String> = match source {
+        ThrottleSource::Xe(file) => {
+            let text = fs::read_to_string(file).ok()?;
+            let text = text.trim();
+            if text == "none" {
+                Vec::new()
+            } else {
+                text.split_whitespace().map(str::to_owned).collect()
+            }
+        }
+        ThrottleSource::I915(dir) => {
+            if fs::read_to_string(dir.join("throttle_reason_status"))
+                .ok()?
+                .trim()
+                == "0"
+            {
+                return Some(Vec::new());
+            }
+            fs::read_dir(dir)
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let reason = name.strip_prefix("throttle_reason_")?.to_owned();
+                    let set = fs::read_to_string(e.path()).ok()?.trim() == "1";
+                    (set && reason != "status").then_some(reason)
+                })
+                .collect()
+        }
+    };
+    let mut reasons: Vec<Throttle> = names.iter().map(|n| intel_reason(n)).collect();
+    reasons.sort();
+    reasons.dedup();
+    Some(reasons)
+}
+
+/// Intel's names for slowdown reasons (`pl1`, `thermal`, `prochot`, …).
+fn intel_reason(name: &str) -> Throttle {
+    match name {
+        "thermal" | "prochot" | "ratl" | "vr_thermalert" | "vr_thermal" | "soc_thermal"
+        | "mem_thermal" | "soc_avg_thermal" => Throttle::Thermal,
+        "pl1" | "pl2" | "pl4" | "psys_pl1" | "psys_pl2" | "iccmax" | "vr_tdc" => {
+            Throttle::PowerLimit
+        }
+        "pwrbrk" => Throttle::Hardware,
+        _ => Throttle::Other,
     }
 }
 
@@ -351,6 +450,13 @@ mod tests {
         // The idle counter ran a little ahead of the clock.
         assert_eq!(load_from_idle(1010, second), Some(0.0));
         assert_eq!(load_from_idle(0, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn intel_slowdown_reasons() {
+        assert_eq!(intel_reason("pl1"), Throttle::PowerLimit);
+        assert_eq!(intel_reason("prochot"), Throttle::Thermal);
+        assert_eq!(intel_reason("p0_freq"), Throttle::Other);
     }
 
     #[test]

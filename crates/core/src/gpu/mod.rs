@@ -109,6 +109,9 @@ pub enum Missing {
     Measuring,
     /// The card sleeps and is not woken to measure it.
     Asleep,
+    /// The card is idle and left alone for a while, so it can fall asleep:
+    /// reading its files would keep it awake ([`SleepPolicy`]).
+    Resting,
     /// The card is being reset, or fell off the bus.
     Resetting,
     /// NVIDIA's management library is not installed.
@@ -230,6 +233,9 @@ pub struct GpuDevice {
     pub pcie: Option<PcieLink>,
     /// PCIe traffic, bytes per second received and sent.
     pub pcie_rx_tx: Option<(u64, u64)>,
+    /// The power draw exists but only root can read it (Intel's integrated
+    /// graphics, through the processor's RAPL counters).
+    pub power_needs_root: bool,
 }
 
 impl GpuDevice {
@@ -316,6 +322,13 @@ struct Card {
     last_nvml_usage: Option<f32>,
     /// The idle counter and when it was read, for the next tick's load.
     last_idle: Option<(u64, Stamp)>,
+    /// The energy counter (joules) and when it was read, for the power of
+    /// cards that report only energy.
+    last_energy: Option<(f64, Stamp)>,
+    /// When to leave an idle card alone so it can sleep.
+    sleep: SleepPolicy,
+    /// Whether the last load read was near zero.
+    last_idle_tick: bool,
 }
 
 impl Card {
@@ -415,6 +428,65 @@ impl NvmlPolicy {
     /// Do not try to open again before `now` + [`NVML_REOPEN_AFTER`].
     pub fn back_off(&mut self, now: Instant) {
         self.closed_until = Some(now + NVML_REOPEN_AFTER);
+    }
+}
+
+/// How long a discrete card must be idle before it is left alone.
+pub const REST_AFTER_IDLE: Duration = Duration::from_secs(5);
+/// How long it is left alone, to fall asleep if it can.
+pub const REST_FOR: Duration = Duration::from_secs(30);
+/// After a rest in which the card did not fall asleep (a display or
+/// something else keeps it awake), how long to read it without resting.
+pub const STAY_AWAKE_FOR: Duration = Duration::from_secs(600);
+
+/// When to leave an idle discrete card alone so it can fall asleep.
+///
+/// amdgpu, xe and i915 count every read of their sysfs files as use: each
+/// one starts the card's autosuspend delay over, so a card read every
+/// second never sleeps. A card that sleeps when unused (runtime power
+/// management on) and has been idle for [`REST_AFTER_IDLE`] is therefore
+/// not read for [`REST_FOR`]; only its power state is, which costs
+/// nothing. If it fell asleep, fine; if it is still awake afterwards,
+/// something keeps it awake, and it is read normally for
+/// [`STAY_AWAKE_FOR`]. NVIDIA cards have [`NvmlPolicy`] instead.
+#[derive(Debug, Default)]
+pub struct SleepPolicy {
+    idle_since: Option<Instant>,
+    resting_until: Option<Instant>,
+    awake_until: Option<Instant>,
+}
+
+impl SleepPolicy {
+    /// One tick of an awake card: whether to read it. `idle`: its last
+    /// reading showed (almost) no load.
+    pub fn read(&mut self, now: Instant, runtime_pm: bool, idle: bool) -> bool {
+        if !runtime_pm {
+            return true;
+        }
+        if let Some(until) = self.resting_until {
+            if now < until {
+                return false;
+            }
+            // Rested and still awake: it is kept awake by something else.
+            self.resting_until = None;
+            self.awake_until = Some(now + STAY_AWAKE_FOR);
+        }
+        if !idle || self.awake_until.is_some_and(|until| now < until) {
+            self.idle_since = None;
+            return true;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= REST_AFTER_IDLE {
+            self.idle_since = None;
+            self.resting_until = Some(now + REST_FOR);
+            return false;
+        }
+        true
+    }
+
+    /// The card fell asleep: start over when it wakes.
+    pub fn asleep(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -526,6 +598,9 @@ impl GpuCollector {
             nvml_seen: 0,
             last_nvml_usage: None,
             last_idle: None,
+            last_energy: None,
+            sleep: SleepPolicy::default(),
+            last_idle_tick: false,
         }
     }
 
@@ -652,7 +727,15 @@ impl Collector for GpuCollector {
                 if asleep {
                     // Counters start over when it wakes.
                     card.last_idle = None;
+                    card.last_energy = None;
+                    card.sleep.asleep();
                 }
+                let rests_here = !card.nvidia && card.info.kind == GpuKind::Discrete;
+                let resting = !asleep
+                    && rests_here
+                    && !card
+                        .sleep
+                        .read(started, card.runtime_pm, card.last_idle_tick);
                 let session = self.nvml.as_deref();
                 if !asleep && card.info.specs.is_none() {
                     // Once, while it is awake: versions, limits, the link.
@@ -674,8 +757,9 @@ impl Collector for GpuCollector {
                         card.update_info(|info| info.specs = Some(specs));
                     }
                 }
-                let (reading, mut load) = match (asleep, session, card.nvml) {
+                let (mut reading, mut load) = match (asleep, session, card.nvml) {
                     (true, _, _) => (Reading::default(), Err(Missing::Asleep)),
+                    (false, _, _) if resting => (Reading::default(), Err(Missing::Resting)),
                     (false, Some(session), Some(device)) => {
                         let reading = session.read(device);
                         card.last_nvml_usage = reading.usage;
@@ -698,6 +782,28 @@ impl Collector for GpuCollector {
                 if !asleep && load == Err(Missing::NotSupported) && card.files.idle_ms.is_some() {
                     load = card.idle_load().ok_or(Missing::Measuring);
                 }
+                if !resting && !asleep {
+                    card.last_idle_tick = load.is_ok_and(|l| l < 0.01);
+                }
+                // Cards that count energy instead of power (Intel's).
+                if let Some(energy) = reading.energy_j {
+                    let now = Stamp::now();
+                    let before = card.last_energy.replace((energy, now));
+                    if reading.power_w.is_none() {
+                        reading.power_w = before.and_then(|(then_j, then)| {
+                            let secs = now.since(&then)?.as_secs_f64();
+                            let joules = energy - then_j;
+                            // A counter that went back (reset) gives nothing.
+                            (secs > 0.1 && joules >= 0.0)
+                                .then(|| (joules / secs) as f32)
+                                .filter(|w| *w <= 5_000.0)
+                        });
+                    }
+                }
+                let power_needs_root = !asleep
+                    && reading.power_w.is_none()
+                    && card.info.vendor == GpuVendor::Intel
+                    && card.info.kind == GpuKind::Integrated;
                 GpuDevice {
                     info: Arc::clone(&card.info),
                     asleep,
@@ -729,6 +835,7 @@ impl Collector for GpuCollector {
                     perf_state: reading.perf_state,
                     pcie: reading.pcie,
                     pcie_rx_tx: reading.pcie_rx_tx,
+                    power_needs_root,
                 }
             })
             .collect();
@@ -816,6 +923,28 @@ mod tests {
         assert_eq!(p.step(t0, false, true, false, false), NvmlAction::Open);
         let later = t0 + Duration::from_secs(3600);
         assert_eq!(p.step(later, false, true, true, true), NvmlAction::Keep);
+    }
+
+    #[test]
+    fn an_idle_card_is_left_alone_to_sleep() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut p = SleepPolicy::default();
+        // Busy: read every tick.
+        assert!(p.read(at(0), true, false));
+        // Idle for a few seconds: then left alone.
+        assert!(p.read(at(1), true, true));
+        assert!(p.read(at(5), true, true));
+        assert!(!p.read(at(6), true, true));
+        assert!(!p.read(at(35), true, true));
+        // Still awake after the rest: something keeps it awake, so it is
+        // read again, idle or not, for a long while.
+        assert!(p.read(at(36), true, true));
+        assert!(p.read(at(300), true, true));
+        // A card without runtime power management is always read.
+        let mut desktop = SleepPolicy::default();
+        assert!(desktop.read(at(0), false, true));
+        assert!(desktop.read(at(100), false, true));
     }
 
     #[test]

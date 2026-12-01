@@ -735,6 +735,114 @@ fn a_card_plugged_in_later_shows_up() {
     assert_eq!(snap.gpu.unwrap().devices.len(), 1);
 }
 
+#[test]
+fn intel_arc_reports_through_xe_hwmon() {
+    use corewatch_core::gpu::{GpuCollector, GpuKind, Missing, Throttle};
+    use std::time::Duration;
+
+    let t = Tree::new("gpu-arc");
+    let arc = t.pci("0000:03:00.0", "8086", "030000", "xe");
+    t.node("card1", &arc);
+    let h = format!("{arc}/hwmon/hwmon4");
+    // xe: no temp1 input; the package, memory and PCIe sensors from temp2.
+    t.write(&format!("{h}/temp1_label"), "pkg\n");
+    for (i, label, mc) in [(2, "pkg", 54000), (3, "vram", 60000), (5, "pcie", 48000)] {
+        t.write(&format!("{h}/temp{i}_label"), &format!("{label}\n"));
+        t.write(&format!("{h}/temp{i}_input"), &format!("{mc}\n"));
+        t.write(&format!("{h}/temp{i}_crit"), "105000\n");
+    }
+    t.write(&format!("{h}/power1_max"), "190000000\n");
+    t.write(&format!("{h}/energy1_input"), "1000000\n");
+    t.write(&format!("{h}/in1_input"), "920\n");
+    for (i, rpm) in [(1, 1100), (2, 1150), (3, 0)] {
+        t.write(&format!("{h}/fan{i}_input"), &format!("{rpm}\n"));
+    }
+    let freq = format!("{arc}/tile0/gt0/freq0");
+    t.write(&format!("{freq}/act_freq"), "2050\n");
+    t.write(&format!("{freq}/max_freq"), "2400\n");
+    t.write(&format!("{freq}/rp0_freq"), "2850\n");
+    t.write(&format!("{freq}/throttle/reasons"), "pl1 thermal\n");
+    t.write(
+        &format!("{arc}/tile0/gt0/gtidle/idle_residency_ms"),
+        "1000\n",
+    );
+
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.take().unwrap().devices.remove(0);
+    assert_eq!(card.info.kind, GpuKind::Discrete);
+    assert_eq!(card.load, Err(Missing::Measuring));
+    let labels: Vec<&str> = card.temps.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["pkg", "vram", "pcie"]);
+    assert_eq!(card.temp_c, Some(54));
+    assert_eq!(card.temps[1].crit, Some(105.0));
+    assert_eq!(card.power_cap_w, Some(190.0));
+    // The power comes from the energy counter: none on the first reading.
+    assert_eq!(card.power_w, None);
+    assert_eq!(card.voltage_mv, Some(920));
+    assert_eq!(card.fans.len(), 3);
+    assert_eq!(card.fan_rpm(), Some(1100));
+    // RP0 is the hardware's top clock; max_freq only today's setting.
+    assert_eq!((card.freq_mhz, card.max_freq_mhz), (Some(2050), Some(2850)));
+    assert_eq!(
+        card.throttle,
+        Some(vec![Throttle::Thermal, Throttle::PowerLimit])
+    );
+
+    // 10 J in about 0.2 s: about 50 W.
+    std::thread::sleep(Duration::from_millis(200));
+    t.write(&format!("{h}/energy1_input"), "11000000\n");
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.unwrap().devices.remove(0);
+    let watts = card.power_w.unwrap();
+    assert!((20.0..=55.0).contains(&watts), "{watts} W");
+    assert!(card.load.is_ok());
+}
+
+#[test]
+fn nouveau_reports_its_sensors_but_no_load() {
+    use corewatch_core::gpu::{GpuCollector, Missing};
+
+    let t = Tree::new("gpu-nouveau");
+    let card = t.pci("0000:01:00.0", "10de", "030000", "nouveau");
+    t.node("card0", &card);
+    let h = format!("{card}/hwmon/hwmon1");
+    t.write(&format!("{h}/temp1_input"), "47000\n");
+    t.write(&format!("{h}/temp1_crit"), "100000\n");
+    t.write(&format!("{h}/fan1_input"), "900\n");
+    t.write(&format!("{h}/power1_input"), "21000000\n");
+    t.write(&format!("{h}/in0_input"), "850\n");
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.unwrap().devices.remove(0);
+    assert_eq!(card.load, Err(Missing::NotSupported));
+    assert_eq!(card.temp_c, Some(47));
+    assert_eq!(card.temps[0].crit, Some(100.0));
+    assert_eq!(card.fan_rpm(), Some(900));
+    assert_eq!(card.power_w, Some(21.0));
+    assert_eq!(card.voltage_mv, Some(850));
+}
+
+#[test]
+fn intel_integrated_power_needs_root() {
+    use corewatch_core::gpu::GpuCollector;
+
+    let t = Tree::new("gpu-igpu-power");
+    let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
+    t.node("card0", &igpu);
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let card = snap.gpu.unwrap().devices.remove(0);
+    assert_eq!(card.power_w, None);
+    assert!(card.power_needs_root);
+}
+
 /// NVML stand-ins: a library that is not there, one from an older driver
 /// than the one running, and one with a single card.
 mod fake_nvml {
