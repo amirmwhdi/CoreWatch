@@ -150,6 +150,14 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
                 }
             }
         }
+        "d" => {
+            // Only the modules: never the tables' serial numbers.
+            if let Some(hw) = crate::memory::dmi::read_tables(root) {
+                for line in hw.lines() {
+                    push_line(out, &line);
+                }
+            }
+        }
         _ => push_line(out, "X unknown request"),
     }
 }

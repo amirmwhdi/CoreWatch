@@ -89,6 +89,16 @@ impl SysRoot {
     pub fn sys_path(&self, rel: &str) -> PathBuf {
         self.sys.join(rel)
     }
+
+    /// Full path of an entry under `/run` beside the sys root (`/run` for
+    /// the real machine, `<base>/run` for a test tree): udev's database.
+    pub fn run_path(&self, rel: &str) -> PathBuf {
+        self.sys
+            .parent()
+            .unwrap_or_else(|| Path::new("/"))
+            .join("run")
+            .join(rel)
+    }
 }
 
 fn read(path: PathBuf) -> Result<String, CollectError> {

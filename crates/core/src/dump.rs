@@ -120,6 +120,23 @@ pub fn dump(root: &SysRoot, out: &Path) -> io::Result<DumpStats> {
     for (rel, depth) in SYS_DIRS {
         w.walk(&root.sys_path(rel), *depth);
     }
+    // udev's facts about the firmware (memory modules), without serial
+    // numbers and asset tags.
+    if let Ok(text) = fs::read_to_string(root.run_path("udev/data/+dmi:id")) {
+        let kept: String = text
+            .lines()
+            .filter(|l| !l.contains("SERIAL") && !l.contains("ASSET_TAG") && !l.contains("UUID"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let target = out.join("run/udev/data/+dmi:id");
+        if target
+            .parent()
+            .is_some_and(|p| fs::create_dir_all(p).is_ok())
+            && fs::write(&target, kept).is_ok()
+        {
+            w.stats.files += 1;
+        }
+    }
     Ok(w.stats)
 }
 

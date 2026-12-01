@@ -5,12 +5,17 @@
 //! so on ZFS systems memory would look full. zram swap is reported apart,
 //! with what it really takes in RAM.
 
+pub mod dmi;
 mod meminfo;
 
+pub use dmi::{MemoryHardware, MemoryModule};
 pub use meminfo::parse_meminfo;
 
+use crate::helper::Helper;
 use crate::pressure::{self, Pressure, Resource};
 use crate::{CollectError, Collector, Snapshot, SysRoot};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// RAM and swap in one sample. All sizes in bytes.
 /// zram devices: how much was swapped to them and what that takes in RAM.
@@ -29,7 +34,7 @@ impl Zram {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemorySample {
     pub total: u64,
     pub available: u64,
@@ -46,6 +51,10 @@ pub struct MemorySample {
     /// How much of the time tasks waited for memory (reclaim, swap-in);
     /// `None` without PSI.
     pub pressure: Option<Pressure>,
+    /// The installed modules, as the firmware describes them; `None` when
+    /// it does not (virtual machines, many ARM boards) or they cannot be
+    /// read (no udev data, not root and no service).
+    pub hardware: Option<Arc<MemoryHardware>>,
 }
 
 impl MemorySample {
@@ -68,9 +77,61 @@ fn fraction(part: u64, whole: u64) -> f32 {
     }
 }
 
-/// Stateless: every sample is a fresh read of `/proc/meminfo`.
-#[derive(Debug, Default)]
-pub struct MemoryCollector;
+/// How often the modules are asked for again while they are unknown (the
+/// service may be turned on later).
+const HARDWARE_RETRY: Duration = Duration::from_secs(60);
+
+/// Every sample is a fresh read of `/proc/meminfo`; the modules are read
+/// once.
+#[derive(Default)]
+pub struct MemoryCollector {
+    hardware: Option<Arc<MemoryHardware>>,
+    helper: Option<Helper>,
+    started: bool,
+    next_try: Option<Instant>,
+}
+
+impl std::fmt::Debug for MemoryCollector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryCollector")
+            .field("hardware", &self.hardware)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MemoryCollector {
+    /// Asking `helper` for the modules when they cannot be read directly;
+    /// for tests.
+    pub fn with_service(helper: Helper) -> Self {
+        Self {
+            helper: Some(helper),
+            started: true,
+            ..Self::default()
+        }
+    }
+
+    fn hardware(&mut self, root: &SysRoot) -> Option<Arc<MemoryHardware>> {
+        if self.hardware.is_some() || self.next_try.is_some_and(|t| Instant::now() < t) {
+            return self.hardware.clone();
+        }
+        if !self.started {
+            self.started = true;
+            // The service only for the real machine, outside Flatpak.
+            if root.is_host()
+                && crate::process::current_uid() != 0
+                && !std::path::Path::new("/.flatpak-info").exists()
+            {
+                self.helper = Some(Helper::new());
+            }
+        }
+        let found = dmi::read(root).or_else(|| self.helper.as_mut()?.memory_modules());
+        match found {
+            Some(hw) => self.hardware = Some(Arc::new(hw)),
+            None => self.next_try = Some(Instant::now() + HARDWARE_RETRY),
+        }
+        self.hardware.clone()
+    }
+}
 
 impl Collector for MemoryCollector {
     fn name(&self) -> &'static str {
@@ -89,6 +150,7 @@ impl Collector for MemoryCollector {
             sample.available = sample.available.saturating_add(arc).min(sample.total);
         }
         sample.zram = read_zram(root);
+        sample.hardware = self.hardware(root);
         out.memory = Some(sample);
         Ok(())
     }

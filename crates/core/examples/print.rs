@@ -19,7 +19,7 @@ fn main() {
         Ok(cpu) => sampler.add(Box::new(cpu)),
         Err(e) => eprintln!("cpu disabled: {e}"),
     }
-    sampler.add(Box::new(MemoryCollector));
+    sampler.add(Box::new(MemoryCollector::default()));
     match DiskCollector::new(&root) {
         Ok(disk) => sampler.add(Box::new(disk)),
         Err(e) => eprintln!("disk disabled: {e}"),

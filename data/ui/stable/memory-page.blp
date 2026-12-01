@@ -1,7 +1,8 @@
 using Gtk 4.0;
 using Adw 1;
 
-// Memory page: usage graph, then used, available, cache and swap.
+// Memory page: usage graph, then used, available, cache and swap, then
+// the installed modules.
 template $CwMemoryPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
@@ -68,6 +69,29 @@ template $CwMemoryPage: Adw.Bin {
           Adw.ActionRow pressure {
             title: "Pressure";
             subtitle: "…";
+            visible: false;
+          }
+        }
+
+        // The modules, as the firmware describes them.
+        Adw.PreferencesGroup hardware {
+          title: "Hardware";
+
+          Adw.ActionRow installed {
+            title: "Installed";
+            subtitle: "…";
+            subtitle-selectable: true;
+          }
+
+          Adw.ActionRow kind {
+            title: "Type";
+            subtitle: "…";
+            subtitle-selectable: true;
+            visible: false;
+          }
+
+          Adw.ExpanderRow modules {
+            title: "Modules";
             visible: false;
           }
         }

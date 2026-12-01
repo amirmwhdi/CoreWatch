@@ -89,7 +89,7 @@ fn hybrid_processors_have_performance_and_efficient_cores() {
 #[test]
 fn memory_collector_fills_its_field_only() {
     let mut snap = Snapshot::new();
-    MemoryCollector
+    MemoryCollector::default()
         .collect(&fixture("basic"), &mut snap)
         .unwrap();
     let m = snap.memory.unwrap();
@@ -107,7 +107,9 @@ fn no_pressure_without_psi() {
     // This fixture has no /proc/pressure, like a kernel without PSI.
     let root = fixture("no-cpufreq");
     let mut snap = Snapshot::new();
-    MemoryCollector.collect(&root, &mut snap).unwrap();
+    MemoryCollector::default()
+        .collect(&root, &mut snap)
+        .unwrap();
     assert_eq!(snap.memory.unwrap().pressure, None);
 }
 
@@ -148,7 +150,9 @@ fn missing_root_disables_module_instead_of_panicking() {
     assert!(CpuCollector::new(&root).is_err());
 
     let mut snap = Snapshot::new();
-    assert!(MemoryCollector.collect(&root, &mut snap).is_err());
+    assert!(MemoryCollector::default()
+        .collect(&root, &mut snap)
+        .is_err());
     assert!(snap.memory.is_none());
 }
 
@@ -176,7 +180,7 @@ fn one_failing_collector_does_not_stop_the_others() {
     let mut sampler = Sampler::new(root.clone(), Duration::from_secs(1));
     sampler.add(Box::new(Broken));
     sampler.add(Box::new(CpuCollector::new(&root).unwrap()));
-    sampler.add(Box::new(MemoryCollector));
+    sampler.add(Box::new(MemoryCollector::default()));
 
     let snap = sampler.sample_once();
     assert!(snap.cpu.is_some());
@@ -204,7 +208,7 @@ fn a_panicking_collector_is_disabled_and_the_others_go_on() {
     let root = fixture("basic");
     let mut sampler = Sampler::new(root, Duration::from_secs(1));
     sampler.add(Box::new(Panics(0)));
-    sampler.add(Box::new(MemoryCollector));
+    sampler.add(Box::new(MemoryCollector::default()));
     for _ in 0..3 {
         assert!(sampler.sample_once().memory.is_some());
     }
@@ -214,7 +218,7 @@ fn a_panicking_collector_is_disabled_and_the_others_go_on() {
 fn sampler_thread_delivers_and_stops_on_drop() {
     let root = fixture("basic");
     let mut sampler = Sampler::new(root, Duration::from_millis(20));
-    sampler.add(Box::new(MemoryCollector));
+    sampler.add(Box::new(MemoryCollector::default()));
 
     let (tx, rx) = async_channel::bounded(1);
     let handle = sampler.spawn(tx).unwrap();
@@ -233,7 +237,7 @@ fn sampler_thread_delivers_and_stops_on_drop() {
 fn sampler_set_interval_adjusts_speed() {
     let root = fixture("basic");
     let mut sampler = Sampler::new(root, Duration::from_secs(10));
-    sampler.add(Box::new(MemoryCollector));
+    sampler.add(Box::new(MemoryCollector::default()));
 
     let (tx, rx) = async_channel::bounded(1);
     let handle = sampler.spawn(tx).unwrap();
@@ -1700,4 +1704,76 @@ fn each_process_reads_and_writes_at_some_speed() {
     assert_eq!(p.disk_read, Some(0));
     let w = p.disk_write.unwrap();
     assert!((100_000..=600_000).contains(&w), "{w} B/s");
+}
+
+/// A type 17 structure of SMBIOS 2.8 (0x28 bytes): 8 GiB DDR4 SODIMM at
+/// 3200 MT/s, with its strings, then the end-of-table structure.
+fn dmi_table() -> Vec<u8> {
+    let mut f = vec![0u8; 0x28];
+    f[0] = 17;
+    f[1] = 0x28;
+    f[0x0C..0x0E].copy_from_slice(&8192u16.to_le_bytes());
+    f[0x0E] = 0x0D;
+    f[0x10] = 1;
+    f[0x12] = 0x1A;
+    f[0x15..0x17].copy_from_slice(&3200u16.to_le_bytes());
+    f[0x17] = 2;
+    f[0x18] = 3;
+    f[0x20..0x22].copy_from_slice(&3200u16.to_le_bytes());
+    for s in ["ChannelA-DIMM0", "Micron", "SECRET-SERIAL"] {
+        f.extend_from_slice(s.as_bytes());
+        f.push(0);
+    }
+    f.push(0);
+    f.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+    f
+}
+
+#[test]
+fn memory_modules_come_from_udev_or_through_the_service() {
+    let t = Tree::new("memory-modules");
+    t.write(
+        "proc/meminfo",
+        "MemTotal: 7900000 kB\nMemAvailable: 4000000 kB\n",
+    );
+    let root = t.root();
+
+    // Neither udev's database nor a service: nothing.
+    let mut snap = Snapshot::new();
+    MemoryCollector::default()
+        .collect(&root, &mut snap)
+        .unwrap();
+    assert!(snap.memory.unwrap().hardware.is_none());
+
+    // The tables, which only root reads, through the service (which sees
+    // them where this user does not).
+    let root_view = Tree::new("memory-modules-root");
+    let tables = root_view.0.join("sys/firmware/dmi/tables");
+    std::fs::create_dir_all(&tables).unwrap();
+    std::fs::write(tables.join("DMI"), dmi_table()).unwrap();
+    let mut collector = MemoryCollector::with_service(service(&root_view.root()));
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let hw = snap.memory.unwrap().hardware.unwrap();
+    assert_eq!(hw.installed(), 8 << 30);
+    assert_eq!(hw.kind(), Some("DDR4"));
+    assert_eq!(hw.speed(), Some(3200));
+    let m = &hw.modules[0];
+    assert_eq!(m.locator, "ChannelA-DIMM0");
+    assert_eq!(m.form.as_deref(), Some("SODIMM"));
+    assert_eq!(m.manufacturer.as_deref(), Some("Micron"));
+    assert!(!format!("{hw:?}").contains("SECRET"));
+
+    // udev's database, readable by anyone.
+    t.write(
+        "run/udev/data/+dmi:id",
+        "E:MEMORY_ARRAY_NUM_DEVICES=2\nE:MEMORY_DEVICE_0_PRESENT=1\nE:MEMORY_DEVICE_0_SIZE=4294967296\nE:MEMORY_DEVICE_0_TYPE=DDR4\nE:MEMORY_DEVICE_0_LOCATOR=DIMM 0\n",
+    );
+    let mut snap = Snapshot::new();
+    MemoryCollector::default()
+        .collect(&root, &mut snap)
+        .unwrap();
+    let hw = snap.memory.unwrap().hardware.unwrap();
+    assert_eq!(hw.installed(), 4 << 30);
+    assert_eq!(hw.slots, Some(2));
 }

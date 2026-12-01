@@ -61,6 +61,7 @@ pub fn parse_meminfo(text: &str) -> Result<MemorySample, CollectError> {
         zfs_cache: None,
         zram: None,
         pressure: None,
+        hardware: None,
     })
 }
 

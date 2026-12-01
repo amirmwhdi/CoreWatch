@@ -367,6 +367,12 @@ impl Helper {
         Some(Some(extras))
     }
 
+    /// The memory modules, from the firmware's tables.
+    pub fn memory_modules(&mut self) -> Option<crate::memory::MemoryHardware> {
+        let lines = self.request("d")?;
+        crate::memory::MemoryHardware::from_lines(lines.iter().map(String::as_str))
+    }
+
     /// The RAPL energy counters.
     pub fn rapl(&mut self) -> Option<Vec<rapl::Zone>> {
         Some(
