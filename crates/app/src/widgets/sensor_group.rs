@@ -94,6 +94,60 @@ impl SensorGroup {
     }
 }
 
+/// A name a person understands for a driver's sensor label; drivers
+/// mostly name sensors after the chip's pins and registers.
+fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
+    let Some(label) = label else {
+        // Drivers whose one sensor has no label.
+        return match driver {
+            "iwlwifi_1" | "iwlwifi" | "mt7921_phy0" | "ath11k_hwmon" => Some("Wi-Fi card"),
+            "acpitz" => Some("ACPI zone"),
+            "pch_cannonlake" | "pch_cometlake" | "pch_skylake" | "pch_tigerlake" => Some("Chipset"),
+            "spd5118" | "jc42" => Some("Memory module"),
+            _ => None,
+        }
+        .map(str::to_owned);
+    };
+    let upper = label.to_ascii_uppercase();
+    let name = match upper.as_str() {
+        // AMD processors
+        "TCTL" => "Control (Tctl)",
+        "TDIE" => "Die",
+        // Super I/O chips on motherboards (nct6775, it87)
+        "SYSTIN" => "Motherboard",
+        "CPUTIN" => "Processor socket",
+        "PCH_CHIP_TEMP" | "PCH_CHIP_CPU_MAX_TEMP" => "Chipset",
+        "PCH_CPU_TEMP" => "Processor (from the chipset)",
+        "PECI AGENT 0" | "PECI AGENT 0 CALIBRATION" => "Processor (PECI)",
+        "SMBUSMASTER 0" => "Processor (SMBus)",
+        "COMPOSITE" => "Drive",
+        _ => {
+            if let Some(n) = upper.strip_prefix("TCCD") {
+                return Some(format!("Core complex {n}"));
+            }
+            if let Some(n) = upper.strip_prefix("AUXTIN") {
+                return Some(format!("Auxiliary {n}"));
+            }
+            if let Some(n) = upper.strip_prefix("SENSOR ") {
+                return Some(format!("Sensor {n}"));
+            }
+            return Some(label.to_owned());
+        }
+    };
+    Some(name.to_owned())
+}
+
+/// Motherboard fan headers: `CPU_FAN` → "Processor fan".
+fn fan_name(label: &str) -> String {
+    match label.to_ascii_uppercase().replace(['_', ' '], "").as_str() {
+        "CPUFAN" => String::from("Processor fan"),
+        "CPUOPT" | "CPUOPTFAN" => String::from("Processor fan 2"),
+        "PUMP" | "AIOPUMP" | "WPUMP" => String::from("Pump"),
+        "CHAFAN" | "SYSFAN" => String::from("Case fan"),
+        _ => label.to_owned(),
+    }
+}
+
 /// Every reading that belongs on `home`, temperatures before fans per chip.
 pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
     let mut out = Vec::new();
@@ -109,9 +163,7 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
                 cores.push(t);
                 continue;
             }
-            let title = t
-                .label
-                .clone()
+            let title = friendly(&chip.driver, t.label.as_deref())
                 .unwrap_or_else(|| numbered("Temperature", i));
             let critical = t.critical.map(critical_at);
             out.push(Reading {
@@ -134,7 +186,11 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
             if chip.home(f.label.as_deref()) != home || chip.fan_shown_by_page(f.index) {
                 continue;
             }
-            let title = f.label.clone().unwrap_or_else(|| numbered("Fan", i));
+            let title = f
+                .label
+                .as_deref()
+                .map(fan_name)
+                .unwrap_or_else(|| numbered("Fan", i));
             out.push(Reading {
                 chip,
                 title,
@@ -217,5 +273,25 @@ mod tests {
         assert!(is_core_label("Core 12"));
         assert!(!is_core_label("Core"));
         assert!(!is_core_label("Package id 0"));
+    }
+
+    #[test]
+    fn sensor_labels_get_names_people_understand() {
+        assert_eq!(
+            friendly("k10temp", Some("Tccd2")).as_deref(),
+            Some("Core complex 2")
+        );
+        assert_eq!(
+            friendly("nct6798", Some("SYSTIN")).as_deref(),
+            Some("Motherboard")
+        );
+        assert_eq!(
+            friendly("nvme", Some("Composite")).as_deref(),
+            Some("Drive")
+        );
+        assert_eq!(friendly("iwlwifi_1", None).as_deref(), Some("Wi-Fi card"));
+        assert_eq!(friendly("foo", None), None);
+        assert_eq!(fan_name("CPU_FAN"), "Processor fan");
+        assert_eq!(fan_name("Front"), "Front");
     }
 }
