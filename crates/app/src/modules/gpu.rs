@@ -813,6 +813,10 @@ impl CardView {
             None => self.hottest.show(false),
         }
         match (d.power_w, d.power_needs_root) {
+            // An APU's sensor counts the processor too.
+            (Some(w), _) if d.power_is_package => {
+                self.power.set(&watts(w), "Whole processor package")
+            }
             (Some(w), _) => self.power.set(
                 &watts(w),
                 &d.power_cap_w.map_or_else(String::new, |c| of(watts(c))),
@@ -840,6 +844,11 @@ impl CardView {
         self.update_temps(&d.temps);
         self.slowing.set(d.throttle.as_deref().map(throttle_text));
         self.power_now.set(match (d.power_w, d.power_needs_root) {
+            (Some(w), _) if d.power_is_package => Some(format::fmt(
+                // an APU's power sensor covers the processor cores too
+                "{power}, processor and graphics together",
+                &[("power", &watts(w))],
+            )),
             (Some(w), _) => Some(watts(w)),
             (None, true) => Some(String::from(
                 "Needs administrator rights: turn on Administrator Access in Preferences",

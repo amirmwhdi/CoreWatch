@@ -1,4 +1,9 @@
 //! Memory module: RAM and swap.
+//!
+//! Used memory is `MemTotal − MemAvailable`, less what ZFS's cache (the
+//! ARC) would give back: the kernel does not count the ARC as available,
+//! so on ZFS systems memory would look full. zram swap is reported apart,
+//! with what it really takes in RAM.
 
 mod meminfo;
 
@@ -8,6 +13,22 @@ use crate::pressure::{self, Pressure, Resource};
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 
 /// RAM and swap in one sample. All sizes in bytes.
+/// zram devices: how much was swapped to them and what that takes in RAM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Zram {
+    /// The data as it was before compression.
+    pub original: u64,
+    /// The RAM the devices use for it, overhead included.
+    pub in_ram: u64,
+}
+
+impl Zram {
+    /// How many times smaller the data got (e.g. 3.1).
+    pub fn ratio(&self) -> Option<f32> {
+        (self.in_ram > 0).then(|| self.original as f32 / self.in_ram as f32)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemorySample {
     pub total: u64,
@@ -17,6 +38,11 @@ pub struct MemorySample {
     pub buffers: u64,
     pub swap_total: u64,
     pub swap_used: u64,
+    /// ZFS's cache that it gives back when memory runs short (ARC size
+    /// above its minimum); already left out of `used`. `None` without ZFS.
+    pub zfs_cache: Option<u64>,
+    /// Compressed swap in RAM (zram), all devices together.
+    pub zram: Option<Zram>,
     /// How much of the time tasks waited for memory (reclaim, swap-in);
     /// `None` without PSI.
     pub pressure: Option<Pressure>,
@@ -54,7 +80,78 @@ impl Collector for MemoryCollector {
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
         let mut sample = parse_meminfo(&root.read_proc("meminfo")?)?;
         sample.pressure = pressure::read(root, Resource::Memory);
+        sample.zfs_cache = root
+            .read_proc("spl/kstat/zfs/arcstats")
+            .ok()
+            .and_then(|t| reclaimable_arc(&t));
+        if let Some(arc) = sample.zfs_cache {
+            sample.used = sample.used.saturating_sub(arc);
+            sample.available = sample.available.saturating_add(arc).min(sample.total);
+        }
+        sample.zram = read_zram(root);
         out.memory = Some(sample);
         Ok(())
+    }
+}
+
+/// The ARC's size above its floor (`c_min`), which it frees under memory
+/// pressure, from `/proc/spl/kstat/zfs/arcstats`.
+pub fn reclaimable_arc(arcstats: &str) -> Option<u64> {
+    let field = |name: &str| {
+        arcstats.lines().find_map(|l| {
+            let mut words = l.split_ascii_whitespace();
+            (words.next() == Some(name))
+                .then(|| words.nth(1)?.parse::<u64>().ok())
+                .flatten()
+        })
+    };
+    let size = field("size")?;
+    Some(size.saturating_sub(field("c_min").unwrap_or(0)))
+}
+
+/// All zram devices' `mm_stat`: orig_data_size, compr_data_size,
+/// mem_used_total, …
+fn read_zram(root: &SysRoot) -> Option<Zram> {
+    let entries = std::fs::read_dir(root.sys_path("block")).ok()?;
+    let mut total: Option<Zram> = None;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("zram") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path().join("mm_stat")) else {
+            continue;
+        };
+        let nums: Vec<u64> = text
+            .split_ascii_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        if let (Some(&original), Some(&in_ram)) = (nums.first(), nums.get(2)) {
+            let z = total.get_or_insert_with(Zram::default);
+            z.original += original;
+            z.in_ram += in_ram;
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arc_above_its_floor_can_be_given_back() {
+        let stats =
+            "13 1 0x01 123 33456 1 2\nname type data\nhits 4 100\nc_min 4 1000\nsize 4 6000\n";
+        assert_eq!(reclaimable_arc(stats), Some(5000));
+        assert_eq!(reclaimable_arc("hits 4 1\n"), None);
+    }
+
+    #[test]
+    fn zram_ratio() {
+        let z = Zram {
+            original: 3_000,
+            in_ram: 1_000,
+        };
+        assert_eq!(z.ratio(), Some(3.0));
     }
 }

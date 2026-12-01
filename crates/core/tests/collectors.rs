@@ -454,6 +454,69 @@ fn battery_collector_skips_peripherals_and_reads_charge_units() {
 }
 
 #[test]
+fn two_batteries_count_as_one_and_a_usb_c_charger_is_power() {
+    use corewatch_core::battery::{BatteryCollector, BatteryState};
+    use std::time::Instant;
+
+    let t = Tree::new("battery-two");
+    let bat = |name: &str, now: &str, full: &str, status: &str| {
+        let d = format!("sys/class/power_supply/{name}");
+        t.write(&format!("{d}/type"), "Battery\n");
+        t.write(&format!("{d}/status"), status);
+        t.write(&format!("{d}/energy_now"), now);
+        t.write(&format!("{d}/energy_full"), full);
+        t.write(&format!("{d}/energy_full_design"), full);
+        t.write(&format!("{d}/power_now"), "10000000\n");
+    };
+    // No capacity files: the energy gives the charge.
+    bat("BAT0", "20000000\n", "40000000\n", "Charging\n");
+    bat("BAT1", "10000000\n", "20000000\n", "Not charging\n");
+    t.write(
+        "sys/class/power_supply/ucsi-source-psy-USBC000:001/type",
+        "USB\n",
+    );
+    t.write(
+        "sys/class/power_supply/ucsi-source-psy-USBC000:001/online",
+        "1\n",
+    );
+    let root = t.root();
+    let mut collector = BatteryCollector::new(&root).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect_at(&mut snap, Instant::now());
+    let sample = snap.battery.unwrap();
+    assert_eq!(sample.ac_online, Some(true));
+    assert_eq!(sample.batteries[0].capacity, 0.5);
+    assert_eq!(sample.batteries[0].technology, None, "no made-up chemistry");
+    let both = sample.combined().unwrap();
+    assert_eq!(both.name, "BAT0+BAT1");
+    assert_eq!(both.state, BatteryState::Charging);
+    assert_eq!(both.energy_wh, Some(30.0));
+    assert_eq!(both.capacity, 0.5);
+    assert_eq!(both.power_w, Some(20.0));
+    // 30 Wh to go at 20 W.
+    assert_eq!(both.time_remaining_secs, Some(5400));
+}
+
+#[test]
+fn a_laptop_whose_battery_shows_up_late_finds_it() {
+    use corewatch_core::battery::BatteryCollector;
+    use std::time::Instant;
+
+    let t = Tree::new("battery-late");
+    t.write("sys/class/dmi/id/chassis_type", "10\n");
+    t.write("sys/class/power_supply/AC/type", "Mains\n");
+    let root = t.root();
+    let mut collector = BatteryCollector::new(&root).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect_at(&mut snap, Instant::now());
+    assert!(snap.battery.is_none());
+    t.write("sys/class/power_supply/BAT0/type", "Battery\n");
+    t.write("sys/class/power_supply/BAT0/capacity", "77\n");
+    collector.collect_at(&mut snap, Instant::now());
+    assert_eq!(snap.battery.unwrap().batteries[0].capacity, 0.77);
+}
+
+#[test]
 fn missing_power_supply_disables_battery() {
     use corewatch_core::battery::BatteryCollector;
     assert!(BatteryCollector::new(&fixture("basic")).is_err());
@@ -653,6 +716,11 @@ fn cards_are_told_apart_by_kind() {
     // An AMD APU: off bus 0, but its hwmon has the APU's vddnb voltage.
     let apu = t.pci("0000:c4:00.0", "1002", "030000", "amdgpu");
     t.write(&format!("{apu}/hwmon/hwmon1/in1_label"), "vddnb\n");
+    // Its power sensor is the whole package's (PPT), and its 512 MiB of
+    // "video memory" a carve-out that is always nearly full.
+    t.write(&format!("{apu}/hwmon/hwmon1/power1_input"), "18000000\n");
+    t.write(&format!("{apu}/mem_info_vram_used"), "530000000\n");
+    t.write(&format!("{apu}/mem_info_vram_total"), "536870912\n");
     t.write(&format!("{apu}/gpu_busy_percent"), "12\n");
     t.node("card1", &apu);
     t.node("renderD129", &apu);
@@ -698,6 +766,10 @@ fn cards_are_told_apart_by_kind() {
     assert_eq!(apu.info.nodes, ["card1", "renderD129"]);
     assert_eq!(apu.info.displays, ["eDP-1"]);
     assert_eq!(apu.load, Ok(0.12));
+    assert_eq!(apu.power_w, Some(18.0));
+    assert!(apu.power_is_package);
+    assert_eq!(apu.vram_used, Some(530_000_000));
+    assert_eq!(apu.vram_fraction(), None, "no video memory alert on an APU");
     assert_eq!(gpus.gpus().count(), 2);
 }
 
@@ -1096,17 +1168,32 @@ fn sensor_collector_reads_temperatures_and_fans() {
     let sensors = snap.sensors.unwrap();
 
     let kinds: Vec<ChipKind> = sensors.chips.iter().map(|c| c.kind).collect();
-    // acpi_fan has no inputs and is left out.
-    assert_eq!(kinds, [ChipKind::Cpu, ChipKind::Storage, ChipKind::Board]);
+    // acpi_fan has no inputs and is left out; the x86_pkg_temp zone has no
+    // hwmon chip and comes from /sys/class/thermal, the acpitz zone has one
+    // (hwmon9) and is not read twice.
+    assert_eq!(
+        kinds,
+        [
+            ChipKind::Cpu,
+            ChipKind::Cpu,
+            ChipKind::Storage,
+            ChipKind::Board
+        ]
+    );
+    assert_eq!(sensors.chips[1].driver, "x86_pkg_temp");
+    assert_eq!(sensors.chips[1].temperatures[0].celsius, 58.0);
     assert_eq!(sensors.cpu_celsius(), Some(61.25));
     assert_eq!(sensors.hottest_celsius(), Some(61.25));
 
-    let nvme = &sensors.chips[1];
+    let nvme = &sensors.chips[2];
     assert_eq!(nvme.model.as_deref(), Some("Samsung SSD 980 PRO 1TB"));
     assert_eq!(nvme.temperatures[0].critical, Some(84.85));
 
-    let board = &sensors.chips[2];
-    assert_eq!(board.fans.len(), 2);
+    let board = &sensors.chips[3];
+    // AUXTIN0 reads 127 °C: an unwired input, dropped. fan2 reads 0 RPM and
+    // has never turned: an empty header, hidden.
+    assert_eq!(board.temperatures.len(), 1);
+    assert_eq!(board.fans.len(), 1);
     assert_eq!(board.fans[0].label.as_deref(), Some("CPU_FAN"));
     assert_eq!(board.fans[0].rpm, 1180);
 }

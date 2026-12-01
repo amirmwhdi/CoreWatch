@@ -9,7 +9,6 @@ use corewatch_core::battery::{BatteryCollector, BatteryState};
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::glib;
-use std::cell::Cell;
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(BatteryCollector::new(root)?))
@@ -41,7 +40,6 @@ struct BatteryPage {
     health: adw::ActionRow,
     power_supply: adw::ActionRow,
     hardware: adw::ActionRow,
-    static_info_set: Cell<bool>,
 }
 
 impl BatteryPage {
@@ -61,7 +59,6 @@ impl BatteryPage {
             health: ui.health_row.get(),
             power_supply: ui.power_supply_row.get(),
             hardware: ui.hardware_row.get(),
-            static_info_set: Cell::new(false),
             sensors: SensorGroup::new(ui.sensors_group.get(), Home::Battery),
             root: view.upcast(),
         }
@@ -116,12 +113,16 @@ impl ResourcePage for BatteryPage {
         let Some(battery_sample) = &snapshot.battery else {
             return;
         };
-        let Some(battery) = battery_sample.batteries.first() else {
+        // Two batteries (a ThinkPad's second one) are shown as one, the
+        // way the laptop uses them; the hardware row lists each.
+        let Some(battery) = battery_sample.combined() else {
             return;
         };
+        let battery = &battery;
 
         self.graph.push(battery.capacity);
-        self.follow_day(&battery.name);
+        // The day's history is kept per battery: the first one's.
+        self.follow_day(&battery_sample.batteries[0].name);
         self.level_bar.set_value(f64::from(battery.capacity));
 
         self.status.set_subtitle(&state_label(battery.state));
@@ -204,30 +205,26 @@ impl ResourcePage for BatteryPage {
             None => self.power_supply.set_visible(false),
         }
 
-        // Static hardware facts
-        if !self.static_info_set.get() {
-            let cycles_str = battery
-                .cycle_count
-                .map(|c| format::fmt("{c} cycles", &[("c", &c)]))
-                .unwrap_or_default();
-
-            let hw_text = if !cycles_str.is_empty() {
-                format::fmt(
-                    "{model} · {tech} · {cycles}",
-                    &[
-                        ("model", &battery.model),
-                        ("tech", &battery.technology),
-                        ("cycles", &cycles_str),
-                    ],
-                )
-            } else {
-                format::fmt(
-                    "{model} · {tech}",
-                    &[("model", &battery.model), ("tech", &battery.technology)],
-                )
-            };
+        // Hardware facts: the model, chemistry and cycles of each battery.
+        let hw_text = battery_sample
+            .batteries
+            .iter()
+            .map(|b| {
+                let mut parts = vec![b.model.clone()];
+                parts.extend(b.technology.clone());
+                parts.extend(
+                    b.cycle_count
+                        .map(|c| format::fmt("{c} cycles", &[("c", &c)])),
+                );
+                if battery_sample.batteries.len() > 1 {
+                    parts.push(format::percent(b.capacity));
+                }
+                parts.join(" · ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.hardware.subtitle().as_deref() != Some(hw_text.as_str()) {
             self.hardware.set_subtitle(&hw_text);
-            self.static_info_set.set(true);
         }
     }
 
@@ -237,7 +234,7 @@ impl ResourcePage for BatteryPage {
 
     fn summary(&self, snapshot: &Snapshot) -> Option<String> {
         let b = snapshot.battery.as_ref()?;
-        let dev = b.batteries.first()?;
+        let dev = b.combined()?;
         let pct = format::percent(dev.capacity);
         match dev.state {
             BatteryState::Charging => Some(format::fmt("{pct} (Charging)", &[("pct", &pct)])),

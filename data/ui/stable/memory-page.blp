@@ -37,6 +37,14 @@ template $CwMemoryPage: Adw.Bin {
             subtitle: "…";
           }
 
+          // Only on systems with ZFS.
+          Adw.ActionRow zfs {
+            title: "ZFS cache";
+            subtitle: "…";
+            subtitle-selectable: true;
+            visible: false;
+          }
+
           Adw.ActionRow swap {
             title: "Swap";
             subtitle: "…";
@@ -46,6 +54,14 @@ template $CwMemoryPage: Adw.Bin {
               width-request: 120;
               valign: center;
             }
+          }
+
+          // Only with zram swap.
+          Adw.ActionRow zram {
+            title: "Compressed swap (zram)";
+            subtitle: "…";
+            subtitle-selectable: true;
+            visible: false;
           }
 
           // Hidden on kernels without pressure information.

@@ -300,7 +300,7 @@ impl ResourcePage for OverviewPage {
 
         self.update_pressure(s);
 
-        if let Some(b) = s.battery.as_ref().and_then(|b| b.batteries.first()) {
+        if let Some(b) = s.battery.as_ref().and_then(|b| b.combined()) {
             self.battery.set(
                 Some(b.capacity),
                 &format::percent(b.capacity),

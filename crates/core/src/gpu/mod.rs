@@ -243,6 +243,9 @@ pub struct GpuDevice {
     /// graphics, through the processor's RAPL counters), and the system
     /// service that would read it is not running.
     pub power_needs_root: bool,
+    /// `power_w` is the whole processor package's, graphics and CPU
+    /// together: what amdgpu reports for an APU (its PPT sensor).
+    pub power_is_package: bool,
 }
 
 impl GpuDevice {
@@ -277,7 +280,14 @@ impl GpuDevice {
         self.fans.iter().find_map(|f| f.percent)
     }
 
+    /// How full the video memory is; `None` for integrated graphics, whose
+    /// "video memory" is a small carve-out the firmware reserves (512 MiB
+    /// on most APUs) that the driver fills and then spills into shared
+    /// memory: full is normal there.
     pub fn vram_fraction(&self) -> Option<f32> {
+        if self.info.kind == GpuKind::Integrated {
+            return None;
+        }
         match (self.vram_used, self.vram_total) {
             (Some(used), Some(total)) if total > 0 => {
                 Some((used as f64 / total as f64).clamp(0.0, 1.0) as f32)
@@ -878,6 +888,9 @@ impl Collector for GpuCollector {
                         .into_iter()
                         .filter(|t| sysfs::celsius(t.celsius as i64).is_some())
                         .collect(),
+                    power_is_package: card.info.vendor == GpuVendor::Amd
+                        && card.info.kind == GpuKind::Integrated
+                        && reading.power_w.is_some(),
                     power_w: reading.power_w,
                     power_cap_w: reading.power_cap_w,
                     energy_j: reading.energy_j,

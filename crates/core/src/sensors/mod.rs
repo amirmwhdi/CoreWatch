@@ -1,8 +1,14 @@
-//! Sensors module: temperatures and fan speeds from `/sys/class/hwmon`.
+//! Sensors module: temperatures and fan speeds from `/sys/class/hwmon`, and
+//! the thermal zones that have no hwmon chip (`/sys/class/thermal`).
 //!
 //! Each `hwmonN` directory is one chip (the CPU's thermal sensor, an NVMe
 //! drive, the motherboard's fan controller). Which files a chip has is found
 //! once and kept, so a tick only reads the values themselves.
+//!
+//! Motherboard chips (nct67xx, it87) have more inputs than any board wires:
+//! the unwired ones read a fixed nonsense value (−128, 0, 127 °C) and the
+//! empty fan headers 0 RPM. [`plausible`] drops such temperatures, and a fan
+//! is shown only once it has turned.
 
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::fs;
@@ -18,6 +24,12 @@ pub enum ChipKind {
     Gpu,
     Storage,
     Board,
+    /// Liquid coolers and fan hubs (nzxt, corsair, aquacomputer).
+    Cooling,
+    /// Memory modules' own sensors (DDR4 jc42, DDR5 spd5118).
+    Memory,
+    /// Power supplies that report (corsair-psu, nzxt-smart).
+    PowerSupply,
     Network,
     Battery,
     Other,
@@ -63,7 +75,11 @@ impl Chip {
             ChipKind::Storage => Home::Disk,
             ChipKind::Network => Home::Network,
             ChipKind::Battery => Home::Battery,
-            ChipKind::Board | ChipKind::Other => {
+            ChipKind::Board
+            | ChipKind::Cooling
+            | ChipKind::Memory
+            | ChipKind::PowerSupply
+            | ChipKind::Other => {
                 let cpu = label.is_some_and(|l| l.to_ascii_lowercase().starts_with("cpu"));
                 if cpu {
                     Home::Cpu
@@ -113,16 +129,45 @@ pub struct SensorSample {
 }
 
 impl SensorSample {
-    /// The processor temperature: the package or control sensor when the
-    /// driver labels one, otherwise its first sensor.
+    /// The processor temperature, from the first processor chip: its die
+    /// or package sensor when the driver labels one, otherwise its first
+    /// sensor. Without a processor chip, a motherboard sensor labeled for
+    /// the processor (`CPUTIN`, `CPU Temperature`).
+    ///
+    /// `Tdie` comes before `Tctl`: on some Ryzen and Threadripper models
+    /// `Tctl` is the die temperature plus 10 to 27 °C, an offset for the fan
+    /// curve, and only `Tdie` is the real one.
     pub fn cpu_celsius(&self) -> Option<f32> {
-        let chip = self.chips.iter().find(|c| c.kind == ChipKind::Cpu)?;
-        let preferred = ["Tctl", "Tdie", "Package id 0"];
-        chip.temperatures
+        let preferred = ["Tdie", "Tctl", "Package id 0", "Package"];
+        let by_label = |temps: &[Temperature]| {
+            preferred.iter().find_map(|p| {
+                temps
+                    .iter()
+                    .find(|t| t.label.as_deref() == Some(p))
+                    .map(|t| t.celsius)
+            })
+        };
+        if let Some(chip) = self
+            .chips
             .iter()
-            .find(|t| t.label.as_deref().is_some_and(|l| preferred.contains(&l)))
-            .or_else(|| chip.temperatures.first())
-            .map(|t| t.celsius)
+            .find(|c| c.kind == ChipKind::Cpu && !c.temperatures.is_empty())
+        {
+            return by_label(&chip.temperatures).or_else(|| {
+                // Several clusters (ARM big.LITTLE zones): the hottest.
+                self.chips
+                    .iter()
+                    .filter(|c| c.kind == ChipKind::Cpu)
+                    .flat_map(|c| c.temperatures.first())
+                    .map(|t| t.celsius)
+                    .max_by(f32::total_cmp)
+            });
+        }
+        self.chips
+            .iter()
+            .filter(|c| c.home(None) != Home::Cpu)
+            .flat_map(|c| c.temperatures.iter().map(move |t| (c, t)))
+            .find(|(c, t)| c.home(t.label.as_deref()) == Home::Cpu)
+            .map(|(_, t)| t.celsius)
     }
 
     /// The highest temperature of any sensor.
@@ -142,10 +187,39 @@ struct Input {
     index: u32,
     path: PathBuf,
     critical: Option<f32>,
+    /// A fan: whether it has ever turned since Corewatch started.
+    turned: bool,
+}
+
+/// The highest temperature a motherboard, cooler or memory sensor can
+/// truly read; above it is an unwired input.
+const BOARD_MAX_C: f32 = 125.0;
+
+/// The highest any sensor can truly read (a GPU hotspot, a CPU at its
+/// limit is near 110 °C).
+const MAX_C: f32 = 150.0;
+
+/// Fans spin below this; 65535 and the like mean "no fan".
+const FAN_MAX_RPM: i64 = 30_000;
+
+/// Whether `celsius` from a chip of `kind` can be a real reading: not an
+/// unwired input's fixed value (−128, −55, 0, 127, 255 °C).
+pub fn plausible(kind: ChipKind, celsius: f32) -> bool {
+    let max = match kind {
+        ChipKind::Board | ChipKind::Cooling | ChipKind::Memory | ChipKind::PowerSupply => {
+            BOARD_MAX_C - 0.5
+        }
+        _ => MAX_C,
+    };
+    // Exactly 0 is an unwired input or a sensor not read yet; nothing
+    // inside a running computer is at or below freezing.
+    celsius > 0.5 && celsius <= max
 }
 
 #[derive(Debug, Clone)]
 struct ChipPlan {
+    /// The chip's directory, which identifies it across rescans.
+    path: PathBuf,
     driver: String,
     kind: ChipKind,
     model: Option<String>,
@@ -182,8 +256,17 @@ impl Collector for SensorCollector {
 
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
         if self.rescan_countdown == 0 {
-            // A failed rescan keeps the chips already known.
-            if let Ok(plan) = scan(root) {
+            // A failed rescan keeps the chips already known, and what was
+            // learned about their fans.
+            if let Ok(mut plan) = scan(root) {
+                for chip in &mut plan {
+                    let Some(old) = self.plan.iter().find(|o| o.path == chip.path) else {
+                        continue;
+                    };
+                    for fan in &mut chip.fans {
+                        fan.turned |= old.fans.iter().any(|f| f.path == fan.path && f.turned);
+                    }
+                }
                 self.plan = plan;
             }
             self.rescan_countdown = RESCAN_EVERY;
@@ -192,18 +275,19 @@ impl Collector for SensorCollector {
 
         let chips = self
             .plan
-            .iter()
+            .iter_mut()
             .map(|chip| Chip {
                 driver: chip.driver.clone(),
                 kind: chip.kind,
                 model: chip.model.clone(),
-                // A sensor that fails this tick (a drive asleep) is left out.
+                // A sensor that fails this tick (a drive asleep) is left
+                // out, and so is a value no sensor can read.
                 temperatures: chip
                     .temps
                     .iter()
                     .filter_map(|t| {
                         let celsius = read_milli(&t.path)?;
-                        Some(Temperature {
+                        plausible(chip.kind, celsius).then(|| Temperature {
                             label: t.label.clone(),
                             index: t.index,
                             celsius,
@@ -211,14 +295,17 @@ impl Collector for SensorCollector {
                         })
                     })
                     .collect(),
+                // A fan that has never turned is an empty header.
                 fans: chip
                     .fans
-                    .iter()
+                    .iter_mut()
                     .filter_map(|f| {
-                        Some(Fan {
+                        let rpm = read_number(&f.path).filter(|r| (0..FAN_MAX_RPM).contains(r))?;
+                        f.turned |= rpm > 0;
+                        f.turned.then(|| Fan {
                             label: f.label.clone(),
                             index: f.index,
-                            rpm: read_number(&f.path)?.try_into().ok()?,
+                            rpm: u32::try_from(rpm).unwrap_or(0),
                         })
                     })
                     .collect(),
@@ -241,6 +328,7 @@ fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter_map(|path| scan_chip(&path))
         .collect();
+    chips.extend(scan_zones(root));
     chips.sort_by(|a, b| (a.kind, &a.driver).cmp(&(b.kind, &b.driver)));
     Ok(chips)
 }
@@ -271,6 +359,7 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
             path: dir.join(&name),
             critical: read_milli(&dir.join(format!("{base}_crit")))
                 .filter(|c| *c > 0.0 && *c < 200.0),
+            turned: false,
         };
         if base.starts_with("temp") {
             temps.push(input);
@@ -287,6 +376,7 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
         .flatten()
         .filter(|m| !m.is_empty());
     Some(ChipPlan {
+        path: dir.to_path_buf(),
         driver,
         kind,
         model,
@@ -295,12 +385,83 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
     })
 }
 
-/// What a hwmon driver measures, from its name.
+/// The thermal zones with no hwmon chip of their own (`x86_pkg_temp`, many
+/// ARM boards' zones), one chip each, named after the zone's type. A zone
+/// that registered a hwmon chip has a `hwmonN` directory and is read there.
+fn scan_zones(root: &SysRoot) -> Vec<ChipPlan> {
+    let Ok(entries) = fs::read_dir(root.sys_path("class/thermal")) else {
+        return Vec::new();
+    };
+    let mut zones: Vec<ChipPlan> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("thermal_zone"))
+        .filter_map(|e| {
+            let dir = e.path();
+            let has_hwmon = fs::read_dir(&dir)
+                .ok()?
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().starts_with("hwmon"));
+            if has_hwmon || !dir.join("temp").exists() {
+                return None;
+            }
+            let driver = read_trimmed(&dir.join("type"))?;
+            Some(ChipPlan {
+                path: dir.clone(),
+                kind: chip_kind(&driver),
+                driver,
+                model: None,
+                temps: vec![Input {
+                    label: None,
+                    index: 1,
+                    path: dir.join("temp"),
+                    critical: None,
+                    turned: false,
+                }],
+                fans: Vec::new(),
+            })
+        })
+        .collect();
+    zones.sort_by(|a, b| a.path.cmp(&b.path));
+    zones
+}
+
+/// What a hwmon driver (or thermal zone type) measures, from its name.
 pub fn chip_kind(driver: &str) -> ChipKind {
+    let lower = driver.to_ascii_lowercase();
     match driver {
-        "k10temp" | "coretemp" | "zenpower" | "cpu_thermal" | "cpu-thermal" | "soc_thermal"
-        | "via_cputemp" => ChipKind::Cpu,
-        "amdgpu" | "radeon" | "nouveau" | "i915" | "xe" => ChipKind::Gpu,
+        "k10temp" | "k8temp" | "coretemp" | "zenpower" | "cpu_thermal" | "cpu-thermal"
+        | "soc_thermal" | "soc-thermal" | "via_cputemp" | "x86_pkg_temp" | "cpu_temp" => {
+            ChipKind::Cpu
+        }
+        // Thermal zones named for the processor on ARM boards: cpu0_thermal,
+        // cpuss0-thermal (Qualcomm), bigcore0_thermal (RK3588), cpu-little.
+        _ if (lower.starts_with("cpu")
+            || lower.contains("core")
+            || lower.starts_with("cluster"))
+            && !lower.contains("gpu") =>
+        {
+            ChipKind::Cpu
+        }
+        d if d.starts_with("jc42") || d.starts_with("spd5118") || d.starts_with("ee1004") => {
+            ChipKind::Memory
+        }
+        d if d.starts_with("nzxt")
+            || d.starts_with("corsaircpro")
+            || d.starts_with("corsair_cpro")
+            || d.starts_with("kraken")
+            || d.starts_with("aquacomputer")
+            || d.starts_with("d5next")
+            || d.starts_with("hydro")
+            || d == "asus_rog_ryujin" =>
+        {
+            ChipKind::Cooling
+        }
+        d if d.starts_with("corsairpsu") || d.starts_with("corsair-psu") || d.contains("psu") => {
+            ChipKind::PowerSupply
+        }
+        "amdgpu" | "radeon" | "nouveau" | "i915" | "xe" | "gpu_thermal" | "gpu-thermal" => {
+            ChipKind::Gpu
+        }
         "nvme" | "drivetemp" => ChipKind::Storage,
         d if d.starts_with("iwlwifi") || d.starts_with("mt79") || d.starts_with("ath") => {
             ChipKind::Network
@@ -348,6 +509,55 @@ mod tests {
         assert_eq!(chip_kind("iwlwifi_1"), ChipKind::Network);
         assert_eq!(chip_kind("BAT0"), ChipKind::Battery);
         assert_eq!(chip_kind("acpi_fan"), ChipKind::Other);
+        assert_eq!(chip_kind("x86_pkg_temp"), ChipKind::Cpu);
+        assert_eq!(chip_kind("bigcore0_thermal"), ChipKind::Cpu);
+        assert_eq!(chip_kind("cpuss0-thermal"), ChipKind::Cpu);
+        assert_eq!(chip_kind("gpu_thermal"), ChipKind::Gpu);
+        assert_eq!(chip_kind("spd5118"), ChipKind::Memory);
+        assert_eq!(chip_kind("nzxtsmart2"), ChipKind::Cooling);
+        assert_eq!(chip_kind("corsairpsu"), ChipKind::PowerSupply);
+    }
+
+    #[test]
+    fn nonsense_temperatures_are_dropped() {
+        for bogus in [-128.0, -55.0, 0.0, 127.0, 255.0] {
+            assert!(!plausible(ChipKind::Board, bogus), "{bogus}");
+        }
+        assert!(plausible(ChipKind::Board, 34.0));
+        assert!(plausible(ChipKind::Gpu, 105.0));
+        assert!(!plausible(ChipKind::Gpu, 200.0));
+    }
+
+    #[test]
+    fn tdie_before_tctl_and_a_board_sensor_without_a_cpu_chip() {
+        let t = |label: &str, celsius| Temperature {
+            label: Some(label.into()),
+            index: 1,
+            celsius,
+            critical: None,
+        };
+        let chip = |driver: &str, temps| Chip {
+            driver: String::from(driver),
+            kind: chip_kind(driver),
+            model: None,
+            temperatures: temps,
+            fans: vec![],
+        };
+        let ryzen = SensorSample {
+            chips: vec![chip("k10temp", vec![t("Tctl", 72.0), t("Tdie", 52.0)])],
+        };
+        assert_eq!(ryzen.cpu_celsius(), Some(52.0));
+        let board_only = SensorSample {
+            chips: vec![chip("nct6798", vec![t("SYSTIN", 30.0), t("CPUTIN", 45.0)])],
+        };
+        assert_eq!(board_only.cpu_celsius(), Some(45.0));
+        let arm = SensorSample {
+            chips: vec![
+                chip("bigcore0_thermal", vec![t("x", 60.0)]),
+                chip("littlecore_thermal", vec![t("x", 50.0)]),
+            ],
+        };
+        assert_eq!(arm.cpu_celsius(), Some(60.0));
     }
 
     #[test]

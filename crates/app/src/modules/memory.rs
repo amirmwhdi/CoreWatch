@@ -1,4 +1,5 @@
-//! Memory page: usage graph, used, available, cache and swap.
+//! Memory page: usage graph, used, available, cache, ZFS cache, swap and
+//! compressed swap.
 
 use super::{Module, ResourcePage};
 use crate::format;
@@ -28,6 +29,8 @@ struct MemoryPage {
     used: adw::ActionRow,
     available: adw::ActionRow,
     cached: adw::ActionRow,
+    zfs: adw::ActionRow,
+    zram: adw::ActionRow,
     swap: adw::ActionRow,
     swap_bar: gtk::LevelBar,
     pressure: adw::ActionRow,
@@ -44,6 +47,8 @@ impl MemoryPage {
             used: ui.used.get(),
             available: ui.available.get(),
             cached: ui.cached.get(),
+            zfs: ui.zfs.get(),
+            zram: ui.zram.get(),
             swap: ui.swap.get(),
             swap_bar: ui.swap_bar.get(),
             pressure: ui.pressure.get(),
@@ -88,6 +93,28 @@ impl ResourcePage for MemoryPage {
             "{cache} cache · {buffers} buffers",
             &[("cache", &size(m.cached)), ("buffers", &size(m.buffers))],
         ));
+
+        self.zfs.set_visible(m.zfs_cache.is_some());
+        if let Some(arc) = m.zfs_cache {
+            self.zfs.set_subtitle(&format::fmt(
+                // ZFS's cache, which it frees when programs need the memory
+                "{size}, given back when programs need it (not counted as used)",
+                &[("size", &size(arc))],
+            ));
+        }
+        let zram = m.zram.filter(|z| z.original > 0);
+        self.zram.set_visible(zram.is_some());
+        if let Some(z) = zram {
+            self.zram.set_subtitle(&format::fmt(
+                // e.g. "2.1 GiB swapped, taking 700 MiB of RAM (3.0× smaller)"
+                "{original} swapped, taking {in_ram} of RAM ({ratio}× smaller)",
+                &[
+                    ("original", &size(z.original)),
+                    ("in_ram", &size(z.in_ram)),
+                    ("ratio", &format!("{:.1}", z.ratio().unwrap_or(1.0))),
+                ],
+            ));
+        }
 
         if m.swap_total == 0 {
             self.swap.set_subtitle("No swap configured");
@@ -136,6 +163,10 @@ mod view {
             pub available: TemplateChild<adw::ActionRow>,
             #[template_child]
             pub cached: TemplateChild<adw::ActionRow>,
+            #[template_child]
+            pub zfs: TemplateChild<adw::ActionRow>,
+            #[template_child]
+            pub zram: TemplateChild<adw::ActionRow>,
             #[template_child]
             pub swap: TemplateChild<adw::ActionRow>,
             #[template_child]
