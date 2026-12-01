@@ -1472,3 +1472,95 @@ fn no_service_means_no_connection() {
     assert!(!helper.connected());
     assert!(helper.socket_owners().is_none());
 }
+
+/// A hardware dump read back gives what the machine itself gave.
+#[test]
+fn a_hardware_dump_reads_back_the_same() {
+    use corewatch_core::gpu::GpuCollector;
+    use corewatch_core::sensors::SensorCollector;
+
+    for name in ["desktop", "gpus", "laptop"] {
+        let root = fixture(name);
+        let out =
+            std::env::temp_dir().join(format!("corewatch-dump-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let stats = corewatch_core::dump::dump(&root, &out).unwrap();
+        assert!(stats.files > 0, "{name}");
+        // Card names come from the pci.ids of the computer reading the
+        // dump, not from the dump.
+        let ids = format!("{}/tests/fixtures/{name}/usr", env!("CARGO_MANIFEST_DIR"));
+        if std::path::Path::new(&ids).exists() {
+            std::os::unix::fs::symlink(&ids, out.join("usr")).unwrap();
+        }
+        let copy = SysRoot::at(&out);
+
+        let read = |root: &SysRoot| {
+            let mut snap = Snapshot::new();
+            if let Ok(mut c) = SensorCollector::new(root) {
+                c.collect(root, &mut snap).unwrap();
+            }
+            if let Ok(mut c) = CpuCollector::new(root) {
+                c.collect(root, &mut snap).unwrap();
+            }
+            if let Ok(mut c) = GpuCollector::with_nvml(root, Box::new(fake_nvml::Absent)) {
+                c.collect(root, &mut snap).unwrap();
+            }
+            snap
+        };
+        let (a, b) = (read(&root), read(&copy));
+        assert_eq!(a.sensors, b.sensors, "{name}: sensors");
+        assert_eq!(
+            a.cpu.as_ref().map(|c| (&c.info.model, c.info.logical)),
+            b.cpu.as_ref().map(|c| (&c.info.model, c.info.logical)),
+            "{name}: processor"
+        );
+        let cards = |s: &Snapshot| {
+            s.gpu.as_ref().map(|g| {
+                g.devices
+                    .iter()
+                    .map(|d| (d.info.name.clone(), d.info.kind, d.temp_c, d.vram_total))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(cards(&a), cards(&b), "{name}: graphics");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+}
+
+/// Every real machine's copy in `fixtures/real/` (see tests/HARDWARE.md)
+/// reads without a value that should never be shown.
+#[test]
+fn real_machines_read_cleanly() {
+    use corewatch_core::sensors::{plausible, SensorCollector};
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/real");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let root = SysRoot::at(entry.path());
+        let mut snap = Snapshot::new();
+        if let Ok(mut c) = CpuCollector::new(&root) {
+            c.collect(&root, &mut snap).unwrap();
+            let cpu = snap.cpu.as_ref().unwrap();
+            assert_ne!(cpu.info.model, "Unknown processor", "{name}");
+        }
+        if let Ok(mut c) = SensorCollector::new(&root) {
+            c.collect(&root, &mut snap).unwrap();
+            for chip in &snap.sensors.as_ref().unwrap().chips {
+                for t in &chip.temperatures {
+                    assert!(plausible(chip.kind, t.celsius), "{name}: {chip:?}");
+                }
+            }
+        }
+        if let Ok(mut c) =
+            corewatch_core::gpu::GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
+        {
+            c.collect(&root, &mut snap).unwrap();
+        }
+        if let Ok(mut c) = corewatch_core::disk::DiskCollector::new(&root) {
+            let _ = c.collect(&root, &mut snap);
+        }
+    }
+}

@@ -363,6 +363,17 @@ versions of Corewatch, GTK, libadwaita, the kernel and the distribution were
 running, and which modules were enabled or disabled and why. Logs never leave
 your computer unless you attach them yourself.
 
+When a value is wrong or missing on your hardware, also attach a copy of the
+system files Corewatch reads:
+
+```sh
+corewatch --dump-hardware
+```
+
+It saves `~/corewatch-hardware-<date>.tar.gz`, without processes, serial
+numbers or network addresses, which lets the bug be reproduced and turned
+into a test ([tests/HARDWARE.md](tests/HARDWARE.md)).
+
 ## Contributing
 
 ### Project layout

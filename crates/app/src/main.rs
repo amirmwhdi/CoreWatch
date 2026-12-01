@@ -34,6 +34,9 @@ fn main() -> glib::ExitCode {
         print_help();
         return glib::ExitCode::SUCCESS;
     }
+    if let Some(i) = args.iter().position(|a| a == "--dump-hardware") {
+        return dump_hardware(args.get(i + 1).map(std::path::PathBuf::from));
+    }
 
     // Logging starts before anything else; the guard flushes the log file on exit.
     let _log_guard = logging::init(has("-v", "--verbose"));
@@ -121,6 +124,58 @@ fn english_only() {
     std::env::set_var("LANGUAGE", "en");
 }
 
+/// `--dump-hardware`: copy what Corewatch reads into a `.tar.gz` that a
+/// bug report can carry, and that tests can read back.
+fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
+    let stamp = glib::DateTime::now_local()
+        .and_then(|d| d.format("%Y%m%d-%H%M%S"))
+        .map_or_else(|_| String::from("now"), |s| s.to_string());
+    let name = format!("corewatch-hardware-{stamp}");
+    let file = file.unwrap_or_else(|| glib::home_dir().join(format!("{name}.tar.gz")));
+    let work = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let dir = work.join(&name);
+    let result =
+        corewatch_core::dump::dump(&corewatch_core::SysRoot::host(), &dir).and_then(|stats| {
+            let about = format!(
+                "corewatch {}\nfiles {}, links {}, left out {}\n",
+                config::VERSION,
+                stats.files,
+                stats.links,
+                stats.skipped
+            );
+            std::fs::write(dir.join("corewatch.txt"), about)?;
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&work)
+                .arg(&name)
+                .status()?;
+            if status.success() {
+                Ok(stats)
+            } else {
+                Err(std::io::Error::other(format!("tar failed: {status}")))
+            }
+        });
+    let _ = std::fs::remove_dir_all(&work);
+    match result {
+        Ok(stats) => {
+            println!(
+                "Saved {} files to {}\n\
+                 It holds no processes, serial numbers or network addresses. \
+                 Attach it to an issue at https://github.com/amirmwhdi/CoreWatch/issues",
+                stats.files,
+                file.display()
+            );
+            glib::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("corewatch: cannot save the hardware files: {error}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
 /// Embed the GResource built by build.rs and register the custom widget
 /// types that templates refer to, such as `$CwGraph`.
 fn register_resources() -> Result<(), glib::Error> {
@@ -137,6 +192,9 @@ fn print_help() {
 
 Options:
   -v, --verbose   Detailed logs in the terminal and the log file
+      --dump-hardware [FILE.tar.gz]
+                  Save the system files Corewatch reads (no processes, serial
+                  numbers or network addresses) to send with a bug report
   -V, --version   Print the version and exit
   -h, --help      Print this help and exit
 

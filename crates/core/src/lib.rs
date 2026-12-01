@@ -16,6 +16,7 @@ pub mod battery;
 pub mod collector;
 pub mod cpu;
 pub mod disk;
+pub mod dump;
 pub mod error;
 pub mod gpu;
 pub mod helper;

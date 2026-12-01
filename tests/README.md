@@ -2,7 +2,9 @@
 
 Nothing runs on GitHub any more: everything the CI workflow did runs on
 your own machine, with the scripts in this folder. Building and publishing
-releases is in [`release/`](../release/README.md).
+releases is in [`release/`](../release/README.md). Testing on real
+hardware, with copies of real machines' files, is in
+[`HARDWARE.md`](HARDWARE.md).
 
 | Command | Replaces | Needs |
 | --- | --- | --- |
