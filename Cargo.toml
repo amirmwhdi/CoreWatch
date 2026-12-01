@@ -6,7 +6,7 @@ members = ["crates/core", "crates/app", "crates/daemon"]
 default-members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["Amirmahdi <https://github.com/amirmwhdi>"]

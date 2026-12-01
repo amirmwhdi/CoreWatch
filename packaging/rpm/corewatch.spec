@@ -1,5 +1,5 @@
 Name:           corewatch
-Version:        0.6.1
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        A modern system monitor for Linux
 License:        GPL-3.0-or-later
@@ -74,6 +74,20 @@ export CARGO_NET_OFFLINE=true
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.amirmwhdi.Corewatch-symbolic.svg
 
 %changelog
+* Tue Dec 01 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.7.0-1
+- A page for every graphics card, with load per engine, memory, clocks, temperatures, fans and power, for AMD, Intel, NVIDIA, nouveau and ARM GPUs
+- Graphics card usage and memory per process, and a warning for each card
+- Administrator access: an optional system service, turned on from Preferences, shows other users' processes, Intel power and more
+- Runs on Ubuntu 24.04 LTS and the systems built on it (GTK 4.14, libadwaita 1.5)
+- The Memory page shows the installed modules: type, speed, slots and maker
+- Disk read and write speeds per process, and a choice of columns in the process list
+- Containers' network traffic is counted for their processes
+- Better hardware coverage: ARM boards, virtual machines, ZFS, USB drives and eMMC, Wi-Fi signal, AMD throttling
+- Sensors get names people understand, and false readings no longer raise alerts
+- Ryzen shows its real die temperature; APUs, ZFS caches and laptops with two batteries are counted correctly
+- When a value is missing, the page says why
+- corewatch --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports
+
 * Sat Nov 28 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.6.1-1
 - Opening Corewatch while it already runs says so in the terminal and the log, naming the running process, instead of exiting without a word
 

@@ -40,27 +40,27 @@
 
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/overview.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/overview.png</image>
       <caption>Every resource at a glance</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/processes.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/processes.png</image>
       <caption>Sort, search and end processes, with each app's download and upload speed</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/processor.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/processor.png</image>
       <caption>Total and per-core usage, frequency and CPU sensors</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/graphics.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/graphics.png</image>
       <caption>Load, clocks, memory, temperature, power and fan of every graphics card</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/disks.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/disks.png</image>
       <caption>Activity, speeds and temperature of each drive</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.6.1/data/screenshots/light/network.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/CoreWatch/v0.7.0/data/screenshots/light/network.png</image>
       <caption>Download and upload speed per interface</caption>
     </screenshot>
   </screenshots>
@@ -101,6 +101,24 @@
   </branding>
 
   <releases>
+    <release version="0.7.0" date="2026-12-01">
+      <description>
+        <ul>
+          <li>A page for every graphics card, with load per engine, memory, clocks, temperatures, fans and power, for AMD, Intel, NVIDIA, nouveau and ARM GPUs</li>
+          <li>Graphics card usage and memory per process, and a warning for each card</li>
+          <li>Administrator access: an optional system service, turned on from Preferences, shows other users' processes, Intel power and more</li>
+          <li>Runs on Ubuntu 24.04 LTS and the systems built on it (GTK 4.14, libadwaita 1.5)</li>
+          <li>The Memory page shows the installed modules: type, speed, slots and maker</li>
+          <li>Disk read and write speeds per process, and a choice of columns in the process list</li>
+          <li>Containers' network traffic is counted for their processes</li>
+          <li>Better hardware coverage: ARM boards, virtual machines, ZFS, USB drives and eMMC, Wi-Fi signal, AMD throttling</li>
+          <li>Sensors get names people understand, and false readings no longer raise alerts</li>
+          <li>Ryzen shows its real die temperature; APUs, ZFS caches and laptops with two batteries are counted correctly</li>
+          <li>When a value is missing, the page says why</li>
+          <li>corewatch --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-11-28">
       <description>
         <ul>
