@@ -103,19 +103,20 @@ pub fn present(app: &adw::Application) {
     // Each module: collector into the sampler, page into the stack, row into the sidebar.
     let mut pages: Vec<(Box<dyn ResourcePage>, PageFrame, adw::ActionRow)> = Vec::new();
     for module in modules::all() {
-        let page = (module.page)();
+        let first = (module.page)();
+        let id = first.id();
         match module
             .collector
             .map_or(Ok(None), |new| new(&root).map(Some))
         {
             Ok(None) => {}
             Ok(Some(collector)) => {
-                tracing::info!(module = page.id(), "module enabled");
+                tracing::info!(module = id, "module enabled");
                 sampler.add(collector);
             }
             Err(error) => {
                 tracing::warn!(
-                    module = page.id(),
+                    module = id,
                     error.kind = error.kind(),
                     error = %error.chain(),
                     "module disabled"
@@ -123,14 +124,20 @@ pub fn present(app: &adw::Application) {
                 continue;
             }
         }
-        let frame = PageFrame::new(&page.widget());
-        stack.add_named(&frame, Some(page.id()));
+        let module_pages = match module.pages {
+            Some(make) => make(&root),
+            None => vec![first],
+        };
+        for page in module_pages {
+            let frame = PageFrame::new(&page.widget());
+            stack.add_named(&frame, Some(page.id()));
 
-        let row = adw::ActionRow::builder().title(page.title()).build();
-        row.add_prefix(&gtk::Image::from_icon_name(page.icon_name()));
-        row.set_widget_name(page.id());
-        sidebar.append(&row);
-        pages.push((page, frame, row));
+            let row = adw::ActionRow::builder().title(page.title()).build();
+            row.add_prefix(&gtk::Image::from_icon_name(page.icon_name()));
+            row.set_widget_name(page.id());
+            sidebar.append(&row);
+            pages.push((page, frame, row));
+        }
     }
     ui.main_stack
         .set_visible_child_name(if pages.is_empty() { "empty" } else { "pages" });

@@ -14,7 +14,7 @@ pub(super) fn add_column(
     sort_by: Option<&'static str>,
     expand: bool,
 ) -> gtk::ColumnViewColumn {
-    let text = matches!(property, "name" | "user");
+    let text = matches!(property, "name" | "user" | "gpu-card");
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -36,6 +36,12 @@ pub(super) fn add_column(
             "label",
             gtk::Widget::NONE,
         );
+        // The GPU column tells, on hover, what the process does on each card.
+        if property == "gpu-text" {
+            process
+                .chain_property::<row::ProcessRow>("gpu-detail")
+                .bind(&label, "tooltip-text", gtk::Widget::NONE);
+        }
         if property != "name" {
             item.set_child(Some(&label));
             return;
@@ -69,7 +75,7 @@ pub(super) fn add_column(
             gtk::Expression::NONE,
             sort_by,
         );
-        let sorter: gtk::Sorter = if sort_by == "user" {
+        let sorter: gtk::Sorter = if matches!(sort_by, "user" | "gpu-card") {
             gtk::StringSorter::new(Some(expr)).upcast()
         } else {
             gtk::NumericSorter::new(Some(expr)).upcast()

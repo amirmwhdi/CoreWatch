@@ -56,6 +56,10 @@ const HOLD_TEMPERATURE: Duration = Duration::from_secs(10);
 const HOLD_MEMORY: Duration = Duration::from_secs(30);
 const HOLD_DISK: Duration = Duration::ZERO;
 const HOLD_PROCESS: Duration = Duration::from_secs(5 * 60);
+const HOLD_GPU_SLOWDOWN: Duration = Duration::from_secs(60);
+/// A graphics card's sensor this close to where it slows down is news.
+const GPU_NEAR_LIMIT_C: f32 = 10.0;
+const GPU_VRAM_FULL: f32 = 0.95;
 /// How far back a value must come before its alert goes.
 const MARGIN_CELSIUS: f32 = 5.0;
 const MARGIN_SHARE: f32 = 0.05;
@@ -124,6 +128,70 @@ struct Alert {
     hold: Duration,
 }
 
+/// A graphics card close to its temperature limit (the junction, not just
+/// the edge), with its video memory almost full, or slowed down for a
+/// minute.
+fn gpu_alerts(s: &Snapshot, list: &mut Vec<Alert>) {
+    use corewatch_core::gpu::Throttle;
+    let Some(gpu) = &s.gpu else { return };
+    for d in gpu.gpus() {
+        let name = &d.info.name;
+        let id = &d.info.id;
+        if let Some((t, crit)) = d.hottest().and_then(|t| Some((t, t.crit?))) {
+            list.push(Alert {
+                id: format!("gpu-limit-{id}"),
+                title: String::from("A graphics card is close to its temperature limit"),
+                body: format::fmt(
+                    "{name}: {temp} of {limit}. Near its limit the card slows itself down.",
+                    &[
+                        ("name", name),
+                        ("temp", &format::celsius(t.celsius)),
+                        ("limit", &format::celsius(crit)),
+                    ],
+                ),
+                page: "gpu",
+                past: t.celsius >= crit - GPU_NEAR_LIMIT_C,
+                back: t.celsius < crit - GPU_NEAR_LIMIT_C - MARGIN_CELSIUS,
+                hold: HOLD_TEMPERATURE,
+            });
+        }
+        if let Some(used) = d.vram_fraction() {
+            list.push(Alert {
+                id: format!("gpu-memory-{id}"),
+                title: String::from("Video memory is almost full"),
+                body: format::fmt(
+                    "{name}: apps may slow down or move data to system memory.",
+                    &[("name", name)],
+                ),
+                page: "gpu",
+                past: used >= GPU_VRAM_FULL,
+                back: used < GPU_VRAM_FULL - MARGIN_SHARE,
+                hold: HOLD_TEMPERATURE,
+            });
+        }
+        if let Some(reasons) = &d.throttle {
+            let slowing = reasons.iter().any(|r| {
+                matches!(
+                    r,
+                    Throttle::Thermal | Throttle::PowerLimit | Throttle::Hardware
+                )
+            });
+            list.push(Alert {
+                id: format!("gpu-slowdown-{id}"),
+                title: String::from("A graphics card has been slowed down for a minute"),
+                body: format::fmt(
+                    "{name} runs below its speed because it is too hot or at its power limit.",
+                    &[("name", name)],
+                ),
+                page: "gpu",
+                past: slowing,
+                back: !slowing,
+                hold: HOLD_GPU_SLOWDOWN,
+            });
+        }
+    }
+}
+
 fn alerts(s: &Snapshot, limits: &AlertSettings) -> Vec<Alert> {
     let mut list = Vec::new();
     let temperature = |id: &str, what: &str, page: &'static str, celsius: f32| Alert {
@@ -179,6 +247,9 @@ fn alerts(s: &Snapshot, limits: &AlertSettings) -> Vec<Alert> {
             back: used < limits.memory_share - MARGIN_SHARE,
             hold: HOLD_MEMORY,
         });
+    }
+    if limits.gpu {
+        gpu_alerts(s, &mut list);
     }
     if let Some(d) = &s.disk {
         for fs in &d.filesystems {

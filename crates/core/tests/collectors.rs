@@ -656,6 +656,8 @@ fn cards_are_told_apart_by_kind() {
     t.write(&format!("{apu}/gpu_busy_percent"), "12\n");
     t.node("card1", &apu);
     t.node("renderD129", &apu);
+    t.write("sys/class/drm/card1-eDP-1/enabled", "enabled\n");
+    t.write("sys/class/drm/card1-DP-1/enabled", "disabled\n");
     // A virtual machine's virtio-gpu: the DRM device sits below the PCI one.
     let virtio = t.pci("0000:00:01.0", "1af4", "030000", "virtio-pci");
     let virtio0 = format!("{virtio}/virtio0");
@@ -694,6 +696,7 @@ fn cards_are_told_apart_by_kind() {
     );
     let apu = &gpus.devices[1];
     assert_eq!(apu.info.nodes, ["card1", "renderD129"]);
+    assert_eq!(apu.info.displays, ["eDP-1"]);
     assert_eq!(apu.load, Ok(0.12));
     assert_eq!(gpus.gpus().count(), 2);
 }
@@ -841,6 +844,63 @@ fn intel_integrated_power_needs_root() {
     let card = snap.gpu.unwrap().devices.remove(0);
     assert_eq!(card.power_w, None);
     assert!(card.power_needs_root);
+}
+
+#[test]
+fn an_arm_gpu_is_named_and_read_from_devfreq_and_thermal_zones() {
+    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
+
+    let t = Tree::new("gpu-arm");
+    let gpu = "sys/devices/platform/fb000000.gpu";
+    t.write(
+        &format!("{gpu}/of_node/compatible"),
+        "rockchip,rk3588-mali\0arm,mali-valhall-csf\0",
+    );
+    t.link(&format!("{gpu}/driver"), "sys/bus/drivers/panthor");
+    t.write(&format!("{gpu}/power/runtime_status"), "active\n");
+    t.write(
+        &format!("{gpu}/devfreq/fb000000.gpu/cur_freq"),
+        "600000000\n",
+    );
+    t.write(
+        &format!("{gpu}/devfreq/fb000000.gpu/max_freq"),
+        "1000000000\n",
+    );
+    t.node("card1", gpu);
+    t.node("renderD128", gpu);
+    // The display controller is a device of its own.
+    let vop = "sys/devices/platform/display-subsystem";
+    t.link(&format!("{vop}/driver"), "sys/bus/drivers/rockchip-drm");
+    t.node("card0", vop);
+    let zone = "sys/class/thermal/thermal_zone5";
+    t.write(&format!("{zone}/type"), "gpu-thermal\n");
+    t.write(&format!("{zone}/temp"), "48500\n");
+    t.write(&format!("{zone}/trip_point_0_type"), "passive\n");
+    t.write(&format!("{zone}/trip_point_0_temp"), "85000\n");
+    t.write(&format!("{zone}/trip_point_1_type"), "critical\n");
+    t.write(&format!("{zone}/trip_point_1_temp"), "115000\n");
+
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let gpus = snap.gpu.unwrap().devices;
+    assert_eq!(gpus.len(), 2);
+    let mali = &gpus[0];
+    assert_eq!(mali.info.name, "Arm Mali (RK3588)");
+    assert_eq!(mali.info.vendor, GpuVendor::Other);
+    assert_eq!(mali.info.kind, GpuKind::Integrated);
+    assert_eq!(mali.info.id, "fb000000.gpu");
+    // No load of its own: the processes' fdinfo gives it.
+    assert_eq!(mali.load, Err(Missing::NotSupported));
+    assert_eq!((mali.freq_mhz, mali.max_freq_mhz), (Some(600), Some(1000)));
+    let temp = &mali.temps[0];
+    assert_eq!(temp.label, "gpu-thermal");
+    assert_eq!(
+        (temp.celsius, temp.crit, temp.emergency),
+        (48.0, Some(85.0), Some(115.0))
+    );
+    assert_eq!(gpus[1].info.kind, GpuKind::DisplayOnly);
 }
 
 /// NVML stand-ins: a library that is not there, one from an older driver

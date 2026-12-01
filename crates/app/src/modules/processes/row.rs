@@ -6,6 +6,19 @@ use crate::app_icons::AppIcons;
 use crate::format;
 use adw::prelude::*;
 use corewatch_core::process::ProcessInfo;
+
+/// What a process does on the graphics cards, as the page shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProcGpu {
+    /// Its busiest card's busiest engine; `None` when unknown.
+    pub busy: Option<f32>,
+    /// Graphics memory on every card.
+    pub memory: Option<u64>,
+    /// The cards it uses, by short name.
+    pub cards: String,
+    /// One line per card: engines and memory.
+    pub detail: String,
+}
 use glib::subclass::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -60,6 +73,17 @@ mod imp {
         pub gpu: Cell<f32>,
         #[property(get)]
         pub gpu_text: RefCell<String>,
+        /// On hover: what it does on each card.
+        #[property(get)]
+        pub gpu_detail: RefCell<String>,
+        /// Graphics memory on every card, bytes; 0 when unknown.
+        #[property(get)]
+        pub gpu_memory: Cell<u64>,
+        #[property(get)]
+        pub gpu_memory_text: RefCell<String>,
+        /// The cards it uses, by short name.
+        #[property(get)]
+        pub gpu_card: RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -77,7 +101,7 @@ glib::wrapper! {
 }
 
 impl ProcessRow {
-    pub fn new(info: &ProcessInfo, gpu: Option<f32>, icons: &AppIcons) -> Self {
+    pub fn new(info: &ProcessInfo, gpu: &ProcGpu, icons: &AppIcons) -> Self {
         let row: Self = glib::Object::new();
         let imp = row.imp();
         imp.pid.set(info.pid);
@@ -96,9 +120,31 @@ impl ProcessRow {
         *imp.download_text.borrow_mut() = speed_text(info.download);
         imp.upload.set(info.upload.unwrap_or(0));
         *imp.upload_text.borrow_mut() = speed_text(info.upload);
-        imp.gpu.set(gpu.unwrap_or(0.0));
-        *imp.gpu_text.borrow_mut() = gpu_text(gpu);
+        row.set_gpu(gpu, false);
         row
+    }
+
+    /// The GPU columns.
+    fn set_gpu(&self, gpu: &ProcGpu, relabel: bool) {
+        let imp = self.imp();
+        let share = gpu.busy.unwrap_or(0.0);
+        if imp.gpu.replace(share) != share {
+            self.notify_gpu();
+        }
+        set_text(&imp.gpu_text, gpu_text(gpu.busy), || self.notify_gpu_text());
+        set_text(&imp.gpu_detail, gpu.detail.clone(), || {
+            self.notify_gpu_detail()
+        });
+        let memory = gpu.memory.unwrap_or(0);
+        if imp.gpu_memory.replace(memory) != memory || relabel {
+            self.notify_gpu_memory();
+            set_text(
+                &imp.gpu_memory_text,
+                memory_text(gpu.memory, gpu.busy.is_some()),
+                || self.notify_gpu_memory_text(),
+            );
+        }
+        set_text(&imp.gpu_card, gpu.cards.clone(), || self.notify_gpu_card());
     }
 
     /// An empty group row for `group`; [`ProcessRow::set_group`] fills it.
@@ -189,6 +235,24 @@ impl ProcessRow {
             known(gpu_text(Some(gpu))).unwrap_or_else(|| "—".to_owned()),
             || self.notify_gpu_text(),
         );
+        let gpu_memory: u64 = members.iter().map(ProcessRow::gpu_memory).sum();
+        if imp.gpu_memory.replace(gpu_memory) != gpu_memory {
+            self.notify_gpu_memory();
+        }
+        set_text(
+            &imp.gpu_memory_text,
+            memory_text(Some(gpu_memory), true),
+            || self.notify_gpu_memory_text(),
+        );
+        let mut cards: Vec<String> = Vec::new();
+        for member in members {
+            for card in member.gpu_card().split(", ").filter(|c| !c.is_empty()) {
+                if !cards.iter().any(|c| c == card) {
+                    cards.push(card.to_owned());
+                }
+            }
+        }
+        set_text(&imp.gpu_card, cards.join(", "), || self.notify_gpu_card());
         let download: u64 = members.iter().map(ProcessRow::download).sum();
         if imp.download.replace(download) != download {
             self.notify_download();
@@ -216,7 +280,7 @@ impl ProcessRow {
     }
 
     /// `relabel` remakes every text, after the units changed.
-    pub fn update(&self, info: &ProcessInfo, gpu: Option<f32>, icons: &AppIcons, relabel: bool) {
+    pub fn update(&self, info: &ProcessInfo, gpu: &ProcGpu, icons: &AppIcons, relabel: bool) {
         let imp = self.imp();
         if *imp.name.borrow() != *info.name {
             *imp.name.borrow_mut() = info.name.to_string();
@@ -254,11 +318,7 @@ impl ProcessRow {
         set_text(&imp.upload_text, speed_text(info.upload), || {
             self.notify_upload_text()
         });
-        let share = gpu.unwrap_or(0.0);
-        if imp.gpu.replace(share) != share {
-            self.notify_gpu();
-        }
-        set_text(&imp.gpu_text, gpu_text(gpu), || self.notify_gpu_text());
+        self.set_gpu(gpu, relabel);
     }
 }
 
@@ -285,6 +345,15 @@ fn gpu_text(share: Option<f32>) -> String {
     match share {
         Some(s) if s < 0.0005 => String::new(),
         Some(s) => cpu_text(s),
+        None => "—".to_owned(),
+    }
+}
+
+/// Empty for none, a dash when unknown.
+fn memory_text(bytes: Option<u64>, known: bool) -> String {
+    match bytes {
+        Some(0) | None if known => String::new(),
+        Some(bytes) => format::size(bytes),
         None => "—".to_owned(),
     }
 }

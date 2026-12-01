@@ -22,6 +22,7 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 struct BatteryPage {

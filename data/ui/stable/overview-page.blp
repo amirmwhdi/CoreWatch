@@ -10,18 +10,30 @@ template $CwOverviewPage: Adw.Bin {
     child: Adw.Clamp {
       maximum-size: 1000;
 
-      child: FlowBox cards {
-        homogeneous: true;
-        min-children-per-line: 1;
-        max-children-per-line: 3;
-        column-spacing: 12;
-        row-spacing: 12;
-        selection-mode: none;
+      child: Box {
+        orientation: vertical;
+        spacing: 24;
         valign: start;
 
         styles [
           "cw-page",
         ]
+
+        FlowBox cards {
+          homogeneous: true;
+          min-children-per-line: 1;
+          max-children-per-line: 3;
+          column-spacing: 12;
+          row-spacing: 12;
+          selection-mode: none;
+        }
+
+        // Every graphics card, when there is more than one; filled in
+        // overview.rs.
+        Adw.PreferencesGroup gpus {
+          title: "Graphics";
+          visible: false;
+        }
       };
     };
   };

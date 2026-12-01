@@ -16,6 +16,8 @@ mod imp {
         #[template_child]
         pub mine: TemplateChild<gtk::ToggleButton>,
         #[template_child]
+        pub gpu_only: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub group: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub details_button: TemplateChild<gtk::Button>,

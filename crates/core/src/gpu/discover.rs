@@ -25,6 +25,8 @@ pub struct Found {
     pub pci: Option<PathBuf>,
     /// DRM nodes, e.g. `["card1", "renderD128"]`, sorted.
     pub nodes: Vec<String>,
+    /// Connectors with a display on, e.g. `["DP-1", "eDP-1"]`.
+    pub displays: Vec<String>,
 }
 
 impl Found {
@@ -66,6 +68,7 @@ pub fn find_cards(root: &SysRoot) -> Vec<Found> {
                     dir,
                     pci,
                     nodes: vec![name],
+                    displays: Vec::new(),
                 }),
             }
         }
@@ -78,12 +81,37 @@ pub fn find_cards(root: &SysRoot) -> Vec<Found> {
             dir: dir.clone(),
             pci: Some(dir),
             nodes: Vec::new(),
+            displays: Vec::new(),
         });
     }
     for card in &mut cards {
         card.nodes.sort();
+        card.displays = displays(root, &card.nodes);
     }
     cards
+}
+
+/// The connectors of `nodes` (`card0-DP-1`) that drive a display. Their
+/// `enabled` file says whether the connector has a CRTC, without probing
+/// it (reading `status` would, and that can wake the card).
+fn displays(root: &SysRoot, nodes: &[String]) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root.sys_path("class/drm")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let (node, connector) = name.split_once('-')?;
+            if !nodes.iter().any(|n| n == node) {
+                return None;
+            }
+            let enabled = fs::read_to_string(e.path().join("enabled")).ok()?;
+            (enabled.trim() == "enabled").then(|| connector.to_owned())
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// Which card each DRM node (`renderD128`, `card0`) belongs to, by card id.
@@ -240,6 +268,7 @@ mod tests {
             pci: pci.map(|_| dir.clone()),
             dir,
             nodes: nodes.iter().map(|n| n.to_string()).collect(),
+            displays: Vec::new(),
         }
     }
 

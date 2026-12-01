@@ -36,17 +36,21 @@ pub enum Home {
 }
 
 impl Chip {
-    /// Whether temperature `index` is the one the chip's page already shows
-    /// on its own: `temp1` of a graphics card ("edge" on AMD) on the
-    /// Graphics page, and of a drive on its Disks entry.
+    /// Whether temperature `index` is one the chip's page already shows on
+    /// its own: every sensor of a graphics card on its Graphics page, and
+    /// `temp1` of a drive on its Disks entry.
     pub fn shown_by_page(&self, index: u32) -> bool {
-        index == 1 && matches!(self.kind, ChipKind::Gpu | ChipKind::Storage)
+        match self.kind {
+            ChipKind::Gpu => true,
+            ChipKind::Storage => index == 1,
+            _ => false,
+        }
     }
 
-    /// Whether fan `index` is the one the chip's page already shows: `fan1`
-    /// of a graphics card on the Graphics page.
-    pub fn fan_shown_by_page(&self, index: u32) -> bool {
-        index == 1 && self.kind == ChipKind::Gpu
+    /// Whether fan `index` is one the chip's page already shows: every fan
+    /// of a graphics card on its Graphics page.
+    pub fn fan_shown_by_page(&self, _index: u32) -> bool {
+        self.kind == ChipKind::Gpu
     }
 
     /// Where the sensor with `label` on this chip belongs. A motherboard
@@ -362,7 +366,7 @@ mod tests {
         assert_eq!(chip("nct6798").home(None), Home::Sensors);
         // The Graphics and Disks pages show temp1 themselves.
         assert!(chip("amdgpu").shown_by_page(1));
-        assert!(!chip("amdgpu").shown_by_page(2));
+        assert!(chip("amdgpu").shown_by_page(2));
         assert!(chip("nvme").shown_by_page(1));
         assert!(!chip("k10temp").shown_by_page(1));
         assert!(chip("amdgpu").fan_shown_by_page(1));

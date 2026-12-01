@@ -132,6 +132,9 @@ pub struct AlertSettings {
     pub disk_share: f32,
     /// A process keeps a whole core busy for five minutes.
     pub busy_process: bool,
+    /// A graphics card close to its temperature limit, with its video
+    /// memory almost full, or slowed down for a minute.
+    pub gpu: bool,
     /// Closing the window leaves Corewatch running, to keep watching.
     pub background: bool,
 }
@@ -144,6 +147,7 @@ impl Default for AlertSettings {
             memory_share: 0.9,
             disk_share: 0.95,
             busy_process: true,
+            gpu: true,
             background: false,
         }
     }
@@ -271,6 +275,7 @@ impl AppSettings {
                         memory_share: number("memory_share", default.memory_share, 0.5..=1.0),
                         disk_share: number("disk_share", default.disk_share, 0.5..=1.0),
                         busy_process: flag("busy_process", default.busy_process),
+                        gpu: flag("gpu", default.gpu),
                         background: flag("background", default.background),
                     }
                 },
@@ -332,6 +337,7 @@ impl AppSettings {
         key_file.set_double("Alerts", "memory_share", f64::from(a.memory_share));
         key_file.set_double("Alerts", "disk_share", f64::from(a.disk_share));
         key_file.set_boolean("Alerts", "busy_process", a.busy_process);
+        key_file.set_boolean("Alerts", "gpu", a.gpu);
         key_file.set_boolean("Alerts", "background", a.background);
         CACHED.with(|c| c.replace(Some(self.clone())));
         let _ = key_file.save_to_file(&path);

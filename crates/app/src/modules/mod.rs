@@ -61,6 +61,9 @@ pub trait ResourcePage {
 /// Builds a module's collector; see [`Module::collector`].
 pub type NewCollector = fn(&SysRoot) -> Result<Box<dyn Collector>, CollectError>;
 
+/// Builds a module's pages; see [`Module::pages`].
+pub type NewPages = fn(&SysRoot) -> Vec<Box<dyn ResourcePage>>;
+
 /// A module = one collector + one page.
 pub struct Module {
     /// May fail (missing file, missing driver). The module is then skipped and
@@ -68,6 +71,9 @@ pub struct Module {
     /// modules' data (the overview).
     pub collector: Option<NewCollector>,
     pub page: fn() -> Box<dyn ResourcePage>,
+    /// Several pages sharing the one collector (a page per graphics card),
+    /// in place of `page`; `None` for the usual single page.
+    pub pages: Option<NewPages>,
 }
 
 /// The single registry. Order here is the order in the sidebar.

@@ -1,61 +1,227 @@
-//! GPU page: one block per graphics card with its load graph, clocks,
-//! video memory, temperature, power and fan, as far as its driver reports
-//! them.
+//! Graphics pages: one per graphics card, in the sidebar under the card's
+//! name (just "Graphics" with a single card).
+//!
+//! A page shows, from the top: warnings, the card's state when it sleeps or
+//! rests, four tiles (load, memory, the sensor closest to its limit,
+//! power), the load graph, the engines, memory and clocks, temperatures,
+//! power and fans, the processes on the card, and what the card tells once
+//! (its specifications). A value the card never reports is left out; one it
+//! has but cannot give now says why.
 
 use super::{Module, ResourcePage};
 use crate::format;
 use crate::widgets::{Graph, SensorGroup};
 use adw::prelude::*;
-use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::gpu::{
-    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, Missing, PcieLink, Temp, Throttle,
+    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, GpuSample, Missing, PcieLink, Temp,
+    Throttle,
 };
+use corewatch_core::process::gpu::CardUsage;
+use corewatch_core::process::GpuAccess;
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(GpuCollector::new(root)?))
 }
 
+/// A page for one card: the first real GPU, used when the cards cannot be
+/// listed ahead.
 fn page() -> Box<dyn ResourcePage> {
-    Box::new(GpuPage::new())
+    Box::new(GpuPage::new("gpu", String::from("Graphics"), None, true))
+}
+
+/// One page per real GPU found at start (virtual and display-only devices
+/// are listed on the overview); a single "Graphics" page when there is one
+/// or none.
+fn pages(root: &SysRoot) -> Vec<Box<dyn ResourcePage>> {
+    let cards: Vec<_> = GpuCollector::new(root)
+        .map(|c| c.cards())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.kind.is_gpu())
+        .collect();
+    if cards.len() < 2 {
+        return vec![page()];
+    }
+    cards
+        .iter()
+        .enumerate()
+        .map(|(i, card)| {
+            // The first keeps the plain id, so a saved start page still works.
+            let id: &'static str = if i == 0 {
+                "gpu"
+            } else {
+                Box::leak(format!("gpu-{i}").into_boxed_str())
+            };
+            let page: Box<dyn ResourcePage> = Box::new(GpuPage::new(
+                id,
+                short_name(&card.name),
+                Some(card.id.clone()),
+                i == 0,
+            ));
+            page
+        })
+        .collect()
 }
 
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: Some(pages),
 };
 
+/// A card's name without its maker's words: "RTX 4060 Laptop GPU",
+/// "Radeon RX 7800 XT", "UHD Graphics 770".
+pub fn short_name(name: &str) -> String {
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    while words
+        .first()
+        .is_some_and(|w| matches!(*w, "NVIDIA" | "AMD" | "Intel" | "GeForce" | "Corporation"))
+        && words.len() > 2
+    {
+        words.remove(0);
+    }
+    words.join(" ")
+}
+
+pub fn engine_name(class: &EngineClass) -> String {
+    match class {
+        EngineClass::Render3d => String::from("3D"),
+        EngineClass::Compute => String::from("Compute"),
+        EngineClass::Video => String::from("Video"),
+        EngineClass::VideoDecode => String::from("Video decode"),
+        EngineClass::VideoEncode => String::from("Video encode"),
+        EngineClass::VideoEnhance => String::from("Video enhance"),
+        EngineClass::Copy => String::from("Copy"),
+        EngineClass::Other(name) => name.clone(),
+    }
+}
+
+/// The kind of card, for its badge and the overview.
+pub fn kind_label(kind: GpuKind) -> String {
+    match kind {
+        GpuKind::Discrete => String::from("Discrete"),
+        GpuKind::Integrated => String::from("Integrated"),
+        GpuKind::Virtual => String::from("Virtual"),
+        GpuKind::DisplayOnly => String::from("Display only"),
+    }
+}
+
+/// The load, or why it is not known.
+pub fn load_text(load: Result<f32, Missing>) -> String {
+    match load {
+        Ok(load) => format::percent(load),
+        Err(Missing::Measuring) => "…".to_owned(),
+        Err(Missing::Asleep) => String::from("Asleep"),
+        Err(Missing::Resting) => String::from("Idle"),
+        Err(Missing::Resetting) => String::from("Resetting"),
+        Err(Missing::NeedsLibrary) => String::from("Needs NVML"),
+        Err(Missing::NeedsRestart) => String::from("Restart needed"),
+        Err(Missing::NeedsRoot) => String::from("Needs administrator rights"),
+        Err(Missing::NotSupported) => String::from("Not reported by this driver"),
+    }
+}
+
+/// The longer explanation of a missing load, for the state panel.
+fn missing_text(missing: Missing) -> Option<(String, String)> {
+    let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+    match missing {
+        Missing::Asleep => pair(
+            "Asleep, saving power",
+            "Corewatch does not wake it. Live values return when an app uses it.",
+        ),
+        Missing::Resting => pair(
+            "Idle, left alone so it can sleep",
+            "Reading the card keeps it awake, so it is not read while it is idle.",
+        ),
+        Missing::Resetting => pair(
+            "The card is resetting",
+            "Values return when the driver has it back.",
+        ),
+        Missing::NeedsLibrary => pair(
+            "NVIDIA's management library (NVML) is missing",
+            "It comes with NVIDIA's driver; in Flatpak, with the NVIDIA GL extension.",
+        ),
+        Missing::NeedsRestart => pair(
+            "Restart needed after a driver update",
+            "The new NVIDIA driver is installed but the old one still runs.",
+        ),
+        _ => None,
+    }
+}
+
 struct GpuPage {
-    sensors: SensorGroup,
+    id: &'static str,
+    title: String,
+    /// The card this page shows; `None`: the first real GPU.
+    card: Option<String>,
     root: gtk::Widget,
-    gpus_box: gtk::Box,
-    /// One block per card, in sample order. Cards are found once at start,
-    /// so the blocks are built once.
-    blocks: RefCell<Vec<(String, GpuBlock)>>,
+    sensors: Option<SensorGroup>,
+    view: CardView,
+    /// When the card was last seen awake, for the sleeping state.
+    last_awake: Cell<Option<Instant>>,
+    /// Since when the card has been slowing down, for the warning.
+    slowing_since: Cell<Option<Instant>>,
 }
 
 impl GpuPage {
-    fn new() -> Self {
-        let view = view::GpuView::new();
-        let ui = view.imp();
+    fn new(id: &'static str, title: String, card: Option<String>, sensors: bool) -> Self {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .css_classes(["cw-page"])
+            .build();
+        let view = CardView::new(&content);
+        let sensors = sensors.then(|| {
+            let group = adw::PreferencesGroup::builder()
+                .title("Sensors")
+                .visible(false)
+                .build();
+            content.append(&group);
+            SensorGroup::new(group, Home::Gpu)
+        });
+        let clamp = adw::Clamp::builder()
+            .maximum_size(1000)
+            .child(&content)
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&clamp)
+            .build();
+        // The processes on the card need the process list scanned.
+        scroll.connect_map(|_| super::processes::watch(true));
+        scroll.connect_unmap(|_| super::processes::watch(false));
         Self {
-            gpus_box: ui.gpus_box.get(),
-            blocks: RefCell::default(),
-            sensors: SensorGroup::new(ui.sensors_group.get(), Home::Gpu),
-            root: view.upcast(),
+            id,
+            title,
+            card,
+            root: scroll.upcast(),
+            sensors,
+            view,
+            last_awake: Cell::new(None),
+            slowing_since: Cell::new(None),
+        }
+    }
+
+    fn device<'a>(&self, gpu: &'a GpuSample) -> Option<&'a GpuDevice> {
+        match &self.card {
+            Some(id) => gpu.devices.iter().find(|d| &d.info.id == id),
+            None => gpu.gpus().next().or(gpu.devices.first()),
         }
     }
 }
 
 impl ResourcePage for GpuPage {
     fn id(&self) -> &'static str {
-        "gpu"
+        self.id
     }
 
     fn title(&self) -> String {
-        String::from("Graphics")
+        self.title.clone()
     }
 
     fn icon_name(&self) -> &'static str {
@@ -67,27 +233,39 @@ impl ResourcePage for GpuPage {
     }
 
     fn update(&self, snapshot: &Snapshot) {
-        self.sensors.update(snapshot.sensors.as_ref());
+        if let Some(sensors) = &self.sensors {
+            sensors.update(snapshot.sensors.as_ref());
+        }
         let Some(gpu) = &snapshot.gpu else { return };
-        let mut blocks = self.blocks.borrow_mut();
-        let same = blocks.len() == gpu.devices.len()
-            && blocks
-                .iter()
-                .zip(&gpu.devices)
-                .all(|((id, _), d)| id == &d.info.id);
-        if !same {
-            for (_, block) in blocks.drain(..) {
-                self.gpus_box.remove(&block.container);
-            }
-            for device in &gpu.devices {
-                let block = GpuBlock::new(device);
-                self.gpus_box.append(&block.container);
-                blocks.push((device.info.id.clone(), block));
-            }
+        let Some(device) = self.device(gpu) else {
+            self.view.gone();
+            return;
+        };
+        let now = Instant::now();
+        if !device.asleep {
+            self.last_awake.set(Some(now));
         }
-        for ((_, block), device) in blocks.iter().zip(&gpu.devices) {
-            block.update(device);
+        let slowing = device.throttle.as_ref().is_some_and(|t| {
+            t.iter().any(|r| {
+                matches!(
+                    r,
+                    Throttle::Thermal | Throttle::PowerLimit | Throttle::Hardware
+                )
+            })
+        });
+        if !slowing {
+            self.slowing_since.set(None);
+        } else if self.slowing_since.get().is_none() {
+            self.slowing_since.set(Some(now));
         }
+        let processes = processes_on(snapshot, &device.info.id);
+        self.view.update(
+            device,
+            &processes,
+            snapshot.processes.as_ref().map(|p| p.gpu_access),
+            self.last_awake.get(),
+            self.slowing_since.get(),
+        );
     }
 
     fn has_data(&self, snapshot: &Snapshot) -> bool {
@@ -96,297 +274,964 @@ impl ResourcePage for GpuPage {
 
     fn summary(&self, snapshot: &Snapshot) -> Option<String> {
         let gpu = snapshot.gpu.as_ref()?;
-        if let Some(usage) = gpu.max_usage() {
-            return Some(format::percent(usage));
-        }
-        let first = gpu.gpus().next().or(gpu.devices.first())?;
-        if first.asleep {
-            return Some(String::from("Asleep"));
-        }
-        first.freq_mhz.map(mhz)
+        let device = self.device(gpu)?;
+        Some(
+            match (
+                device.load,
+                own_load(&processes_on(snapshot, &device.info.id)),
+            ) {
+                (Ok(load), _) => format::percent(load),
+                (Err(Missing::NotSupported), Some(load)) => format::percent(load),
+                (Err(Missing::Asleep), _) => String::from("Asleep"),
+                (Err(Missing::Resting), _) => String::from("Idle"),
+                _ => device.freq_mhz.map(mhz).unwrap_or_else(|| "—".to_owned()),
+            },
+        )
     }
 }
 
-/// Heading, graph and value rows of one card. Rows the driver has no value
-/// for stay hidden.
-struct GpuBlock {
-    container: gtk::Box,
-    /// The card's name; NVML can give a better one after the first tick.
-    title: gtk::Label,
-    graph: Graph,
-    status: adw::ActionRow,
-    usage: adw::ActionRow,
-    clock: adw::ActionRow,
-    mem_clock: adw::ActionRow,
-    vram: adw::ActionRow,
-    vram_bar: gtk::LevelBar,
-    gtt: adw::ActionRow,
-    memory_busy: adw::ActionRow,
-    engines: adw::ActionRow,
-    temp: adw::ActionRow,
-    power: adw::ActionRow,
-    fan: adw::ActionRow,
-    voltage: adw::ActionRow,
-    throttle: adw::ActionRow,
-    pcie: adw::ActionRow,
-    driver: adw::ActionRow,
-    firmware: adw::ActionRow,
-    board: adw::ActionRow,
+/// One process on this card.
+struct OnCard {
+    pid: u32,
+    name: String,
+    usage: CardUsage,
 }
 
-impl GpuBlock {
-    fn new(device: &GpuDevice) -> Self {
+/// The processes on card `id`: from their DRM files (the user's own) and
+/// NVML (everyone's, NVIDIA's driver). A process both report keeps the
+/// busier reading.
+fn processes_on(snapshot: &Snapshot, id: &str) -> Vec<OnCard> {
+    let names: HashMap<u32, &str> = snapshot
+        .processes
+        .as_ref()
+        .map(|p| p.processes.iter().map(|i| (i.pid, &*i.name)).collect())
+        .unwrap_or_default();
+    let mut list: Vec<OnCard> = Vec::new();
+    let mut add = |pid: u32, usage: &CardUsage| {
+        if usage.card.as_deref() != Some(id) {
+            return;
+        }
+        match list.iter_mut().find(|p| p.pid == pid) {
+            Some(p) if p.usage.busy() >= usage.busy() => {
+                p.usage.memory = p.usage.memory.or(usage.memory);
+            }
+            Some(p) => p.usage = usage.clone(),
+            None => list.push(OnCard {
+                pid,
+                name: names
+                    .get(&pid)
+                    .map_or_else(|| pid.to_string(), |n| n.to_string()),
+                usage: usage.clone(),
+            }),
+        }
+    };
+    if let Some(p) = &snapshot.processes {
+        for info in p.processes.iter() {
+            for usage in &info.gpu_cards {
+                add(info.pid, usage);
+            }
+        }
+    }
+    if let Some(g) = &snapshot.gpu {
+        for (pid, usage) in &g.processes {
+            add(*pid, usage);
+        }
+    }
+    list.retain(|p| p.usage.busy() > 0.0 || p.usage.memory.is_some_and(|m| m > 0));
+    list.sort_by(|a, b| {
+        b.usage
+            .busy()
+            .total_cmp(&a.usage.busy())
+            .then(b.usage.memory.cmp(&a.usage.memory))
+    });
+    list
+}
+
+/// Busy share per kind of engine, summed over the processes.
+fn engines_of(processes: &[OnCard]) -> Vec<(EngineClass, f32)> {
+    let mut sum: Vec<(EngineClass, f32)> = Vec::new();
+    for p in processes {
+        for (class, share) in &p.usage.engines {
+            match sum.iter_mut().find(|(c, _)| c == class) {
+                Some((_, s)) => *s = (*s + share).min(1.0),
+                None => sum.push((class.clone(), *share)),
+            }
+        }
+    }
+    sum.sort_by(|a, b| a.0.cmp(&b.0));
+    sum
+}
+
+/// The card's load from what the processes did, for drivers without a
+/// load of their own (ARM): their busiest kind of engine.
+fn own_load(processes: &[OnCard]) -> Option<f32> {
+    let engines = engines_of(processes);
+    (!engines.is_empty()).then(|| engines.iter().map(|(_, s)| *s).fold(0.0, f32::max))
+}
+
+/// A row with a value on its right; hidden while there is none.
+#[derive(Clone)]
+struct ValueRow {
+    row: adw::ActionRow,
+    value: gtk::Label,
+}
+
+impl ValueRow {
+    fn new(group: &adw::PreferencesGroup, title: &str) -> Self {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .visible(false)
+            .build();
+        let value = gtk::Label::builder()
+            .selectable(true)
+            .xalign(1.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "numeric"])
+            .build();
+        row.add_suffix(&value);
+        group.add(&row);
+        Self { row, value }
+    }
+
+    /// The group the row is in.
+    fn group(&self) -> adw::PreferencesGroup {
+        self.row
+            .ancestor(adw::PreferencesGroup::static_type())
+            .and_downcast()
+            .unwrap_or_default()
+    }
+
+    fn set(&self, text: Option<String>) {
+        self.row.set_visible(text.is_some());
+        if let Some(text) = text {
+            if self.value.label() != text.as_str() {
+                self.value.set_label(&text);
+            }
+        }
+    }
+}
+
+/// A tile: caption, big value, small detail.
+struct Tile {
+    tile: gtk::Box,
+    value: gtk::Label,
+    detail: gtk::Label,
+}
+
+impl Tile {
+    fn new(flow: &gtk::FlowBox, caption: &str) -> Self {
+        let caption = gtk::Label::builder()
+            .label(caption)
+            .xalign(0.0)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let value = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["cw-value", "numeric"])
+            .build();
+        let detail = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let tile = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .css_classes(["card", "cw-card"])
+            .build();
+        tile.append(&caption);
+        tile.append(&value);
+        tile.append(&detail);
+        flow.append(&tile);
+        Self {
+            tile,
+            value,
+            detail,
+        }
+    }
+
+    /// Show or hide the tile with its place in the grid.
+    fn show(&self, visible: bool) {
+        show_in_flow(self.tile.upcast_ref(), visible);
+    }
+
+    fn set(&self, value: &str, detail: &str) {
+        self.show(true);
+        if self.value.label() != value {
+            self.value.set_label(value);
+        }
+        if self.detail.label() != detail {
+            self.detail.set_label(detail);
+        }
+        self.detail.set_visible(!detail.is_empty());
+    }
+}
+
+/// Every widget of a card's page.
+struct CardView {
+    warnings: gtk::Box,
+    warning_texts: RefCell<Vec<String>>,
+    title: gtk::Label,
+    badge: gtk::Label,
+    subtitle: gtk::Label,
+    state: adw::PreferencesGroup,
+    state_row: adw::ActionRow,
+    awake_rows: RefCell<Vec<adw::ActionRow>>,
+    monitored: gtk::Box,
+    load: Tile,
+    memory: Tile,
+    hottest: Tile,
+    power: Tile,
+    graph: Graph,
+    engines: adw::PreferencesGroup,
+    engine_rows: RefCell<Vec<(EngineClass, adw::ActionRow, gtk::LevelBar)>>,
+    vram: ValueRow,
+    gtt: ValueRow,
+    memory_busy: ValueRow,
+    clock: ValueRow,
+    mem_clock: ValueRow,
+    temps: adw::PreferencesGroup,
+    temp_rows: RefCell<Vec<(String, ValueRow)>>,
+    slowing: ValueRow,
+    power_now: ValueRow,
+    power_limit: ValueRow,
+    energy: ValueRow,
+    fans: ValueRow,
+    voltage: ValueRow,
+    perf_state: ValueRow,
+    pcie: ValueRow,
+    pcie_traffic: ValueRow,
+    processes: adw::PreferencesGroup,
+    process_rows: RefCell<Vec<adw::ActionRow>>,
+    specs: adw::ExpanderRow,
+    spec_rows: SpecRows,
+}
+
+struct SpecRows {
+    model: adw::ActionRow,
+    board: adw::ActionRow,
+    driver: adw::ActionRow,
+    firmware: adw::ActionRow,
+    gtt: adw::ActionRow,
+    pcie: adw::ActionRow,
+    ids: adw::ActionRow,
+    displays: adw::ActionRow,
+    power_range: adw::ActionRow,
+    fans: adw::ActionRow,
+    mig: adw::ActionRow,
+}
+
+impl CardView {
+    fn new(content: &gtk::Box) -> Self {
+        let warnings = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&warnings);
+
         let title = gtk::Label::builder()
-            .label(device.info.name.as_str())
             .xalign(0.0)
             .wrap(true)
             .selectable(true)
-            .css_classes(["heading"])
+            .css_classes(["title-2"])
             .build();
-        let driver = device
-            .info
-            .driver
-            .clone()
-            .unwrap_or_else(|| String::from("Unknown"));
-        let description = gtk::Label::builder()
-            .label(format::fmt(
-                // e.g. "Discrete · Driver amdgpu · 0000:01:00.0"
-                "{kind} · Driver {driver} · {id}",
-                &[
-                    ("kind", &kind_label(device.info.kind)),
-                    ("driver", &driver),
-                    ("id", &device.info.id),
-                ],
-            ))
+        let badge = gtk::Label::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["caption-heading", "cw-badge"])
+            .build();
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        heading.append(&title);
+        heading.append(&badge);
+        let subtitle = gtk::Label::builder()
             .xalign(0.0)
+            .wrap(true)
             .selectable(true)
-            .css_classes(["dim-label", "caption"])
+            .css_classes(["dim-label"])
             .build();
-        let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        header.append(&title);
-        header.append(&description);
+        let header = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        header.append(&heading);
+        header.append(&subtitle);
+        content.append(&header);
+
+        // Asleep, resting, kept awake: the card's state and why.
+        let state = adw::PreferencesGroup::builder().visible(false).build();
+        let state_row = adw::ActionRow::builder()
+            .title_lines(2)
+            .subtitle_lines(3)
+            .build();
+        state.add(&state_row);
+        content.append(&state);
+
+        // Everything below is for cards that are monitored at all.
+        let monitored = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        content.append(&monitored);
+        let flow = || {
+            gtk::FlowBox::builder()
+                .homogeneous(true)
+                .min_children_per_line(1)
+                .max_children_per_line(4)
+                .column_spacing(12)
+                .row_spacing(12)
+                .selection_mode(gtk::SelectionMode::None)
+                .build()
+        };
+        let tiles = flow();
+        tiles.set_min_children_per_line(2);
+        let load = Tile::new(&tiles, "Load");
+        let memory = Tile::new(&tiles, "Video memory");
+        let hottest = Tile::new(&tiles, "Temperature");
+        let power = Tile::new(&tiles, "Power");
+        monitored.append(&tiles);
 
         let graph = Graph::new(140);
-        graph.update_property(&[gtk::accessible::Property::Label(&format::fmt(
-            "Load of {model}",
-            &[("model", &device.info.name)],
-        ))]);
+        monitored.append(&graph);
 
-        let rows = adw::PreferencesGroup::new();
-        let row = |title: &str| {
+        let engines = adw::PreferencesGroup::builder().title("Engines").build();
+        monitored.append(&engines);
+
+        let groups = flow();
+        groups.set_max_children_per_line(3);
+        let group = |title: &str| {
+            let g = adw::PreferencesGroup::builder().title(title).build();
+            groups.append(&g);
+            g
+        };
+        let mem_group = group("Memory and Clocks");
+        let vram = ValueRow::new(&mem_group, "Video memory");
+        let gtt = ValueRow::new(&mem_group, "Shared memory (GTT)");
+        let memory_busy = ValueRow::new(&mem_group, "Memory controller");
+        let clock = ValueRow::new(&mem_group, "Core clock");
+        let mem_clock = ValueRow::new(&mem_group, "Memory clock");
+        let temps = group("Temperatures");
+        let slowing = ValueRow::new(&temps, "Slowing down");
+        let power_group = group("Power and Fans");
+        let power_now = ValueRow::new(&power_group, "Power");
+        let power_limit = ValueRow::new(&power_group, "Power limit");
+        let energy = ValueRow::new(&power_group, "Energy used");
+        let fans = ValueRow::new(&power_group, "Fans");
+        let voltage = ValueRow::new(&power_group, "Core voltage");
+        let perf_state = ValueRow::new(&power_group, "Performance state");
+        let pcie = ValueRow::new(&power_group, "PCIe link");
+        let pcie_traffic = ValueRow::new(&power_group, "PCIe traffic");
+        monitored.append(&groups);
+
+        let processes = adw::PreferencesGroup::builder()
+            .title("Processes on This Card")
+            .build();
+        monitored.append(&processes);
+
+        let spec_group = adw::PreferencesGroup::new();
+        let specs = adw::ExpanderRow::builder().title("Specifications").build();
+        spec_group.add(&specs);
+        content.append(&spec_group);
+        let spec = |title: &str| {
             let row = adw::ActionRow::builder()
                 .title(title)
-                .subtitle("…")
                 .subtitle_selectable(true)
                 .visible(false)
+                .css_classes(["property"])
                 .build();
-            rows.add(&row);
+            specs.add_row(&row);
             row
         };
-        let status = row("Status");
-        status.set_subtitle("Asleep to save power; values show when it wakes");
-        let usage = row("Load");
-        let clock = row("Clock Speed");
-        let mem_clock = row("Memory Clock");
-        let vram = row("Memory (VRAM)");
-        let vram_bar = gtk::LevelBar::builder()
-            .width_request(120)
-            .valign(gtk::Align::Center)
-            .build();
-        vram.add_suffix(&vram_bar);
-        let gtt = row("Shared Memory (GTT)");
-        let memory_busy = row("Memory Controller");
-        let engines = row("Engines");
-        let temp = row("Temperature");
-        let power = row("Power");
-        let fan = row("Fan");
-        let voltage = row("Core Voltage");
-        let throttle = row("Slowing Down");
-        let pcie = row("PCIe Link");
-        let driver = row("Driver");
-        let firmware = row("VBIOS");
-        let board = row("Board");
+        let spec_rows = SpecRows {
+            model: spec("Model"),
+            board: spec("Board"),
+            driver: spec("Driver"),
+            firmware: spec("VBIOS"),
+            gtt: spec("Shared memory (GTT)"),
+            pcie: spec("PCIe link at most"),
+            ids: spec("PCI ID"),
+            displays: spec("Displays"),
+            power_range: spec("Power limit range"),
+            fans: spec("Fans"),
+            mig: spec("MIG instances"),
+        };
 
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        container.append(&header);
-        container.append(&graph);
-        container.append(&rows);
         Self {
-            container,
+            warnings,
+            warning_texts: RefCell::default(),
             title,
+            badge,
+            subtitle,
+            state,
+            state_row,
+            awake_rows: RefCell::default(),
+            monitored,
+            load,
+            memory,
+            hottest,
+            power,
             graph,
-            status,
-            usage,
-            clock,
-            mem_clock,
+            engines,
+            engine_rows: RefCell::default(),
             vram,
-            vram_bar,
             gtt,
             memory_busy,
-            engines,
-            temp,
-            power,
-            fan,
+            clock,
+            mem_clock,
+            temps,
+            temp_rows: RefCell::default(),
+            slowing,
+            power_now,
+            power_limit,
+            energy,
+            fans,
             voltage,
-            throttle,
+            perf_state,
             pcie,
-            driver,
-            firmware,
-            board,
+            pcie_traffic,
+            processes,
+            process_rows: RefCell::default(),
+            specs,
+            spec_rows,
         }
     }
 
-    fn update(&self, d: &GpuDevice) {
-        if self.title.label() != d.info.name.as_str() {
-            self.title.set_label(&d.info.name);
+    /// The card is gone (unplugged, driver unloaded).
+    fn gone(&self) {
+        self.state.set_visible(true);
+        self.state_row.set_title("This card is no longer connected");
+        self.state_row
+            .set_subtitle("It shows here again when it comes back.");
+        self.monitored.set_visible(false);
+    }
+
+    fn update(
+        &self,
+        d: &GpuDevice,
+        processes: &[OnCard],
+        access: Option<GpuAccess>,
+        last_awake: Option<Instant>,
+        slowing_since: Option<Instant>,
+    ) {
+        let info = &d.info;
+        if self.title.label() != info.name.as_str() {
+            self.title.set_label(&info.name);
             self.graph
                 .update_property(&[gtk::accessible::Property::Label(&format::fmt(
                     "Load of {model}",
-                    &[("model", &d.info.name)],
+                    &[("model", &info.name)],
                 ))]);
         }
-        // Load when the driver reports it; nouveau and older Intel chips
-        // without RC6 report only the clock, so the graph shows the clock's
-        // share of its maximum there.
+        self.badge.set_label(&kind_label(info.kind));
+        let mut sub: Vec<String> = Vec::new();
+        if let Some(board) = &info.board_vendor {
+            sub.push(board.clone());
+        }
+        if let Some(driver) = &info.driver {
+            sub.push(driver.clone());
+        }
+        if let Some(link) = d.pcie {
+            sub.push(link_text(link));
+        }
+        self.subtitle.set_label(&sub.join(" · "));
+        self.update_specs(info);
+
+        if !info.kind.is_gpu() {
+            self.state.set_visible(true);
+            self.state_row.set_title("No monitoring data");
+            self.state_row.set_subtitle(match info.kind {
+                GpuKind::Virtual => "A virtual machine's graphics; its host has the real card.",
+                _ => "This device only drives displays.",
+            });
+            self.monitored.set_visible(false);
+            return;
+        }
+        // Asleep, resting, resetting, no NVML: nothing to read, only why.
+        let explained = d.load.err().and_then(missing_text).is_some();
+        self.monitored.set_visible(!explained);
+        self.update_warnings(d, slowing_since);
+        self.update_state(d, processes, last_awake);
+        if explained {
+            return;
+        }
+
+        // The load: the card's own, else the processes' (ARM).
+        let own = own_load(processes);
+        let (load, load_detail) = match (d.load, own) {
+            (Ok(load), _) => (Some(load), String::new()),
+            (Err(Missing::NotSupported), Some(load)) => {
+                (Some(load), String::from("From your own processes"))
+            }
+            (Err(missing), _) => (None, load_text(Err(missing))),
+        };
+        self.load.set(
+            &load.map_or_else(|| "—".to_owned(), format::percent),
+            &load_detail,
+        );
         let graph_value = match d.load {
             _ if d.asleep => Some(0.0),
             Err(Missing::Resting) => Some(0.0),
-            Ok(load) => Some(load),
             Err(Missing::Measuring) => None,
-            Err(_) => d.freq_fraction(),
+            _ => load.or_else(|| d.freq_fraction()),
         };
         if let Some(value) = graph_value {
             self.graph.push(value);
         }
-        self.status.set_visible(d.asleep);
 
-        set(
-            &self.usage,
-            (!d.asleep && d.info.kind.is_gpu()).then(|| load_text(d.load)),
-        );
-        set(&self.clock, pair(d.freq_mhz, d.max_freq_mhz, mhz));
-        set(
-            &self.mem_clock,
-            pair(d.mem_freq_mhz, d.mem_max_freq_mhz, mhz),
-        );
-        let vram = match (d.vram_used, d.vram_total) {
-            (Some(used), Some(total)) => Some(format::fmt(
-                "{used} of {total}",
+        // Memory: video memory, else what an integrated card shares.
+        let gtt_total = info.specs.as_ref().and_then(|s| s.gtt_total);
+        match (d.vram_used, d.vram_total, d.gtt_used) {
+            (Some(used), total, gtt) if info.kind == GpuKind::Discrete || gtt.is_none() => {
+                self.memory.set(
+                    &format::size(used),
+                    &total.map_or_else(String::new, |t| of(format::size(t))),
+                )
+            }
+            (_, _, Some(gtt)) => self.memory.set(
+                &format::size(gtt),
+                &gtt_total.map_or_else(|| String::from("Shared memory"), |t| of(format::size(t))),
+            ),
+            // Never reported (Intel's integrated graphics share memory and
+            // say nothing of it): no tile.
+            _ => self.memory.show(false),
+        }
+        match d.hottest() {
+            Some(t) => self.hottest.set(
+                &format::celsius(t.celsius),
                 &[
-                    ("used", &format::size(used)),
-                    ("total", &format::size(total)),
-                ],
-            )),
+                    sensor_name(&t.label),
+                    t.crit
+                        .map(|c| format::fmt("limit {limit}", &[("limit", &format::celsius(c))])),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", "),
+            ),
+            None => self.hottest.show(false),
+        }
+        match (d.power_w, d.power_needs_root) {
+            (Some(w), _) => self.power.set(
+                &watts(w),
+                &d.power_cap_w.map_or_else(String::new, |c| of(watts(c))),
+            ),
+            (None, true) => self.power.set("—", "Needs administrator rights"),
+            (None, false) => self.power.show(false),
+        }
+
+        self.update_engines(d, processes);
+        self.vram.set(match (d.vram_used, d.vram_total) {
+            (Some(used), Some(total)) => Some(used_of(used, total)),
+            (Some(used), None) => Some(format::size(used)),
+            _ => None,
+        });
+        self.gtt.set(d.gtt_used.map(|used| match gtt_total {
+            Some(total) => used_of(used, total),
+            None => format::size(used),
+        }));
+        self.memory_busy.set(d.memory_busy.map(format::percent));
+        self.clock.set(pair(d.freq_mhz, d.max_freq_mhz, mhz));
+        self.mem_clock
+            .set(pair(d.mem_freq_mhz, d.mem_max_freq_mhz, mhz));
+        self.update_temps(&d.temps);
+        self.slowing.set(d.throttle.as_deref().map(throttle_text));
+        self.power_now.set(match (d.power_w, d.power_needs_root) {
+            (Some(w), _) => Some(watts(w)),
+            (None, true) => Some(String::from("Needs administrator rights")),
+            (None, false) => None,
+        });
+        self.power_limit.set(d.power_cap_w.map(|cap| {
+            match info.specs.as_ref().and_then(|s| s.power_limit_range) {
+                Some((min, max)) => format::fmt(
+                    // a power limit and the range it can be set in
+                    "{cap} ({min} to {max})",
+                    &[
+                        ("cap", &watts(cap)),
+                        ("min", &watts(min)),
+                        ("max", &watts(max)),
+                    ],
+                ),
+                None => watts(cap),
+            }
+        }));
+        self.energy.set(
+            d.energy_j
+                .map(|j| format::fmt("{kwh} kWh", &[("kwh", &format!("{:.3}", j / 3.6e6))])),
+        );
+        self.fans.set(fans_text(d));
+        self.voltage.set(d.voltage_mv.map(|mv| {
+            format::fmt(
+                "{volts} V",
+                &[("volts", &format!("{:.3}", mv as f32 / 1000.0))],
+            )
+        }));
+        self.perf_state
+            .set(d.perf_state.map(|p| format::fmt("P{p}", &[("p", &p)])));
+        self.pcie.set(d.pcie.map(|now| {
+            match info.specs.as_ref().and_then(|s| s.pcie_max) {
+                Some(max) if max != now => format::fmt(
+                    // the link now and at most, e.g. "Gen 3 x8 of Gen 4 x16"
+                    "{now} of {max}",
+                    &[("now", &link_text(now)), ("max", &link_text(max))],
+                ),
+                _ => link_text(now),
+            }
+        }));
+        self.pcie_traffic.set(d.pcie_rx_tx.map(|(rx, tx)| {
+            format::fmt(
+                "In {rx} · Out {tx}",
+                &[("rx", &format::speed(rx)), ("tx", &format::speed(tx))],
+            )
+        }));
+        self.update_processes(processes, access, info);
+        show_group_with_rows(
+            &self.vram.group(),
+            &[
+                &self.vram,
+                &self.gtt,
+                &self.memory_busy,
+                &self.clock,
+                &self.mem_clock,
+            ],
+        );
+        let temps = self.temp_rows.borrow();
+        let mut temp_rows: Vec<&ValueRow> = temps.iter().map(|(_, r)| r).collect();
+        temp_rows.push(&self.slowing);
+        show_group_with_rows(&self.temps, &temp_rows);
+        show_group_with_rows(
+            &self.power_now.group(),
+            &[
+                &self.power_now,
+                &self.power_limit,
+                &self.energy,
+                &self.fans,
+                &self.voltage,
+                &self.perf_state,
+                &self.pcie,
+                &self.pcie_traffic,
+            ],
+        );
+    }
+
+    /// Warnings at the top: a sensor close to its limit, video memory
+    /// almost full, a long slowdown.
+    fn update_warnings(&self, d: &GpuDevice, slowing_since: Option<Instant>) {
+        let mut texts: Vec<String> = Vec::new();
+        if let Some(t) = d.hottest() {
+            if let Some(crit) = t.crit.filter(|c| t.celsius >= c - NEAR_LIMIT_C) {
+                texts.push(format::fmt(
+                    "{sensor} temperature is {temp}, {left} below its limit",
+                    &[
+                        (
+                            "sensor",
+                            &sensor_name(&t.label).unwrap_or_else(|| String::from("The")),
+                        ),
+                        ("temp", &format::celsius(t.celsius)),
+                        ("left", &format::celsius((crit - t.celsius).max(0.0))),
+                    ],
+                ));
+            }
+        }
+        if d.vram_fraction().is_some_and(|f| f >= VRAM_ALMOST_FULL) {
+            texts.push(format::fmt(
+                "Video memory is almost full: {used}",
+                &[(
+                    "used",
+                    &used_of(d.vram_used.unwrap_or(0), d.vram_total.unwrap_or(0)),
+                )],
+            ));
+        }
+        if let (Some(since), Some(reasons)) = (slowing_since, &d.throttle) {
+            let secs = since.elapsed().as_secs();
+            if Duration::from_secs(secs) >= LONG_SLOWDOWN {
+                texts.push(format::fmt(
+                    "Slowed down for {minutes} min: {why}",
+                    &[
+                        ("minutes", &(secs / 60).max(1)),
+                        ("why", &throttle_text(reasons)),
+                    ],
+                ));
+            }
+        }
+        if *self.warning_texts.borrow() == texts {
+            return;
+        }
+        while let Some(child) = self.warnings.first_child() {
+            self.warnings.remove(&child);
+        }
+        for text in &texts {
+            let banner = adw::Banner::builder().title(text).revealed(true).build();
+            self.warnings.append(&banner);
+        }
+        *self.warning_texts.borrow_mut() = texts;
+    }
+
+    /// Asleep, resting, or awake and kept awake by apps.
+    fn update_state(&self, d: &GpuDevice, processes: &[OnCard], last_awake: Option<Instant>) {
+        for row in self.awake_rows.borrow_mut().drain(..) {
+            self.state.remove(&row);
+        }
+        if let Some((title, mut subtitle)) = d.load.err().and_then(missing_text) {
+            if d.asleep {
+                if let Some(when) = last_awake {
+                    subtitle = format::fmt(
+                        "{text} Last awake {when} ago.",
+                        &[("text", &subtitle), ("when", &ago(when.elapsed()))],
+                    );
+                }
+            }
+            self.state.set_visible(true);
+            self.state_row.set_title(&title);
+            self.state_row.set_subtitle(&subtitle);
+            return;
+        }
+        // A discrete card that could sleep: say what keeps it awake.
+        let can_sleep = d.info.kind == GpuKind::Discrete && d.info.sleeps_when_idle;
+        let users: Vec<&OnCard> = processes.iter().take(8).collect();
+        if !can_sleep || (users.is_empty() && d.info.displays.is_empty()) {
+            self.state.set_visible(false);
+            return;
+        }
+        self.state.set_visible(true);
+        let mut why: Vec<String> = Vec::new();
+        if !users.is_empty() {
+            why.push(format::fmt(
+                format::plural(users.len(), "{n} app", "{n} apps"),
+                &[("n", &users.len())],
+            ));
+        }
+        if !d.info.displays.is_empty() {
+            why.push(format::fmt(
+                "a display ({displays})",
+                &[("displays", &d.info.displays.join(", "))],
+            ));
+        }
+        self.state_row.set_title(&format::fmt(
+            "Awake, kept awake by {why}",
+            &[("why", &why.join(" and "))],
+        ));
+        self.state_row
+            .set_subtitle("When they let go of it, the card can sleep and save power.");
+        let mut rows = self.awake_rows.borrow_mut();
+        for p in users {
+            let row = adw::ActionRow::builder()
+                .title(p.name.as_str())
+                .subtitle(process_line(p))
+                .build();
+            self.state.add(&row);
+            rows.push(row);
+        }
+    }
+
+    /// One bar per kind of engine: the card's own figures where it has
+    /// them (NVIDIA), else the sum of the processes'.
+    fn update_engines(&self, d: &GpuDevice, processes: &[OnCard]) {
+        let (engines, from_processes) = if d.engines.is_empty() {
+            (engines_of(processes), true)
+        } else {
+            (d.engines.clone(), false)
+        };
+        self.engines.set_visible(!engines.is_empty());
+        self.engines.set_description(from_processes.then_some(
+            "From your own processes; other users' work counts only in the total load.",
+        ));
+        let mut rows = self.engine_rows.borrow_mut();
+        let same = rows.len() == engines.len()
+            && rows.iter().zip(&engines).all(|((c, _, _), (e, _))| c == e);
+        if !same {
+            for (_, row, _) in rows.drain(..) {
+                self.engines.remove(&row);
+            }
+            for (class, _) in &engines {
+                let row = adw::ActionRow::builder().title(engine_name(class)).build();
+                let bar = gtk::LevelBar::builder()
+                    .width_request(160)
+                    .valign(gtk::Align::Center)
+                    .build();
+                row.add_suffix(&bar);
+                self.engines.add(&row);
+                rows.push((class.clone(), row, bar));
+            }
+        }
+        for ((_, row, bar), (_, share)) in rows.iter().zip(&engines) {
+            bar.set_value(f64::from(*share));
+            row.set_subtitle(&format::percent(*share));
+        }
+    }
+
+    fn update_temps(&self, temps: &[Temp]) {
+        let mut rows = self.temp_rows.borrow_mut();
+        let same = rows.len() == temps.len()
+            && rows
+                .iter()
+                .zip(temps)
+                .all(|((label, _), t)| *label == t.label);
+        if !same {
+            for (_, row) in rows.drain(..) {
+                self.temps.remove(&row.row);
+            }
+            // The "Slowing down" row stays last.
+            self.temps.remove(&self.slowing.row);
+            for t in temps {
+                let title = sensor_name(&t.label).unwrap_or_else(|| String::from("Temperature"));
+                rows.push((t.label.clone(), ValueRow::new(&self.temps, &title)));
+            }
+            self.temps.add(&self.slowing.row);
+        }
+        for ((_, row), t) in rows.iter().zip(temps) {
+            let value = format::celsius(t.celsius);
+            row.set(Some(match t.crit {
+                Some(crit) => format::fmt(
+                    // a temperature and where the card slows down
+                    "{value} / {limit}",
+                    &[("value", &value), ("limit", &format::celsius(crit))],
+                ),
+                None => value,
+            }));
+        }
+    }
+
+    fn update_processes(&self, processes: &[OnCard], access: Option<GpuAccess>, info: &GpuInfo) {
+        let mut rows = self.process_rows.borrow_mut();
+        for row in rows.drain(..) {
+            self.processes.remove(&row);
+        }
+        for p in processes.iter().take(10) {
+            let row = adw::ActionRow::builder()
+                .title(p.name.as_str())
+                .subtitle(process_line(p))
+                .build();
+            let busy = gtk::Label::builder()
+                .label(format::percent(p.usage.busy()))
+                .css_classes(["numeric"])
+                .build();
+            row.add_suffix(&busy);
+            self.processes.add(&row);
+            rows.push(row);
+        }
+        // NVML sees everyone's processes; DRM files only the user's own.
+        let nvidia = info.driver.as_deref() == Some("nvidia");
+        let note = match access {
+            _ if nvidia => None,
+            Some(GpuAccess::None) => {
+                Some("Inside Flatpak the processes' graphics use cannot be read.")
+            }
+            Some(GpuAccess::Own) => {
+                Some("Other users' processes are not shown without administrator rights.")
+            }
             _ => None,
         };
-        set(&self.vram, vram);
-        self.vram_bar
-            .set_value(f64::from(d.vram_fraction().unwrap_or(0.0)));
+        self.processes.set_description(note);
+        if rows.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("No process uses this card now")
+                .build();
+            self.processes.add(&row);
+            rows.push(row);
+        }
+    }
+
+    fn update_specs(&self, info: &GpuInfo) {
+        let r = &self.spec_rows;
+        let specs = info.specs.as_ref();
+        let set = |row: &adw::ActionRow, text: Option<String>| {
+            row.set_visible(text.is_some());
+            if let Some(text) = text {
+                if row.subtitle().as_deref() != Some(text.as_str()) {
+                    row.set_subtitle(&text);
+                }
+            }
+        };
+        set(&r.model, Some(info.name.clone()));
+        set(&r.board, info.board_vendor.clone());
         set(
-            &self.gtt,
-            d.gtt_used.map(|used| {
-                let total = d.info.specs.as_ref().and_then(|s| s.gtt_total);
-                match total {
-                    Some(total) => format::fmt(
-                        "{used} of {total}",
-                        &[
-                            ("used", &format::size(used)),
-                            ("total", &format::size(total)),
-                        ],
+            &r.driver,
+            info.driver.as_ref().map(|driver| {
+                match specs.and_then(|s| s.driver_version.as_ref()) {
+                    Some(version) => format::fmt(
+                        "{driver}, {version}",
+                        &[("driver", driver), ("version", version)],
                     ),
-                    None => format::size(used),
+                    None => driver.clone(),
                 }
             }),
         );
-        set(&self.memory_busy, d.memory_busy.map(format::percent));
-        set(&self.engines, engines_text(&d.engines));
-        set(&self.temp, temps_text(&d.temps));
-        set(&self.power, power_text(d));
-        set(&self.fan, fans_text(d));
+        set(&r.firmware, specs.and_then(|s| s.firmware.clone()));
+        set(&r.gtt, specs.and_then(|s| s.gtt_total).map(format::size));
+        set(&r.pcie, specs.and_then(|s| s.pcie_max).map(link_text));
         set(
-            &self.voltage,
-            d.voltage_mv.map(|mv| {
+            &r.ids,
+            match (&info.pci_ids, &info.board_ids) {
+                (Some(ids), Some(board)) => Some(format::fmt(
+                    "{ids} (board {board})",
+                    &[("ids", ids), ("board", board)],
+                )),
+                (Some(ids), None) => Some(ids.clone()),
+                _ => None,
+            },
+        );
+        set(
+            &r.displays,
+            (!info.displays.is_empty()).then(|| info.displays.join(", ")),
+        );
+        set(
+            &r.power_range,
+            specs.and_then(|s| s.power_limit_range).map(|(min, max)| {
                 format::fmt(
-                    "{volts} V",
-                    &[("volts", &format!("{:.3}", mv as f32 / 1000.0))],
+                    "{min} to {max}",
+                    &[("min", &watts(min)), ("max", &watts(max))],
                 )
             }),
         );
-        set(&self.throttle, d.throttle.as_deref().map(throttle_text));
         set(
-            &self.pcie,
-            d.pcie.map(|now| {
-                let max = d.info.specs.as_ref().and_then(|s| s.pcie_max);
-                match max {
-                    Some(max) if max != now => format::fmt(
-                        // the link now and at most, e.g. "Gen 3 x8 of Gen 4 x16"
-                        "{now} of {max}",
-                        &[("now", &link_text(now)), ("max", &link_text(max))],
-                    ),
-                    _ => link_text(now),
-                }
-            }),
+            &r.fans,
+            specs
+                .and_then(|s| s.fan_count)
+                .filter(|n| *n > 0)
+                .map(|n| n.to_string()),
         );
-        set_specs(self, &d.info);
+        set(
+            &r.mig,
+            specs
+                .filter(|s| !s.mig_instances.is_empty())
+                .map(|s| s.mig_instances.join(", ")),
+        );
+        self.specs.set_subtitle(match specs {
+            None => "Read when the card is first seen awake",
+            Some(_) => "",
+        });
     }
 }
 
-/// The rows of what a card tells once: driver, VBIOS, board.
-fn set_specs(block: &GpuBlock, info: &GpuInfo) {
-    let specs = info.specs.as_ref();
-    set(
-        &block.driver,
-        info.driver.as_ref().map(
-            |driver| match specs.and_then(|s| s.driver_version.as_ref()) {
-                Some(version) => format::fmt(
-                    "{driver}, {version}",
-                    &[("driver", driver), ("version", version)],
-                ),
-                None => driver.clone(),
-            },
-        ),
-    );
-    set(&block.firmware, specs.and_then(|s| s.firmware.clone()));
-    let ids = [info.pci_ids.as_deref(), info.board_ids.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    set(
-        &block.board,
-        match (&info.board_vendor, ids.is_empty()) {
-            (Some(vendor), false) => Some(format::fmt(
-                "{vendor} · {ids}",
-                &[("vendor", vendor), ("ids", &ids)],
-            )),
-            (Some(vendor), true) => Some(vendor.clone()),
-            (None, false) => Some(ids),
-            (None, true) => None,
-        },
-    );
+/// Show or hide a widget in a flow box, with the box's child around it.
+fn show_in_flow(widget: &gtk::Widget, visible: bool) {
+    widget.set_visible(visible);
+    if let Some(child) = widget.parent() {
+        child.set_visible(visible);
+    }
 }
 
-/// "Edge 61 °C (limit 100 °C) · Junction 75 °C (limit 110 °C)".
-fn temps_text(temps: &[Temp]) -> Option<String> {
-    if temps.is_empty() {
-        return None;
+/// A group shows only with at least one row to show.
+fn show_group_with_rows(group: &adw::PreferencesGroup, rows: &[&ValueRow]) {
+    show_in_flow(group.upcast_ref(), rows.iter().any(|r| r.row.is_visible()));
+}
+
+/// How close to its limit a sensor gets before the page warns.
+const NEAR_LIMIT_C: f32 = 10.0;
+const VRAM_ALMOST_FULL: f32 = 0.95;
+const LONG_SLOWDOWN: Duration = Duration::from_secs(60);
+
+/// "3D 58% · 6.2 GB".
+fn process_line(p: &OnCard) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some((class, share)) = p
+        .usage
+        .engines
+        .iter()
+        .filter(|(_, s)| *s > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        parts.push(format::fmt(
+            "{engine} {share}",
+            &[
+                ("engine", &engine_name(class)),
+                ("share", &format::percent(*share)),
+            ],
+        ));
     }
-    let one = |t: &Temp| {
-        let value = format::celsius(t.celsius);
-        let value = match t.crit {
-            Some(crit) => format::fmt(
-                // a temperature and where the card slows down, e.g. "75 °C (limit 110 °C)"
-                "{value} (limit {limit})",
-                &[("value", &value), ("limit", &format::celsius(crit))],
-            ),
-            None => value,
-        };
-        match sensor_name(&t.label) {
-            Some(name) => format::fmt("{name} {value}", &[("name", &name), ("value", &value)]),
-            None => value,
-        }
-    };
-    Some(temps.iter().map(one).collect::<Vec<_>>().join(" · "))
+    if let Some(m) = p.usage.memory.filter(|m| *m > 0) {
+        parts.push(format::size(m));
+    }
+    parts.join(" · ")
 }
 
 /// The drivers' names of sensors, in words.
@@ -399,23 +1244,8 @@ fn sensor_name(label: &str) -> Option<String> {
         "pkg" => String::from("Package"),
         "mctrl" => String::from("Memory controller"),
         "pcie" => String::from("PCIe"),
+        "gpu-thermal" | "gpu_thermal" => String::from("GPU"),
         other => other.to_owned(),
-    })
-}
-
-fn power_text(d: &GpuDevice) -> Option<String> {
-    if d.power_needs_root {
-        return Some(String::from("Needs administrator rights"));
-    }
-    let now = pair(d.power_w, d.power_cap_w, watts)?;
-    let range = d.info.specs.as_ref().and_then(|s| s.power_limit_range);
-    Some(match range {
-        Some((min, max)) => format::fmt(
-            // power, its limit, and the range the limit can be set in
-            "{now} (limit can be {min} to {max})",
-            &[("now", &now), ("min", &watts(min)), ("max", &watts(max))],
-        ),
-        None => now,
     })
 }
 
@@ -434,38 +1264,6 @@ fn fans_text(d: &GpuDevice) -> Option<String> {
     Some(d.fans.iter().map(one).collect::<Vec<_>>().join(", "))
 }
 
-fn engines_text(engines: &[(EngineClass, f32)]) -> Option<String> {
-    if engines.is_empty() {
-        return None;
-    }
-    let list: Vec<String> = engines
-        .iter()
-        .map(|(class, share)| {
-            format::fmt(
-                "{engine} {share}",
-                &[
-                    ("engine", &engine_name(class)),
-                    ("share", &format::percent(*share)),
-                ],
-            )
-        })
-        .collect();
-    Some(list.join(" · "))
-}
-
-pub fn engine_name(class: &EngineClass) -> String {
-    match class {
-        EngineClass::Render3d => String::from("3D"),
-        EngineClass::Compute => String::from("Compute"),
-        EngineClass::Video => String::from("Video"),
-        EngineClass::VideoDecode => String::from("Video decode"),
-        EngineClass::VideoEncode => String::from("Video encode"),
-        EngineClass::VideoEnhance => String::from("Video enhance"),
-        EngineClass::Copy => String::from("Copy"),
-        EngineClass::Other(name) => name.clone(),
-    }
-}
-
 fn throttle_text(reasons: &[Throttle]) -> String {
     if reasons.is_empty() {
         return String::from("No");
@@ -473,13 +1271,18 @@ fn throttle_text(reasons: &[Throttle]) -> String {
     let words: Vec<String> = reasons
         .iter()
         .map(|r| match r {
-            Throttle::Thermal => String::from("Too hot"),
-            Throttle::PowerLimit => String::from("At its power limit"),
-            Throttle::Hardware => String::from("Hardware slowdown"),
-            Throttle::Other => String::from("Other limit"),
+            Throttle::Thermal => String::from("too hot"),
+            Throttle::PowerLimit => String::from("at its power limit"),
+            Throttle::Hardware => String::from("hardware slowdown"),
+            Throttle::Other => String::from("other limit"),
         })
         .collect();
-    words.join(", ")
+    let text = words.join(", ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
 }
 
 /// "Gen 4 x16".
@@ -490,37 +1293,36 @@ fn link_text(link: PcieLink) -> String {
     )
 }
 
-/// The load, or why it is not known.
-fn load_text(load: Result<f32, Missing>) -> String {
-    match load {
-        Ok(load) => format::percent(load),
-        Err(Missing::Measuring) => "…".to_owned(),
-        Err(Missing::Asleep) => String::from("Asleep"),
-        Err(Missing::Resting) => String::from("Idle, left alone so it can sleep"),
-        Err(Missing::Resetting) => String::from("The card is resetting"),
-        Err(Missing::NeedsLibrary) => String::from("Needs NVIDIA's management library (NVML)"),
-        Err(Missing::NeedsRestart) => String::from("Restart needed after a driver update"),
-        Err(Missing::NeedsRoot) => String::from("Needs administrator rights"),
-        Err(Missing::NotSupported) => String::from("Not reported by this driver"),
-    }
+/// "9.1 GB of 16 GB".
+fn used_of(used: u64, total: u64) -> String {
+    format::fmt(
+        "{used} of {total}",
+        &[
+            ("used", &format::size(used)),
+            ("total", &format::size(total)),
+        ],
+    )
 }
 
-fn kind_label(kind: GpuKind) -> String {
-    match kind {
-        GpuKind::Discrete => String::from("Discrete"),
-        GpuKind::Integrated => String::from("Integrated"),
-        GpuKind::Virtual => String::from("Virtual"),
-        GpuKind::DisplayOnly => String::from("Display only"),
-    }
+/// "of 16 GB", under a tile's value.
+fn of(total: String) -> String {
+    format::fmt("of {total}", &[("total", &total)])
 }
 
-/// Show `row` with `text`, or hide it when there is none.
-fn set(row: &adw::ActionRow, text: Option<String>) {
-    row.set_visible(text.is_some());
-    if let Some(text) = text {
-        if row.subtitle().as_deref() != Some(text.as_str()) {
-            row.set_subtitle(&text);
-        }
+/// "12 minutes", "40 seconds".
+fn ago(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 120 {
+        format::fmt(
+            format::plural(secs, "{n} second", "{n} seconds"),
+            &[("n", &secs)],
+        )
+    } else {
+        let minutes = secs / 60;
+        format::fmt(
+            format::plural(minutes, "{n} minute", "{n} minutes"),
+            &[("n", &minutes)],
+        )
     }
 }
 
@@ -550,52 +1352,19 @@ fn rpm(value: u32) -> String {
     crate::widgets::sensor_group::rpm(value)
 }
 
-/// The `CwGpuPage` template from `data/ui/stable/gpu-page.blp`.
-mod view {
-    use adw::subclass::prelude::*;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    mod imp {
-        use super::*;
-
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/gpu-page.ui")]
-        pub struct GpuView {
-            #[template_child]
-            pub sensors_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub gpus_box: TemplateChild<gtk::Box>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for GpuView {
-            const NAME: &'static str = "CwGpuPage";
-            type Type = super::GpuView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for GpuView {}
-        impl WidgetImpl for GpuView {}
-        impl BinImpl for GpuView {}
-    }
-
-    glib::wrapper! {
-        pub struct GpuView(ObjectSubclass<imp::GpuView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl GpuView {
-        pub fn new() -> Self {
-            glib::Object::builder().build()
-        }
+    #[test]
+    fn short_names_drop_the_makers_words() {
+        assert_eq!(
+            short_name("NVIDIA GeForce RTX 4060 Laptop GPU"),
+            "RTX 4060 Laptop GPU"
+        );
+        assert_eq!(short_name("AMD Radeon RX 7800 XT"), "Radeon RX 7800 XT");
+        assert_eq!(short_name("Intel UHD Graphics 770"), "UHD Graphics 770");
+        assert_eq!(short_name("Intel Graphics"), "Intel Graphics");
+        assert_eq!(short_name("Arm Mali (RK3588)"), "Arm Mali (RK3588)");
     }
 }

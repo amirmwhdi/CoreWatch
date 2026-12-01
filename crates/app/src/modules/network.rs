@@ -23,6 +23,7 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 /// The graph never zooms in further than this, so an idle link does not

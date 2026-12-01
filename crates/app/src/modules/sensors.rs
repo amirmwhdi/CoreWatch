@@ -22,6 +22,7 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 /// What makes two samples need the same widgets: each chip with the titles

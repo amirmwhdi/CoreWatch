@@ -115,6 +115,12 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
         sensitive: bind alerts_row.active;
       }
 
+      Adw.SwitchRow alert_gpu_row {
+        title: "Graphics Cards";
+        subtitle: "A card close to its temperature limit, its video memory almost full, or slowed down for a minute";
+        sensitive: bind alerts_row.active;
+      }
+
       Adw.SwitchRow background_row {
         title: "Keep Watching in the Background";
         subtitle: "Closing the window leaves Corewatch running to send alerts";

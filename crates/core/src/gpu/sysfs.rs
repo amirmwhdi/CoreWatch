@@ -62,6 +62,10 @@ pub struct Files {
     pub link: Option<PathBuf>,
     /// amdgpu hwmon `in1_label` is `vddnb`: only APUs have it.
     pub amd_apu: bool,
+    /// Off PCI (ARM): the devfreq folder with the clock in Hz.
+    pub devfreq: Option<PathBuf>,
+    /// Off PCI: thermal zones of the GPU (`/sys/class/thermal/thermal_zoneN`).
+    pub thermal_zones: Vec<PathBuf>,
 }
 
 pub enum ThrottleSource {
@@ -168,6 +172,98 @@ pub fn find_files(
     }
     files.link = pci.map(|pci| link_device(pci, vendor));
     files
+}
+
+/// A GPU off PCI (ARM): its clock from devfreq, its temperatures from the
+/// thermal zones named after it (`gpu-thermal`, `gpu0-thermal`).
+pub fn find_soc_files(root: &crate::SysRoot, dir: &Path, files: &mut Files) {
+    files.devfreq = first_child(&dir.join("devfreq"), "");
+    if let Ok(zones) = fs::read_dir(root.sys_path("class/thermal")) {
+        let mut found: Vec<PathBuf> = zones
+            .flatten()
+            .map(|e| e.path())
+            .filter(|zone| {
+                fs::read_to_string(zone.join("type"))
+                    .is_ok_and(|t| t.to_ascii_lowercase().contains("gpu"))
+            })
+            .collect();
+        found.sort();
+        files.thermal_zones = found;
+    }
+}
+
+/// A GPU's name from the device tree (`arm,mali-valhall-csf`), with the
+/// chip it is part of (`rockchip,rk3588-mali`): "Arm Mali (RK3588)".
+pub fn soc_name(dir: &Path, driver: Option<&str>) -> Option<String> {
+    let compatible = fs::read_to_string(dir.join("of_node/compatible")).ok()?;
+    let list: Vec<&str> = compatible.split('\0').filter(|s| !s.is_empty()).collect();
+    let family = list.iter().find_map(|c| {
+        let (maker, model) = c.split_once(',')?;
+        Some(match (maker, model) {
+            ("arm", m) if m.starts_with("mali") => "Arm Mali",
+            ("brcm", m) if m.contains("v3d") => "Broadcom VideoCore",
+            ("qcom", m) if m.starts_with("adreno") => "Qualcomm Adreno",
+            ("vivante", _) => "Vivante GPU",
+            ("img", _) => "Imagination PowerVR",
+            ("apple", _) => "Apple GPU",
+            _ => return None,
+        })
+    });
+    let family = family.map(str::to_owned).or_else(|| match driver? {
+        "panfrost" | "panthor" | "lima" | "tyr" => Some(String::from("Arm Mali")),
+        "v3d" => Some(String::from("Broadcom VideoCore")),
+        "msm" | "adreno" => Some(String::from("Qualcomm Adreno")),
+        "etnaviv" => Some(String::from("Vivante GPU")),
+        "powervr" => Some(String::from("Imagination PowerVR")),
+        _ => None,
+    })?;
+    // The chip: the model part of the first entry, up to its first dash
+    // (`rk3588` of `rockchip,rk3588-mali`), when it names one.
+    let chip = list
+        .first()
+        .and_then(|c| c.split_once(','))
+        .map(|(_, model)| model.split('-').next().unwrap_or(model))
+        .filter(|m| m.chars().any(|c| c.is_ascii_digit()) && !m.starts_with("mali"))
+        .map(str::to_ascii_uppercase);
+    Some(match chip {
+        Some(chip) => format!("{family} ({chip})"),
+        None => family,
+    })
+}
+
+/// A thermal zone's temperature and trip points: where it slows down
+/// (`passive`, `hot`) and where it shuts down (`critical`).
+fn read_zone(zone: &Path) -> Option<Temp> {
+    let read = |f: &str| fs::read_to_string(zone.join(f)).ok();
+    let millis: i64 = read("temp")?.trim().parse().ok()?;
+    let celsius = celsius(millis / 1000)? as f32;
+    let mut crit: Option<f32> = None;
+    let mut emergency: Option<f32> = None;
+    for i in 0..16 {
+        let Some(kind) = read(&format!("trip_point_{i}_type")) else {
+            break;
+        };
+        let Some(temp) = read(&format!("trip_point_{i}_temp"))
+            .and_then(|t| t.trim().parse::<i64>().ok())
+            .map(|mc| mc as f32 / 1000.0)
+            .filter(|c| *c > 0.0 && *c < 200.0)
+        else {
+            continue;
+        };
+        match kind.trim() {
+            "passive" | "hot" => crit = Some(crit.map_or(temp, |c| c.min(temp))),
+            "critical" => emergency = Some(temp),
+            _ => {}
+        }
+    }
+    Some(Temp {
+        label: read("type")
+            .map(|t| t.trim().to_owned())
+            .unwrap_or_default(),
+        celsius,
+        crit,
+        emergency,
+    })
 }
 
 /// The device whose PCIe link is the card's link to the machine. AMD and
@@ -285,14 +381,21 @@ pub fn read_files(f: &Files) -> Reading {
         // The measured clock is more precise than the level it sits at.
         freq_mhz: hz_to_mhz(&f.sclk_hz)
             .or(sclk_now)
-            .or_else(|| read_num(&f.act_mhz)),
+            .or_else(|| read_num(&f.act_mhz))
+            .or_else(|| hz_to_mhz(&f.devfreq.as_ref().map(|d| d.join("cur_freq")))),
         max_freq_mhz: sclk_max
             .or_else(|| read_num(&f.rp0_mhz))
             .or_else(|| read_num(&f.max_mhz))
+            .or_else(|| hz_to_mhz(&f.devfreq.as_ref().map(|d| d.join("max_freq"))))
             .filter(|m| *m > 0),
         mem_freq_mhz: hz_to_mhz(&f.mclk_hz).or(mclk_now),
         mem_max_freq_mhz: mclk_max.filter(|m| *m > 0),
-        temps: f.temps.iter().filter_map(|t| read_temp(t)).collect(),
+        temps: f
+            .temps
+            .iter()
+            .filter_map(|t| read_temp(t))
+            .chain(f.thermal_zones.iter().filter_map(|z| read_zone(z)))
+            .collect(),
         power_w: watts(&f.power),
         power_cap_w: watts(&f.power_cap).filter(|w| *w > 0.0),
         energy_j: read_num::<u64>(&f.energy).map(|uj| uj as f64 / 1e6),
@@ -450,6 +553,29 @@ mod tests {
         // The idle counter ran a little ahead of the clock.
         assert_eq!(load_from_idle(1010, second), Some(0.0));
         assert_eq!(load_from_idle(0, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn soc_gpu_names() {
+        let dir = std::env::temp_dir().join(format!("corewatch-soc-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("of_node")).unwrap();
+        let name = |compatible: &str, driver| {
+            std::fs::write(dir.join("of_node/compatible"), compatible).unwrap();
+            soc_name(&dir, Some(driver))
+        };
+        assert_eq!(
+            name("rockchip,rk3588-mali\0arm,mali-valhall-csf\0", "panthor").as_deref(),
+            Some("Arm Mali (RK3588)")
+        );
+        assert_eq!(
+            name("brcm,2712-v3d\0", "v3d").as_deref(),
+            Some("Broadcom VideoCore (2712)")
+        );
+        assert_eq!(
+            name("arm,mali-t860\0", "panfrost").as_deref(),
+            Some("Arm Mali")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

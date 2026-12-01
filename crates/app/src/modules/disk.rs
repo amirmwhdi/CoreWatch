@@ -26,6 +26,7 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 /// Filesystems above this share of used space get the warning colour.

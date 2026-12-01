@@ -37,3 +37,11 @@
   font-size: 1.6em;
   font-weight: 700;
 }
+
+/* The kind of a graphics card next to its name: Discrete, Integrated. */
+.cw-badge {
+  padding: 2px 10px;
+  border-radius: 99px;
+  background-color: alpha(var(--accent-bg-color), 0.15);
+  color: var(--accent-color);
+}

@@ -24,10 +24,14 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 struct OverviewPage {
     root: gtk::Widget,
+    /// Every graphics card, when there are several.
+    gpus: adw::PreferencesGroup,
+    gpu_rows: std::cell::RefCell<Vec<(String, adw::ActionRow, gtk::LevelBar, gtk::Label)>>,
     cpu: Card,
     memory: Card,
     gpu: Card,
@@ -42,6 +46,7 @@ impl OverviewPage {
     fn new() -> Self {
         let view = view::OverviewView::new();
         let cards = view.imp().cards.get();
+        let gpus = view.imp().gpus.get();
         let card = |page: &str, title: String, icon: &str| Card::new(&cards, page, &title, icon);
         Self {
             cpu: card("cpu", String::from("Processor"), "computer-symbolic"),
@@ -56,12 +61,78 @@ impl OverviewPage {
             ),
             pressure: card("cpu", String::from("Pressure"), "cw-pressure-symbolic"),
             battery: card("battery", String::from("Battery"), "battery-symbolic"),
+            gpus,
+            gpu_rows: std::cell::RefCell::default(),
             root: view.upcast(),
         }
     }
 }
 
 impl OverviewPage {
+    /// Every graphics card in one list, in the GPU collector's order
+    /// (discrete, integrated, virtual, display only), when there are
+    /// several: name, kind, load, memory and temperature.
+    fn update_gpus(&self, s: &Snapshot) {
+        let devices = s
+            .gpu
+            .as_ref()
+            .map(|g| g.devices.as_slice())
+            .unwrap_or_default();
+        self.gpus.set_visible(devices.len() > 1);
+        if devices.len() < 2 {
+            return;
+        }
+        let mut rows = self.gpu_rows.borrow_mut();
+        let same = rows.len() == devices.len()
+            && rows
+                .iter()
+                .zip(devices)
+                .all(|((id, ..), d)| *id == d.info.id);
+        if !same {
+            for (_, row, ..) in rows.drain(..) {
+                self.gpus.remove(&row);
+            }
+            for d in devices {
+                let row = adw::ActionRow::builder()
+                    .title(d.info.name.as_str())
+                    .build();
+                let bar = gtk::LevelBar::builder()
+                    .width_request(100)
+                    .valign(gtk::Align::Center)
+                    .build();
+                let value = gtk::Label::builder()
+                    .css_classes(["numeric", "dim-label"])
+                    .build();
+                row.add_suffix(&value);
+                row.add_suffix(&bar);
+                self.gpus.add(&row);
+                rows.push((d.info.id.clone(), row, bar, value));
+            }
+        }
+        for ((_, row, bar, value), d) in rows.iter().zip(devices) {
+            let kind = super::gpu::kind_label(d.info.kind);
+            let mut parts = vec![kind];
+            if let Some(driver) = &d.info.driver {
+                parts.push(driver.clone());
+            }
+            if let Some(used) = d.vram_used {
+                parts.push(format::size(used));
+            }
+            if let Some(t) = d.temp_c {
+                parts.push(format::celsius(t as f32));
+            }
+            row.set_subtitle(&parts.join(" · "));
+            let gpu = d.info.kind.is_gpu();
+            bar.set_visible(gpu && d.usage().is_some());
+            bar.set_value(f64::from(d.usage().unwrap_or(0.0)));
+            value.set_label(&if !gpu {
+                String::from("No monitoring data")
+            } else {
+                super::gpu::load_text(d.load)
+            });
+        }
+    }
+
     /// The Pressure card: the resource tasks waited for most, and the card
     /// opens that resource's page.
     fn update_pressure(&self, s: &Snapshot) {
@@ -146,6 +217,7 @@ impl ResourcePage for OverviewPage {
             );
         }
 
+        self.update_gpus(s);
         if let Some(g) = s
             .gpu
             .as_ref()
@@ -388,6 +460,8 @@ mod view {
         pub struct OverviewView {
             #[template_child]
             pub cards: TemplateChild<gtk::FlowBox>,
+            #[template_child]
+            pub gpus: TemplateChild<adw::PreferencesGroup>,
         }
 
         #[glib::object_subclass]

@@ -175,6 +175,11 @@ pub struct GpuInfo {
     pub pci: bool,
     /// Its DRM nodes, e.g. `["card1", "renderD128"]`.
     pub nodes: Vec<String>,
+    /// Connectors with a display on (`DP-1`); looked at every few seconds.
+    pub displays: Vec<String>,
+    /// Runtime power management is on (`power/control` is `auto`): the
+    /// card sleeps when nothing uses it.
+    pub sleeps_when_idle: bool,
     /// PCI vendor and device ids, `"1002:747e"`, and the board's
     /// (subsystem) ids.
     pub pci_ids: Option<String>,
@@ -518,6 +523,11 @@ impl GpuCollector {
         Ok(collector)
     }
 
+    /// The cards found, in the order samples list them.
+    pub fn cards(&self) -> Vec<Arc<GpuInfo>> {
+        self.cards.iter().map(|c| Arc::clone(&c.info)).collect()
+    }
+
     /// Look for cards every `every` instead of [`REDISCOVER_EVERY`] (tests).
     pub fn rediscover_every(mut self, every: Duration) -> Self {
         self.rediscover_every = every;
@@ -539,9 +549,13 @@ impl GpuCollector {
                 c.info.id == id && c.info.driver == driver && c.info.nodes == f.nodes
             });
             match kept {
-                Some(i) => cards.push(self.cards.swap_remove(i)),
+                Some(i) => {
+                    let mut card = self.cards.swap_remove(i);
+                    card.update_info(|info| info.displays = f.displays.clone());
+                    cards.push(card);
+                }
                 None => {
-                    let mut card = self.new_card(&f, driver);
+                    let mut card = self.new_card(root, &f, driver);
                     if card.nvidia {
                         if let Some(session) = self.nvml.as_mut() {
                             card.nvml = session.device(&card.info.id);
@@ -555,17 +569,22 @@ impl GpuCollector {
         self.cards = cards;
     }
 
-    fn new_card(&self, found: &Found, driver: Option<String>) -> Card {
+    fn new_card(&self, root: &SysRoot, found: &Found, driver: Option<String>) -> Card {
         let ids_dir = found.pci.as_ref().unwrap_or(&found.dir);
         let ids = PciIds::read(ids_dir);
         let vendor = GpuVendor::from_pci(&ids.vendor);
-        let files = sysfs::find_files(&found.dir, found.pci.as_deref(), vendor, driver.as_deref());
+        let mut files =
+            sysfs::find_files(&found.dir, found.pci.as_deref(), vendor, driver.as_deref());
+        if found.pci.is_none() {
+            sysfs::find_soc_files(root, &found.dir, &mut files);
+        }
         let kind = discover::kind(found, vendor, &ids.vendor, driver.as_deref(), files.amd_apu);
         // NVML is opened on a tick, and only for a card that is awake;
         // until then the name comes from pci.ids.
         let pci_db = self.pci_ids.as_deref().unwrap_or_default();
         let name = pci::model_name(pci_db, &ids)
             .map(|model| with_vendor(vendor, &model))
+            .or_else(|| sysfs::soc_name(&found.dir, driver.as_deref()))
             .unwrap_or_else(|| format!("{} Graphics", vendor.as_str()));
         let on_pci = found.pci.is_some() && !ids.vendor.is_empty();
         let pair = |a: &str, b: &str| (!a.is_empty() && !b.is_empty()).then(|| format!("{a}:{b}"));
@@ -574,9 +593,11 @@ impl GpuCollector {
             .then(|| pci::vendor_name(pci_db, &ids.subsystem_vendor))
             .flatten();
         let power = found.pci.as_ref().unwrap_or(&found.dir).join("power");
+        let runtime_pm =
+            fs::read_to_string(power.join("control")).is_ok_and(|c| c.trim() == "auto");
         Card {
             nvidia: driver.as_deref() == Some("nvidia"),
-            runtime_pm: fs::read_to_string(power.join("control")).is_ok_and(|c| c.trim() == "auto"),
+            runtime_pm,
             runtime_status: power.join("runtime_status"),
             info: Arc::new(GpuInfo {
                 id: found.id(),
@@ -586,6 +607,8 @@ impl GpuCollector {
                 driver,
                 pci: found.pci.is_some(),
                 nodes: found.nodes.clone(),
+                displays: found.displays.clone(),
+                sleeps_when_idle: runtime_pm,
                 pci_ids: on_pci.then(|| pair(&ids.vendor, &ids.device)).flatten(),
                 board_ids: on_pci
                     .then(|| pair(&ids.subsystem_vendor, &ids.subsystem_device))

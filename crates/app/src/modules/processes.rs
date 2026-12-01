@@ -33,8 +33,27 @@ mod view;
 use columns::add_column;
 pub(crate) use end::confirm_end;
 
-/// Set while the page is on screen; the collector scans every tick only then.
+/// Set while a page that shows processes is on screen (this one, or a
+/// graphics card's); the collector scans every tick only then.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// How many such pages are on screen.
+    static WATCHERS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A page that shows processes appeared (`true`) or went away.
+pub(crate) fn watch(on: bool) {
+    WATCHERS.with(|w| {
+        let n = if on {
+            w.get() + 1
+        } else {
+            w.get().saturating_sub(1)
+        };
+        w.set(n);
+        ACTIVE.store(n > 0, Ordering::Relaxed);
+    });
+}
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(ProcessCollector::new(
@@ -51,6 +70,7 @@ fn page() -> Box<dyn ResourcePage> {
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
+    pages: None,
 };
 
 struct ProcessesPage {
@@ -135,9 +155,29 @@ impl ProcessesPage {
             owner,
             move |_| owner.changed(gtk::FilterChange::Different)
         ));
+        let gpu_only_toggle = ui.gpu_only.get();
+        let gpu_only = gtk::CustomFilter::new(glib::clone!(
+            #[weak]
+            gpu_only_toggle,
+            #[upgrade_or]
+            true,
+            move |item| {
+                let uses = |r: &row::ProcessRow| r.gpu() > 0.0 || r.gpu_memory() > 0;
+                !gpu_only_toggle.is_active()
+                    || item
+                        .downcast_ref::<row::ProcessRow>()
+                        .is_some_and(|r| uses(r) || any_child(r, uses))
+            }
+        ));
+        gpu_only_toggle.connect_toggled(glib::clone!(
+            #[weak]
+            gpu_only,
+            move |_| gpu_only.changed(gtk::FilterChange::Different)
+        ));
         let filter = gtk::EveryFilter::new();
         filter.append(search.clone());
         filter.append(owner.clone());
+        filter.append(gpu_only.clone());
 
         // Rows are a tree: processes, or apps that open to their processes.
         // Either list is filtered at the top level and sorted within each
@@ -203,6 +243,20 @@ impl ProcessesPage {
         add_column(&columns, "GPU", "gpu-text", Some("gpu"), false);
         add_column(
             &columns,
+            "GPU Memory",
+            "gpu-memory-text",
+            Some("gpu-memory"),
+            false,
+        );
+        add_column(
+            &columns,
+            "Graphics Card",
+            "gpu-card",
+            Some("gpu-card"),
+            false,
+        );
+        add_column(
+            &columns,
             "Download",
             "download-text",
             Some("download"),
@@ -230,7 +284,11 @@ impl ProcessesPage {
                 }
             ));
         }
-        for filter in [search.upcast_ref::<gtk::Filter>(), owner.upcast_ref()] {
+        for filter in [
+            search.upcast_ref::<gtk::Filter>(),
+            owner.upcast_ref(),
+            gpu_only.upcast_ref(),
+        ] {
             filter.connect_changed(glib::clone!(
                 #[weak]
                 columns,
@@ -278,7 +336,7 @@ impl ProcessesPage {
         ));
 
         // The table only needs fresh data while it is on screen.
-        view.connect_map(|_| ACTIVE.store(true, Ordering::Relaxed));
+        view.connect_map(|_| watch(true));
         let rows: Rc<RefCell<HashMap<(u32, u64), row::ProcessRow>>> = Rc::default();
         let icons = Rc::new(RefCell::new(AppIcons::empty()));
         let icons_requested = Cell::new(false);
@@ -304,7 +362,7 @@ impl ProcessesPage {
                 });
             }
         ));
-        view.connect_unmap(|_| ACTIVE.store(false, Ordering::Relaxed));
+        view.connect_unmap(|_| watch(false));
 
         let end_button = ui.end_button.get();
         selection
@@ -369,7 +427,12 @@ impl ProcessesPage {
 
     /// `nvml`: GPU usage by pid that NVIDIA's driver reports, merged with the
     /// usage the processes' own GPU files give.
-    fn sync(&self, processes: &[ProcessInfo], nvml: &HashMap<u32, Vec<CardUsage>>) {
+    fn sync(
+        &self,
+        processes: &[ProcessInfo],
+        gpus: &GpuNames,
+        nvml: &HashMap<u32, Vec<CardUsage>>,
+    ) {
         // At the top, stay at the top: the rows move every update, and GTK
         // would otherwise follow the row that was first to its new place.
         let at_top = self.columns.vadjustment().is_none_or(|a| a.value() < 1.0);
@@ -383,9 +446,9 @@ impl ProcessesPage {
             let key = (info.pid, info.start_ticks);
             alive.insert(key);
             match rows.get(&key) {
-                Some(row) => row.update(info, gpu_of(info, nvml), &icons, relabel),
+                Some(row) => row.update(info, &gpu_of(info, gpus, nvml), &icons, relabel),
                 None => {
-                    let row = row::ProcessRow::new(info, gpu_of(info, nvml), &icons);
+                    let row = row::ProcessRow::new(info, &gpu_of(info, gpus, nvml), &icons);
                     added.push(row.clone());
                     rows.insert(key, row);
                 }
@@ -546,12 +609,16 @@ impl ResourcePage for ProcessesPage {
         // The one other field this page reads: NVIDIA cards report usage per
         // process to the GPU collector (NVML), not in the processes' files.
         let mut nvml: HashMap<u32, Vec<CardUsage>> = HashMap::new();
+        let mut gpus = GpuNames::new();
         if let Some(g) = &snapshot.gpu {
             for (pid, usage) in &g.processes {
                 nvml.entry(*pid).or_default().push(usage.clone());
             }
+            for d in &g.devices {
+                gpus.insert(d.info.id.clone(), super::gpu::short_name(&d.info.name));
+            }
         }
-        self.sync(&sample.processes, &nvml);
+        self.sync(&sample.processes, &gpus, &nvml);
     }
 
     fn has_data(&self, snapshot: &Snapshot) -> bool {
@@ -604,15 +671,79 @@ fn any_child(row: &row::ProcessRow, f: impl Fn(&row::ProcessRow) -> bool) -> boo
     })
 }
 
-/// A process's GPU usage: its busiest card, from its DRM files and NVML.
-/// NVML knows every user's processes; DRM files only the readable ones.
-fn gpu_of(info: &ProcessInfo, nvml: &HashMap<u32, Vec<CardUsage>>) -> Option<f32> {
-    let from_nvml = nvml
-        .get(&info.pid)
-        .map(|cards| cards.iter().map(CardUsage::busy).fold(0.0, f32::max));
-    match (info.gpu, from_nvml) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
+/// Card short names by card id.
+type GpuNames = HashMap<String, String>;
+
+/// What a process does on the graphics cards, from its DRM files and NVML:
+/// NVML knows every user's processes, DRM files only the readable ones. A
+/// card both report keeps the busier reading.
+fn gpu_of(
+    info: &ProcessInfo,
+    gpus: &GpuNames,
+    nvml: &HashMap<u32, Vec<CardUsage>>,
+) -> row::ProcGpu {
+    let mut cards: Vec<CardUsage> = info.gpu_cards.clone();
+    for usage in nvml.get(&info.pid).into_iter().flatten() {
+        match cards.iter_mut().find(|c| c.card == usage.card) {
+            Some(card) if card.busy() >= usage.busy() => {
+                card.memory = card.memory.or(usage.memory);
+            }
+            Some(card) => *card = usage.clone(),
+            None => cards.push(usage.clone()),
+        }
+    }
+    let busy = match (info.gpu, nvml.contains_key(&info.pid)) {
+        (None, false) => None,
+        _ => Some(cards.iter().map(CardUsage::busy).fold(0.0, f32::max)),
+    };
+    let memory = cards
+        .iter()
+        .filter_map(|c| c.memory)
+        .reduce(u64::saturating_add);
+    let name = |card: &CardUsage| {
+        card.card
+            .as_ref()
+            .and_then(|id| gpus.get(id).cloned())
+            .unwrap_or_else(|| String::from("Graphics card"))
+    };
+    let used: Vec<&CardUsage> = cards
+        .iter()
+        .filter(|c| c.busy() > 0.0 || c.memory.is_some_and(|m| m > 0))
+        .collect();
+    let mut names: Vec<String> = used.iter().map(|c| name(c)).collect();
+    names.dedup();
+    let detail = used
+        .iter()
+        .map(|c| {
+            let mut parts: Vec<String> = c
+                .engines
+                .iter()
+                .filter(|(_, share)| *share > 0.0)
+                .map(|(class, share)| {
+                    format::fmt(
+                        "{engine} {share}",
+                        &[
+                            ("engine", &super::gpu::engine_name(class)),
+                            ("share", &format::percent(*share)),
+                        ],
+                    )
+                })
+                .collect();
+            if let Some(m) = c.memory.filter(|m| *m > 0) {
+                parts.push(format::size(m));
+            }
+            format::fmt(
+                "{card}: {parts}",
+                &[("card", &name(c)), ("parts", &parts.join(" · "))],
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    row::ProcGpu {
+        busy,
+        memory,
+        cards: names.join(", "),
+        detail,
     }
 }
 
