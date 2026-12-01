@@ -121,6 +121,11 @@ impl ResourcePage for BatteryPage {
         let battery = &battery;
 
         self.graph.push(battery.capacity);
+        self.graph
+            .update_property(&[gtk::accessible::Property::Label(&format::fmt(
+                "Battery charge: {value}",
+                &[("value", &format::percent(battery.capacity))],
+            ))]);
         // The day's history is kept per battery: the first one's.
         self.follow_day(&battery_sample.batteries[0].name);
         self.level_bar.set_value(f64::from(battery.capacity));

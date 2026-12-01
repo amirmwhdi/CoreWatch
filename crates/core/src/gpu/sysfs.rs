@@ -69,6 +69,10 @@ pub struct Files {
 }
 
 pub enum ThrottleSource {
+    /// amdgpu: the binary `gpu_metrics` table, whose
+    /// `indep_throttle_status` names the reasons the same way on every
+    /// card that has it.
+    AmdMetrics(PathBuf),
     /// xe: one file listing the reasons, `none` when there are none.
     Xe(PathBuf),
     /// i915: a folder of `throttle_reason_<name>` files holding 0 or 1.
@@ -131,6 +135,7 @@ pub fn find_files(
             files.gtt_used = f("mem_info_gtt_used");
             files.gtt_total = f("mem_info_gtt_total");
             files.vbios = f("vbios_version");
+            files.throttle = f("gpu_metrics").map(ThrottleSource::AmdMetrics);
         }
         (GpuVendor::Intel, Some("xe")) => {
             let gt = dir.join("tile0/gt0");
@@ -434,6 +439,9 @@ pub fn read_specs(f: &Files) -> Specs {
 /// Why Intel's GT runs slower than it could.
 fn read_throttle(source: &ThrottleSource) -> Option<Vec<Throttle>> {
     let names: Vec<String> = match source {
+        ThrottleSource::AmdMetrics(file) => {
+            return amd_throttle(&fs::read(file).ok()?);
+        }
         ThrottleSource::Xe(file) => {
             let text = fs::read_to_string(file).ok()?;
             let text = text.trim();
@@ -466,6 +474,47 @@ fn read_throttle(source: &ThrottleSource) -> Option<Vec<Throttle>> {
     let mut reasons: Vec<Throttle> = names.iter().map(|n| intel_reason(n)).collect();
     reasons.sort();
     reasons.dedup();
+    Some(reasons)
+}
+
+/// Where `indep_throttle_status` (a u64) sits in amdgpu's `gpu_metrics`,
+/// by (format, content) revision, from the structs in the kernel's
+/// `kgd_pp_interface.h` (natural alignment, not packed): 112 in v1.3
+/// (discrete cards), 120 in v2.2 to v2.4 (APUs). Other revisions have no
+/// such field (v1.0 to v1.2, v1.4 and v1.5 for Instinct, v3.0).
+fn indep_offset(format: u8, content: u8) -> Option<usize> {
+    match (format, content) {
+        (1, 3) => Some(112),
+        (2, 2..=4) => Some(120),
+        _ => None,
+    }
+}
+
+/// The reasons amdgpu slows the card down, from `gpu_metrics`. The
+/// ASIC-independent bits (amdgpu_smu.h): 0–15 power limits (PPT, SPL,
+/// FPPT, SPPT), 16–31 current limits (TDC, EDC), 32–43 temperatures,
+/// 44–47 VRHOT and PROCHOT signals, 56–63 other (PPM, FIT).
+pub fn amd_throttle(metrics: &[u8]) -> Option<Vec<Throttle>> {
+    let size = usize::from(u16::from_le_bytes([*metrics.first()?, *metrics.get(1)?]));
+    let offset = indep_offset(*metrics.get(2)?, *metrics.get(3)?)?;
+    if size < offset + 8 || metrics.len() < offset + 8 {
+        return None;
+    }
+    let bits = u64::from_le_bytes(metrics[offset..offset + 8].try_into().ok()?);
+    let mut reasons = Vec::new();
+    if bits & 0xffff_ffff != 0 {
+        reasons.push(Throttle::PowerLimit);
+    }
+    if bits & (0x0fff << 32) != 0 {
+        reasons.push(Throttle::Thermal);
+    }
+    if bits & (0xf << 44) != 0 {
+        reasons.push(Throttle::Hardware);
+    }
+    if bits & (0xff << 56) != 0 {
+        reasons.push(Throttle::Other);
+    }
+    reasons.sort();
     Some(reasons)
 }
 
@@ -536,6 +585,31 @@ pub fn read_num<T: std::str::FromStr>(path: &Option<PathBuf>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_throttle_reasons_from_gpu_metrics() {
+        // A v1.3 table (discrete card): 120 bytes, the bits at 112.
+        let mut v13 = vec![0u8; 120];
+        v13[0..2].copy_from_slice(&120u16.to_le_bytes());
+        v13[2] = 1;
+        v13[3] = 3;
+        let bits: u64 = (1 << 0) | (1 << 36);
+        v13[112..120].copy_from_slice(&bits.to_le_bytes());
+        assert_eq!(
+            amd_throttle(&v13),
+            Some(vec![Throttle::Thermal, Throttle::PowerLimit])
+        );
+        // A v2.2 table (APU), the bits at 120; none set.
+        let mut v22 = vec![0u8; 128];
+        v22[0..2].copy_from_slice(&128u16.to_le_bytes());
+        v22[2] = 2;
+        v22[3] = 2;
+        assert_eq!(amd_throttle(&v22), Some(vec![]));
+        // A revision without the field, and a short table: nothing.
+        v13[3] = 1;
+        assert_eq!(amd_throttle(&v13), None);
+        assert_eq!(amd_throttle(&[1, 0]), None);
+    }
 
     #[test]
     fn dpm_levels_give_current_and_highest_clock() {

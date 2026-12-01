@@ -44,6 +44,9 @@ pub struct CpuSample {
     /// The counters are there, but only root can read them and the system
     /// service is not running.
     pub power_needs_root: bool,
+    /// Share of the time the host took for other guests (virtual machines
+    /// only; 0 elsewhere).
+    pub steal: f32,
 }
 
 impl CpuSample {
@@ -64,9 +67,9 @@ impl CpuCollector {
     /// Reads the static info and primes the counters, so the first sample
     /// already holds real usage.
     pub fn new(root: &SysRoot) -> Result<Self, CollectError> {
-        let info = Arc::new(info::parse_cpuinfo(&root.read_proc("cpuinfo")?));
         let prev = stat::parse_stat(&root.read_proc("stat")?)?;
         let ids: Vec<usize> = prev.cores.iter().map(|c| c.id).collect();
+        let info = Arc::new(info::read_info(root, &ids)?);
         let topology = Arc::new(Topology::read(root, &ids));
         Ok(Self {
             info,
@@ -90,6 +93,18 @@ impl Collector for CpuCollector {
 
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
         let now = stat::parse_stat(&root.read_proc("stat")?)?;
+        // Without cpufreq (virtual machines), /proc/cpuinfo's "cpu MHz".
+        let no_cpufreq = now
+            .cores
+            .first()
+            .is_some_and(|c| info::read_freq_mhz(root, c.id).is_none());
+        let fallback = if no_cpufreq {
+            root.read_proc("cpuinfo")
+                .map(|t| info::cpuinfo_mhz(&t))
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
 
         let cores = now
             .cores
@@ -105,7 +120,8 @@ impl Collector for CpuCollector {
                 CoreSample {
                     id: core.id,
                     usage,
-                    freq_mhz: info::read_freq_mhz(root, core.id),
+                    freq_mhz: info::read_freq_mhz(root, core.id)
+                        .or_else(|| fallback.get(&core.id).copied()),
                     kind: self.topology.kind(core.id),
                 }
             })
@@ -116,6 +132,7 @@ impl Collector for CpuCollector {
             info: Arc::clone(&self.info),
             topology: Arc::clone(&self.topology),
             usage: now.total.usage_since(&self.prev.total),
+            steal: now.total.steal_since(&self.prev.total),
             cores,
             pressure: pressure::read(root, Resource::Cpu),
             power_w: power.package_w(),

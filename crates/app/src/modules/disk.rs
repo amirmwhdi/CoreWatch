@@ -304,6 +304,8 @@ fn kind_label(kind: DiskKind) -> String {
         DiskKind::Ssd => String::from("SSD"),
         DiskKind::Hdd => String::from("Hard disk"),
         DiskKind::Removable => String::from("Removable"),
+        DiskKind::Usb => String::from("External (USB)"),
+        DiskKind::Emmc => String::from("eMMC"),
     }
 }
 

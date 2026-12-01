@@ -135,6 +135,12 @@ fn process_extras(root: &SysRoot, pid: u32, out: &mut Vec<u8>) {
     {
         push_line(out, &format!("I {read} {written}"));
     }
+    if let Some(pss) = std::fs::read_to_string(dir.join("smaps_rollup"))
+        .ok()
+        .and_then(|t| process::parse_pss(&t))
+    {
+        push_line(out, &format!("M {pss}"));
+    }
     if let Ok(fds) = std::fs::read_dir(dir.join("fd")) {
         for fd in fds.flatten() {
             if let Some(inode) = std::fs::read_link(fd.path())

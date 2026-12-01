@@ -30,6 +30,7 @@ pub const MAX_FILE: u64 = 256 * 1024;
 /// File names never copied: they identify a machine or a person.
 pub const PRIVATE: &[&str] = &[
     "serial",
+    "serial-number",
     "serial_number",
     "board_serial",
     "product_serial",
@@ -84,6 +85,9 @@ const SYS_DIRS: &[(&str, usize)] = &[
     ("block", 1),
     ("bus/pci/devices", 1),
     ("devices/system/cpu", 3),
+    ("firmware/devicetree/base", 0),
+    ("devices/cpu_core", 0),
+    ("devices/cpu_atom", 0),
 ];
 
 /// What a dump copied.

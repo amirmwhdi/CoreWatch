@@ -246,6 +246,9 @@ pub struct GpuDevice {
     /// `power_w` is the whole processor package's, graphics and CPU
     /// together: what amdgpu reports for an APU (its PPT sensor).
     pub power_is_package: bool,
+    /// The driver reset the card after it hung, and kept a crash dump of
+    /// it (`/sys/class/devcoredump`, until it is read or 5 minutes pass).
+    pub crash_dump: bool,
 }
 
 impl GpuDevice {
@@ -531,9 +534,17 @@ impl GpuCollector {
         };
         collector.discover(root);
         if collector.cards.is_empty() {
+            // WSL2 passes Windows' GPU through /dev/dxg, which has no DRM
+            // device and no counters Linux can read.
+            let wsl = root.is_host() && std::path::Path::new("/dev/dxg").exists();
             return Err(CollectError::parse(
                 "sys/class/drm",
-                "no graphics card found",
+                if wsl {
+                    "no graphics card Linux can read: WSL2's GPU (/dev/dxg) is Windows' and \
+                     Windows' Task Manager shows it"
+                } else {
+                    "no graphics card found"
+                },
             ));
         }
         Ok(collector)
@@ -761,6 +772,7 @@ impl Collector for GpuCollector {
             .collect();
         self.manage_nvml(&asleep, started);
         let nvml_missing = self.nvml_missing();
+        let crashed = crash_dumps(root);
         // Intel integrated graphics report no power of their own: the
         // processor's `uncore` energy counter has it.
         let wants_rapl = self.cards.iter().zip(&asleep).any(|(card, asleep)| {
@@ -888,6 +900,7 @@ impl Collector for GpuCollector {
                         .into_iter()
                         .filter(|t| sysfs::celsius(t.celsius as i64).is_some())
                         .collect(),
+                    crash_dump: crashed.contains(&card.info.id),
                     power_is_package: card.info.vendor == GpuVendor::Amd
                         && card.info.kind == GpuKind::Integrated
                         && reading.power_w.is_some(),
@@ -947,6 +960,21 @@ impl Card {
         let wall = now.since(&then)?;
         load_from_idle(idle.checked_sub(last_idle)?, wall)
     }
+}
+
+/// The PCI addresses of the devices that have a crash dump waiting: amdgpu,
+/// i915 and xe write one when they reset a hung card.
+fn crash_dumps(root: &SysRoot) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.sys_path("class/devcoredump")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let device = std::fs::canonicalize(e.path().join("failing_device")).ok()?;
+            Some(device.file_name()?.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]

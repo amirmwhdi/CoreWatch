@@ -83,17 +83,23 @@ fn octal_byte(digits: &[u8]) -> Option<u8> {
 /// mount point.
 ///
 /// Keeps sources under `/dev/` (so network filesystems, which could make
-/// `statvfs` hang, are never touched) and drops `squashfs` (snap packages).
-/// A source mounted several times (bind mounts, btrfs subvolumes) is kept once:
-/// whole-filesystem mounts first, then the shortest mount point.
+/// `statvfs` hang, are never touched) and ZFS datasets, and drops `squashfs`
+/// (snap packages). A source mounted several times (bind mounts, btrfs
+/// subvolumes) is kept once: whole-filesystem mounts first, then the
+/// shortest mount point. ZFS datasets share their pool's space: one per
+/// pool (`rpool/ROOT/ubuntu` → `rpool`).
 pub fn local_filesystems(entries: &[MountEntry]) -> Vec<MountEntry> {
     let mut best: HashMap<&str, &MountEntry> = HashMap::new();
-    for entry in entries
-        .iter()
-        .filter(|e| e.source.starts_with("/dev/") && e.fs_type != "squashfs")
-    {
+    for entry in entries.iter().filter(|e| {
+        (e.source.starts_with("/dev/") && e.fs_type != "squashfs") || e.fs_type == "zfs"
+    }) {
         let key = |e: &MountEntry| (e.root != "/", e.mount_point.as_os_str().len());
-        best.entry(entry.source.as_str())
+        let source = if entry.fs_type == "zfs" {
+            entry.source.split('/').next().unwrap_or(&entry.source)
+        } else {
+            entry.source.as_str()
+        };
+        best.entry(source)
             .and_modify(|current| {
                 if key(entry) < key(current) {
                     *current = entry;
@@ -159,6 +165,21 @@ mod tests {
         let chosen = local_filesystems(&parse_mountinfo(text).unwrap());
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0].mount_point, PathBuf::from("/"));
+    }
+
+    #[test]
+    fn zfs_datasets_count_once_per_pool() {
+        let text = "\
+40 1 0:40 / / rw - zfs rpool/ROOT/ubuntu_abc rw
+41 40 0:41 / /home rw - zfs rpool/USERDATA/home rw
+42 40 0:42 / /tank rw - zfs tank rw
+";
+        let chosen = local_filesystems(&parse_mountinfo(text).unwrap());
+        let points: Vec<_> = chosen
+            .iter()
+            .map(|e| e.mount_point.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(points, ["/", "/tank"]);
     }
 
     #[test]

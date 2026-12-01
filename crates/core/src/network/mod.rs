@@ -3,9 +3,11 @@
 
 mod addrs;
 mod netdev;
+pub mod wifi;
 
 pub use addrs::{read_addresses, Addresses};
 pub use netdev::{parse_net_dev, parse_wireless, NetCounters, NetDevStat};
+pub use wifi::WifiLink;
 
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::collections::HashMap;
@@ -36,8 +38,10 @@ pub struct NetInterface {
     pub connected: bool,
     /// Negotiated link speed in Mbit/s; Ethernet only, when connected.
     pub link_mbps: Option<u32>,
-    /// Wi-Fi link quality, 0.0..=1.0.
+    /// Wi-Fi signal strength, 0.0..=1.0.
     pub signal: Option<f32>,
+    /// The Wi-Fi link: network name, band, signal in dBm, bit rates.
+    pub wifi: Option<WifiLink>,
     /// Bytes per second since the previous sample; `None` on the first
     /// sample after the interface appeared.
     pub rx_bps: Option<u64>,
@@ -159,6 +163,12 @@ impl NetworkCollector {
                     .filter(|_| secs > 0.0)
                     .map(|b| (per_sec(counters.rx, b.rx), per_sec(counters.tx, b.tx)));
                 let connected = is_connected(root, &name);
+                let wifi = (connected && kind == InterfaceKind::WiFi && root.is_host())
+                    .then(|| {
+                        let index = root.read_sys(&format!("class/net/{name}/ifindex")).ok()?;
+                        wifi::read(index.trim().parse().ok()?)
+                    })
+                    .flatten();
                 interfaces.push(NetInterface {
                     kind,
                     mac: info.mac.clone(),
@@ -166,7 +176,12 @@ impl NetworkCollector {
                     link_mbps: (connected && kind == InterfaceKind::Ethernet)
                         .then(|| read_link_mbps(root, &name))
                         .flatten(),
-                    signal: wireless.get(&name).copied(),
+                    signal: wifi
+                        .as_ref()
+                        .and_then(|w| w.signal_dbm)
+                        .map(wifi::dbm_to_share)
+                        .or_else(|| wireless.get(&name).copied()),
+                    wifi,
                     rx_bps: rates.map(|r| r.0),
                     tx_bps: rates.map(|r| r.1),
                     rx_total: counters.rx,
@@ -215,9 +230,21 @@ fn read_static(root: &SysRoot, name: &str) -> StaticInfo {
     let virtual_ = root
         .sys_path(&format!("devices/virtual/net/{name}"))
         .exists();
-    let tunnel_name = ["tun", "tap", "wg", "ppp", "vpn"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
+    // TUN/TAP devices (OpenVPN, ZeroTier's zt*, Nebula, Tailscale) have
+    // tun_flags, whatever their name; WireGuard and PPP go by name.
+    let tunnel_name = [
+        "tun",
+        "tap",
+        "wg",
+        "ppp",
+        "vpn",
+        "zt",
+        "tailscale",
+        "nebula",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || root.sys_path(&format!("{dir}/tun_flags")).exists();
 
     let kind = if name == "lo" {
         None

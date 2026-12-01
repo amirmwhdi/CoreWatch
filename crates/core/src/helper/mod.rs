@@ -22,7 +22,7 @@
 //! | `g <pid>…` | `D <pid> <fd> <node>`: GPU descriptors (`/dev/dri/<node>`) |
 //! | `i <pid>:<fd>…` | `I <pid> <fd>`, then the fdinfo lines, each as `L <line>`; only for GPU descriptors |
 //! | `f` | `O <inode> <pid>`: the owner of every socket |
-//! | `p <pid>` | `X <exe>`, `I <read> <written>`, `S <inode>`… for one process; `N` if it is gone |
+//! | `p <pid>` | `X <exe>`, `I <read> <written>`, `M <pss bytes>`, `S <inode>`… for one process; `N` if it is gone |
 //! | `r` | `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones |
 
 mod access;
@@ -164,6 +164,8 @@ pub struct ProcessExtras {
     pub executable: Option<String>,
     pub io: Option<(u64, u64)>,
     pub sockets: Vec<u32>,
+    /// Proportional memory (PSS), in bytes.
+    pub pss: Option<u64>,
 }
 
 /// A connection to the service, opened when first needed and opened again
@@ -325,6 +327,8 @@ impl Helper {
                 extras.io = io
                     .split_once(' ')
                     .and_then(|(r, w)| Some((r.parse().ok()?, w.parse().ok()?)));
+            } else if let Some(pss) = answer.strip_prefix("M ") {
+                extras.pss = pss.parse().ok();
             } else if let Some(inode) = answer.strip_prefix("S ") {
                 extras.sockets.extend(inode.parse::<u32>().ok());
             }

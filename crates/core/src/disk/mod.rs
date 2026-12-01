@@ -25,7 +25,13 @@ pub enum DiskKind {
     Nvme,
     Ssd,
     Hdd,
+    /// Cards and sticks the kernel marks removable.
     Removable,
+    /// A drive on USB: an external SSD or hard disk. USB bridges report
+    /// every drive as rotating and few as removable, so neither tells.
+    Usb,
+    /// eMMC soldered on the board (single-board computers, Chromebooks).
+    Emmc,
 }
 
 /// One physical disk in one sample.
@@ -161,10 +167,10 @@ impl DiskCollector {
                 busy: rates.map(|r| r.busy),
                 read_total: counters.sectors_read.saturating_mul(SECTOR_BYTES),
                 written_total: counters.sectors_written.saturating_mul(SECTOR_BYTES),
-                temp_c: info.temp_path.as_deref().and_then(|p| {
-                    let milli: i64 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
-                    Some(milli as f32 / 1000.0)
-                }),
+                temp_c: info
+                    .temp_path
+                    .as_deref()
+                    .and_then(crate::sensors::read_drive_temp),
                 name: name.clone(),
             });
             seen.insert(name, counters);

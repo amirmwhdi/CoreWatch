@@ -12,11 +12,24 @@ const WHAT: &str = "/proc/stat";
 pub struct CpuTimes {
     pub busy: u64,
     pub idle: u64,
+    /// Time a virtual machine's CPU waited while the host ran something
+    /// else ("steal"): neither this system's work nor idle.
+    pub steal: u64,
 }
 
 impl CpuTimes {
     pub fn total(&self) -> u64 {
-        self.busy + self.idle
+        self.busy + self.idle + self.steal
+    }
+
+    /// Share of the time the host took away (virtual machines), 0.0..=1.0.
+    pub fn steal_since(&self, prev: &CpuTimes) -> f32 {
+        let total = self.total().saturating_sub(prev.total());
+        if total == 0 {
+            return 0.0;
+        }
+        let steal = self.steal.saturating_sub(prev.steal);
+        (steal as f64 / total as f64).clamp(0.0, 1.0) as f32
     }
 
     /// Busy share between `prev` and `self`, in 0.0..=1.0.
@@ -77,8 +90,9 @@ pub fn parse_stat(text: &str) -> Result<StatTimes, CollectError> {
             ));
         }
         let times = CpuTimes {
-            busy: values[0] + values[1] + values[2] + values[5] + values[6] + values[7],
+            busy: values[0] + values[1] + values[2] + values[5] + values[6],
             idle: values[3] + values[4],
+            steal: values[7],
         };
 
         if suffix.is_empty() {
@@ -134,8 +148,9 @@ mod tests {
     fn iowait_and_steal_are_counted_correctly() {
         // user nice system idle iowait irq softirq steal
         let s = parse_stat("cpu  1 2 3 4 5 6 7 8 9 10\n").unwrap();
-        assert_eq!(s.total.busy, 1 + 2 + 3 + 6 + 7 + 8);
+        assert_eq!(s.total.busy, 1 + 2 + 3 + 6 + 7);
         assert_eq!(s.total.idle, 4 + 5);
+        assert_eq!(s.total.steal, 8);
     }
 
     #[test]

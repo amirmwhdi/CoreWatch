@@ -46,6 +46,36 @@ fn hybrid_processors_have_performance_and_efficient_cores() {
         assert_eq!(cpu.topology.performance_cores, p, "{name}");
         assert_eq!(cpu.topology.efficient_cores, e, "{name}");
     }
+    // AMD Zen 5 + Zen 5c: the compact cores top out far lower.
+    let t = Tree::new("cpu-zen5c");
+    let mut stat = String::from("cpu  4 0 4 40 0 0 0 0\n");
+    let mut info = String::new();
+    for (cpu, khz) in [5_100_000, 5_050_000, 3_300_000, 3_300_000]
+        .iter()
+        .enumerate()
+    {
+        stat.push_str(&format!("cpu{cpu} 1 0 1 10 0 0 0 0\n"));
+        info.push_str(&format!(
+            "processor\t: {cpu}\nmodel name\t: AMD Ryzen AI 9 HX 370\n\n"
+        ));
+        t.write(
+            &format!("sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq"),
+            &format!("{khz}\n"),
+        );
+    }
+    t.write("proc/stat", &stat);
+    t.write("proc/cpuinfo", &info);
+    let root = t.root();
+    let mut snap = Snapshot::new();
+    CpuCollector::new(&root)
+        .unwrap()
+        .collect(&root, &mut snap)
+        .unwrap();
+    let cpu = snap.cpu.unwrap();
+    let found: Vec<_> = cpu.cores.iter().map(|c| c.kind.unwrap()).collect();
+    assert_eq!(found, [Performance, Performance, Efficient, Efficient]);
+    assert_eq!(cpu.info.max_mhz, Some(5100));
+
     // All cores alike: no kinds at all.
     let root = fixture("basic");
     let mut snap = Snapshot::new();
@@ -770,7 +800,24 @@ fn cards_are_told_apart_by_kind() {
     assert!(apu.power_is_package);
     assert_eq!(apu.vram_used, Some(530_000_000));
     assert_eq!(apu.vram_fraction(), None, "no video memory alert on an APU");
+    assert!(!apu.crash_dump);
     assert_eq!(gpus.gpus().count(), 2);
+}
+
+#[test]
+fn a_crash_dump_says_the_card_was_reset() {
+    use corewatch_core::gpu::GpuCollector;
+
+    let t = Tree::new("gpu-reset");
+    let card = t.pci("0000:03:00.0", "1002", "030000", "amdgpu");
+    t.write(&format!("{card}/gpu_busy_percent"), "0\n");
+    t.node("card0", &card);
+    t.link("sys/class/devcoredump/devcd1/failing_device", &card);
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    assert!(snap.gpu.unwrap().devices[0].crash_dump);
 }
 
 #[test]
@@ -1148,7 +1195,9 @@ fn network_collector_lists_physical_interfaces_and_tunnels() {
 
     let wifi = &net.interfaces[1];
     assert_eq!(wifi.kind, InterfaceKind::WiFi);
-    assert!((wifi.signal.unwrap() - 0.5).abs() < 1e-6);
+    // -70 dBm, the way NetworkManager shows it (the quality, 35 of 70,
+    // has a scale of the driver's choosing).
+    assert!((wifi.signal.unwrap() - 0.6).abs() < 1e-6);
     assert_eq!(wifi.link_mbps, None);
 
     let vpn = &net.interfaces[2];
@@ -1415,6 +1464,7 @@ fn the_service_reads_other_processes_files() {
         &format!("{pid}/io"),
         "rchar: 1\nwchar: 2\nread_bytes: 4096\nwrite_bytes: 8192\n",
     );
+    t.write(&format!("{pid}/smaps_rollup"), "Rss: 900 kB\nPss: 512 kB\n");
     t.link(&format!("{pid}/exe"), "/usr/bin/game");
     t.link(&format!("{pid}/fd/3"), "/dev/dri/renderD128");
     // A socket link's target is not a path in the tree.
@@ -1445,6 +1495,7 @@ fn the_service_reads_other_processes_files() {
     assert_eq!(extras.executable.as_deref(), Some("/usr/bin/game"));
     assert_eq!(extras.io, Some((4096, 8192)));
     assert_eq!(extras.sockets, vec![9001]);
+    assert_eq!(extras.pss, Some(512 * 1024));
     assert_eq!(helper.process(1).unwrap(), None, "a process that is gone");
 
     let zones = helper.rapl().unwrap();
@@ -1563,4 +1614,60 @@ fn real_machines_read_cleanly() {
             let _ = c.collect(&root, &mut snap);
         }
     }
+}
+
+#[test]
+fn usb_drives_and_emmc_are_told_apart() {
+    use corewatch_core::disk::{DiskCollector, DiskKind};
+
+    let t = Tree::new("disk-kinds");
+    let mut stats = String::new();
+    let disk = |name: &str, device: &str| {
+        t.write(&format!("{device}/model"), "Drive\n");
+        t.link(&format!("sys/block/{name}/device"), device);
+        t.write(&format!("sys/block/{name}/size"), "1000\n");
+        t.write(&format!("sys/block/{name}/removable"), "0\n");
+        t.write(&format!("sys/block/{name}/queue/rotational"), "1\n");
+    };
+    // An SSD in a USB enclosure: rotational and not removable, says the bridge.
+    disk(
+        "sda",
+        "sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0",
+    );
+    // A board's eMMC and its boot areas.
+    disk(
+        "mmcblk0",
+        "sys/devices/platform/fe2e0000.mmc/mmc_host/mmc0/mmc0:0001",
+    );
+    t.write(
+        "sys/devices/platform/fe2e0000.mmc/mmc_host/mmc0/mmc0:0001/type",
+        "MMC\n",
+    );
+    t.link(
+        "sys/block/mmcblk0boot0/device",
+        "sys/devices/platform/fe2e0000.mmc/mmc_host/mmc0/mmc0:0001",
+    );
+    t.write("sys/block/mmcblk0boot0/size", "8192\n");
+    for name in ["sda", "mmcblk0", "mmcblk0boot0"] {
+        stats.push_str(&format!(" 8 0 {name} 1 0 2 0 1 0 2 0 0 0 0\n"));
+    }
+    t.write("proc/diskstats", &stats);
+    let root = t.root();
+    let mut collector = DiskCollector::new(&root).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let kinds: Vec<(String, DiskKind)> = snap
+        .disk
+        .unwrap()
+        .disks
+        .into_iter()
+        .map(|d| (d.name, d.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (String::from("mmcblk0"), DiskKind::Emmc),
+            (String::from("sda"), DiskKind::Usb),
+        ]
+    );
 }

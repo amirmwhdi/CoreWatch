@@ -286,7 +286,7 @@ impl Collector for SensorCollector {
                     .temps
                     .iter()
                     .filter_map(|t| {
-                        let celsius = read_milli(&t.path)?;
+                        let celsius = read_drive_temp(&t.path)?;
                         plausible(chip.kind, celsius).then(|| Temperature {
                             label: t.label.clone(),
                             index: t.index,
@@ -494,6 +494,43 @@ fn read_number(path: &Path) -> Option<i64> {
 /// hwmon temperatures are in millidegrees Celsius.
 fn read_milli(path: &Path) -> Option<f32> {
     read_number(path).map(|v| v as f32 / 1000.0)
+}
+
+/// How often a SATA drive's temperature (drivetemp) is read. Each read is
+/// a SMART command, and the kernel's drivetemp documentation warns that it
+/// may reset a hard disk's spin-down timer: read once a minute, not every
+/// second, so a disk can still go to sleep.
+pub const DRIVETEMP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A temperature file read at most every [`DRIVETEMP_EVERY`] when it
+/// belongs to a drivetemp chip, else every time. Shared by the Sensors and
+/// Disks collectors, which read the same file.
+pub fn read_drive_temp(path: &Path) -> Option<f32> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    type Readings = HashMap<PathBuf, (Instant, Option<f32>)>;
+    static LAST: OnceLock<Mutex<Readings>> = OnceLock::new();
+
+    let drivetemp = path
+        .parent()
+        .and_then(|chip| read_trimmed(&chip.join("name")))
+        .is_some_and(|n| n == "drivetemp");
+    if !drivetemp {
+        return read_milli(path);
+    }
+    let cache = LAST.get_or_init(Mutex::default);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, value)) = cache.get(path) {
+        if at.elapsed() < DRIVETEMP_EVERY {
+            return *value;
+        }
+    }
+    let value = read_milli(path);
+    cache.insert(path.to_path_buf(), (Instant::now(), value));
+    value
 }
 
 #[cfg(test)]

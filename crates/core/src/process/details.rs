@@ -26,6 +26,10 @@ pub struct Details {
     pub io: Option<(u64, u64)>,
     /// Inodes of its sockets; `None` when its descriptors cannot be read.
     pub sockets: Option<Vec<u32>>,
+    /// Its proportional memory (PSS): private pages plus its share of the
+    /// pages it shares, in bytes. Fairer than the list's private memory for
+    /// programs that share a lot (browsers). `None` when unreadable.
+    pub pss: Option<u64>,
 }
 
 /// Read the details of the process that started at `start_ticks`.
@@ -35,7 +39,10 @@ pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<
         ProcessSource::Direct => read_direct(pid),
         ProcessSource::FlatpakHost => read_host(pid)?,
     };
-    let unread = parts.executable.is_none() || parts.io.is_none() || parts.sockets.is_none();
+    let unread = parts.executable.is_none()
+        || parts.io.is_none()
+        || parts.sockets.is_none()
+        || parts.pss.is_none();
     if source == ProcessSource::Direct && unread && super::current_uid() != 0 {
         // Another user's process: what only root can read comes through
         // the system service, when it runs.
@@ -46,6 +53,7 @@ pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<
             if parts.sockets.is_none() {
                 parts.sockets = Some(extras.sockets);
             }
+            parts.pss = parts.pss.or(extras.pss);
         }
     }
     let stat = parts
@@ -65,6 +73,7 @@ struct Parts {
     executable: Option<String>,
     io: Option<(u64, u64)>,
     sockets: Option<Vec<u32>>,
+    pss: Option<u64>,
 }
 
 fn build(stat: ProcStat, parts: Parts) -> Details {
@@ -79,6 +88,7 @@ fn build(stat: ProcStat, parts: Parts) -> Details {
         started_secs: stat.start_ticks as f64 / hz,
         io: parts.io,
         sockets: parts.sockets,
+        pss: parts.pss,
     }
 }
 
@@ -101,6 +111,7 @@ fn read_direct(pid: u32) -> Parts {
             .map(|p| p.to_string_lossy().into_owned()),
         io: read("io").map(text).and_then(|t| parse_io(&t)),
         sockets,
+        pss: read("smaps_rollup").map(text).and_then(|t| parse_pss(&t)),
     }
 }
 
@@ -114,6 +125,7 @@ x=$(readlink "$d/exe" 2>/dev/null) && printf 'X %s\n' "$x"
 while read -r k v; do
   case $k in read_bytes:|write_bytes:) printf 'I %s %s\n' "$k" "$v" ;; esac
 done < "$d/io" 2>/dev/null
+p=$(grep '^Pss:' "$d/smaps_rollup" 2>/dev/null) && printf 'P %s\n' "$p"
 if [ -r "$d/fd" ]; then
   echo D
   ls -l "$d/fd" 2>/dev/null | while IFS= read -r l; do
@@ -152,6 +164,8 @@ fn parse_host(text: &str) -> Parts {
                 Some(("write_bytes:", n)) => written = n.trim().parse().ok(),
                 _ => {}
             }
+        } else if let Some(pss) = line.strip_prefix("P ") {
+            parts.pss = parse_pss(pss);
         } else if line == "D" {
             parts.sockets = Some(Vec::new());
         } else if let Some(inode) = line.strip_prefix("F ") {
@@ -164,6 +178,18 @@ fn parse_host(text: &str) -> Parts {
     }
     parts.io = read.zip(written);
     parts
+}
+
+/// The `Pss:` line of `/proc/<pid>/smaps_rollup`, in bytes.
+pub(crate) fn parse_pss(text: &str) -> Option<u64> {
+    let kb: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Pss:"))?
+        .split_ascii_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
 }
 
 /// `/proc/<pid>/cmdline`: arguments separated (and ended) by NUL.

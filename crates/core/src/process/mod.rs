@@ -13,8 +13,8 @@ mod parse;
 mod source;
 mod users;
 
-pub(crate) use details::parse_io;
 pub use details::{details, Details};
+pub(crate) use details::{parse_io, parse_pss};
 pub use parse::{parse_passwd, parse_proc_stat, parse_statm, ProcStat};
 pub use source::{current_uid, send_signal, set_priority, ProcessSignal, ProcessSource};
 pub(crate) use source::{gpu_fds, socket_owners_direct};

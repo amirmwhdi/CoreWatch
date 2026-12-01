@@ -218,11 +218,14 @@ impl ResourcePage for OverviewPage {
         }
 
         self.update_gpus(s);
-        if let Some(g) = s
-            .gpu
-            .as_ref()
-            .and_then(|g| g.gpus().next().or(g.devices.first()))
-        {
+        // The card at work: on a hybrid laptop the discrete one sleeps most
+        // of the time while the integrated one draws the screen.
+        if let Some(g) = s.gpu.as_ref().and_then(|g| {
+            g.gpus()
+                .find(|d| !d.asleep)
+                .or_else(|| g.gpus().next())
+                .or(g.devices.first())
+        }) {
             // Like the GPU page: usage when the driver reports it, else the clock.
             let value = match (g.usage(), g.freq_mhz) {
                 _ if g.asleep => String::from("Asleep"),

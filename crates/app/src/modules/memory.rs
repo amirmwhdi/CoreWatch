@@ -79,6 +79,11 @@ impl ResourcePage for MemoryPage {
         let size = format::size;
 
         self.graph.push(m.used_fraction());
+        self.graph
+            .update_property(&[gtk::accessible::Property::Label(&format::fmt(
+                "Memory used: {value}",
+                &[("value", &format::percent(m.used_fraction()))],
+            ))]);
         self.used.set_subtitle(&format::fmt(
             // e.g. "6.2 GiB of 16 GiB (39%)"
             "{used} of {total} ({percent})",

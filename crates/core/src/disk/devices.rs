@@ -18,6 +18,13 @@ pub(crate) fn physical_size(root: &SysRoot, name: &str) -> Option<u64> {
     if name.contains('/') || VIRTUAL_PREFIXES.iter().any(|p| name.starts_with(p)) {
         return None;
     }
+    // eMMC's boot and replay-protected areas are separate block devices of
+    // the same chip, not disks.
+    if name.starts_with("mmcblk")
+        && (name.contains("boot") || name.ends_with("rpmb") || name.contains("gp"))
+    {
+        return None;
+    }
     // Partitions have no /sys/block entry; virtual disks have no `device`.
     if !root.sys_path(&format!("block/{name}/device")).exists() {
         return None;
@@ -90,8 +97,21 @@ pub(crate) fn read_info(root: &SysRoot, name: &str) -> DeviceInfo {
         .or_else(|| read("device/name"))
         .unwrap_or_else(|| name.to_owned());
 
-    let kind = if name.starts_with("nvme") {
+    let on_usb = root
+        .sys_path(&format!("block/{name}/device"))
+        .canonicalize()
+        .is_ok_and(|p| {
+            p.components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with("usb"))
+        });
+    // eMMC: an MMC device of type "MMC" (SD cards say "SD").
+    let emmc = name.starts_with("mmcblk") && read("device/type").as_deref() == Some("MMC");
+    let kind = if name.starts_with("nvme") && !on_usb {
         DiskKind::Nvme
+    } else if emmc {
+        DiskKind::Emmc
+    } else if on_usb && read("removable").as_deref() != Some("1") {
+        DiskKind::Usb
     } else if read("removable").as_deref() == Some("1") {
         DiskKind::Removable
     } else if read("queue/rotational").as_deref() == Some("1") {

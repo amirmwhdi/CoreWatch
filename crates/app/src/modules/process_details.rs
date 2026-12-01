@@ -48,6 +48,8 @@ struct Window {
     end: gtk::Button,
     /// The last disk counters and when they were read, for the speeds.
     last_io: Cell<Option<((u64, u64), Instant)>>,
+    /// The proportional memory (PSS) from the last details read.
+    pss: Cell<Option<u64>>,
     /// The nice value shown, so a refresh does not undo a change in progress.
     nice: Cell<i32>,
     /// Set while the priority row is being filled, not changed by the user.
@@ -299,6 +301,7 @@ fn build(process: &ProcessRow) -> Window {
         suspend,
         end,
         last_io: Cell::new(None),
+        pss: Cell::new(None),
         nice: Cell::new(0),
         filling: Cell::new(false),
         suspended: Cell::new(false),
@@ -313,7 +316,20 @@ impl Window {
     /// The numbers the process list already has.
     fn live(&self, process: &ProcessRow) {
         set(&self.cpu, &process.cpu_text());
-        set(&self.memory, &process.memory_text());
+        set(
+            &self.memory,
+            &match self.pss.get() {
+                // private memory, then the share of shared memory counted in
+                Some(pss) => format::fmt(
+                    "{private} private · {pss} with its share of shared memory",
+                    &[
+                        ("private", &process.memory_text()),
+                        ("pss", &format::size(pss)),
+                    ],
+                ),
+                None => process.memory_text(),
+            },
+        );
         // The GPU share, then what it does on each card and its memory.
         let gpu = process.gpu_text();
         let detail = process.gpu_detail();
@@ -368,6 +384,7 @@ impl Window {
             self.fill_priority(d.nice);
         }
         self.show_io(d.io);
+        self.pss.set(d.pss);
     }
 
     /// Select the level of `nice`, or the nearest one below.

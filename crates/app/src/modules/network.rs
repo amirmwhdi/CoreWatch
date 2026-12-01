@@ -139,6 +139,7 @@ struct InterfaceBlock {
     upload: adw::ActionRow,
     ipv4: adw::ActionRow,
     ipv6: adw::ActionRow,
+    wifi: adw::ActionRow,
 }
 
 impl InterfaceBlock {
@@ -171,9 +172,12 @@ impl InterfaceBlock {
         download.add_prefix(&legend_dot("primary"));
         upload.add_prefix(&legend_dot("secondary"));
         let (ipv4, ipv6) = (row("IPv4 address"), row("IPv6 address"));
+        let wifi = row("Wi-Fi network");
+        wifi.set_visible(false);
         let rows = adw::PreferencesGroup::new();
         rows.add(&download);
         rows.add(&upload);
+        rows.add(&wifi);
         rows.add(&ipv4);
         rows.add(&ipv6);
         if let Some(mac) = &interface.mac {
@@ -199,6 +203,7 @@ impl InterfaceBlock {
             upload,
             ipv4,
             ipv6,
+            wifi,
         }
     }
 
@@ -241,7 +246,32 @@ impl InterfaceBlock {
         );
         set_optional(&self.ipv4, &v4);
         set_optional(&self.ipv6, &v6);
+        set_optional(&self.wifi, &wifi_text(interface));
     }
+}
+
+/// "Home · 5 GHz · −60 dBm · 866.7 Mb/s"; empty when not on Wi-Fi.
+fn wifi_text(interface: &NetInterface) -> String {
+    let Some(w) = interface.wifi.as_ref().filter(|_| interface.connected) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(
+        w.ssid
+            .clone()
+            .unwrap_or_else(|| String::from("Hidden network")),
+    );
+    parts.extend(w.band().map(String::from));
+    // signal strength in decibel-milliwatts, e.g. "−60 dBm"
+    parts.extend(
+        w.signal_dbm
+            .map(|d| format::fmt("{dbm} dBm", &[("dbm", &d.to_string().replace('-', "−"))])),
+    );
+    parts.extend(
+        w.tx_mbps
+            .map(|m| format::fmt("{mbps} Mb/s", &[("mbps", &format!("{m:.0}"))])),
+    );
+    parts.join(" · ")
 }
 
 /// Set a row's text only when it changed, and hide the row when empty.

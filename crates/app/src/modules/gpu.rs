@@ -139,10 +139,55 @@ pub fn load_text(load: Result<f32, Missing>) -> String {
     }
 }
 
-/// The longer explanation of a missing load, for the state panel.
-fn missing_text(missing: Missing) -> Option<(String, String)> {
+/// NVIDIA's driver version from the loaded module (`550.120`), for the
+/// Flatpak GL extension's name (`nvidia-550-120`).
+fn nvidia_version() -> Option<String> {
+    std::fs::read_to_string("/sys/module/nvidia/version")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The longer explanation of a missing load, for the state panel: why the
+/// driver gives none, and what would give it.
+fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(String, String)> {
     let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+    let flatpak = std::path::Path::new("/.flatpak-info").exists();
     match missing {
+        Missing::NeedsLibrary if flatpak => {
+            let ext = nvidia_version().map_or_else(
+                || String::from("org.freedesktop.Platform.GL.nvidia-<driver version>"),
+                |v| format!("org.freedesktop.Platform.GL.nvidia-{}", v.replace('.', "-")),
+            );
+            Some((
+                String::from("NVIDIA's management library (NVML) is missing"),
+                format::fmt(
+                    // the Flatpak extension that carries NVIDIA's library
+                    "The Flatpak gets it from the NVIDIA GL extension of the driver \
+                     that runs: flatpak install flathub {ext}",
+                    &[("ext", &ext)],
+                ),
+            ))
+        }
+        Missing::NotSupported => match driver {
+            Some("nouveau") => pair(
+                "The open nouveau driver reports no load",
+                "It does not read NVIDIA cards' counters. NVIDIA's own driver does, \
+                 and Corewatch reads it through NVML.",
+            ),
+            Some("radeon") => pair(
+                "The older radeon driver reports no load",
+                "Radeon HD 7000 and R7/R9 200 cards (GCN 1 and 2) can run on amdgpu, \
+                 which reports it: boot with radeon.si_support=0 amdgpu.si_support=1 \
+                 (or the cik_ variants).",
+            ),
+            Some("i915") => pair(
+                "The driver reports no idle time",
+                "Its power saving (RC6) is off, as in virtual machines: the load comes \
+                 from the processes' use instead.",
+            ),
+            _ => None,
+        },
         Missing::Asleep => pair(
             "Asleep, saving power",
             "Corewatch does not wake it. Live values return when an app uses it.",
@@ -749,7 +794,11 @@ impl CardView {
             return;
         }
         // Asleep, resting, resetting, no NVML: nothing to read, only why.
-        let explained = d.load.err().and_then(missing_text).is_some();
+        let explained = d
+            .load
+            .err()
+            .and_then(|m| missing_text(m, d.info.driver.as_deref()))
+            .is_some();
         self.monitored.set_visible(!explained);
         self.update_warnings(d, slowing_since);
         self.update_state(d, processes, last_awake);
@@ -793,9 +842,20 @@ impl CardView {
                 &format::size(gtt),
                 &gtt_total.map_or_else(|| String::from("Shared memory"), |t| of(format::size(t))),
             ),
-            // Never reported (Intel's integrated graphics share memory and
-            // say nothing of it): no tile.
-            _ => self.memory.show(false),
+            // Never reported by the card (Intel's integrated graphics share
+            // memory and say nothing of it): what the processes hold.
+            _ => {
+                let held: Option<u64> = processes
+                    .iter()
+                    .filter_map(|p| p.usage.memory)
+                    .reduce(|a, b| a + b);
+                match held {
+                    Some(bytes) => self
+                        .memory
+                        .set(&format::size(bytes), "Shared, held by apps"),
+                    None => self.memory.show(false),
+                }
+            }
         }
         match d.hottest() {
             Some(t) => self.hottest.set(
@@ -947,6 +1007,12 @@ impl CardView {
                 ));
             }
         }
+        if d.crash_dump {
+            texts.push(String::from(
+                "The card hung and the driver reset it; apps using it may have closed. \
+                 The kernel log (journalctl -k) says why.",
+            ));
+        }
         if d.vram_fraction().is_some_and(|f| f >= VRAM_ALMOST_FULL) {
             texts.push(format::fmt(
                 "Video memory is almost full: {used}",
@@ -986,7 +1052,8 @@ impl CardView {
         for row in self.awake_rows.borrow_mut().drain(..) {
             self.state.remove(&row);
         }
-        if let Some((title, mut subtitle)) = d.load.err().and_then(missing_text) {
+        let driver = d.info.driver.as_deref();
+        if let Some((title, mut subtitle)) = d.load.err().and_then(|m| missing_text(m, driver)) {
             if d.asleep {
                 if let Some(when) = last_awake {
                     subtitle = format::fmt(
