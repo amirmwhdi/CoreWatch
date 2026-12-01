@@ -75,16 +75,16 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         # A virtual display lets the template test build the real window.
-        run: scripts/run-with-display.sh cargo test --workspace
+        run: scripts/run-with-display.sh cargo test --locked --workspace
       - name: Desktop entry and metainfo
         run: |
           desktop-file-validate data/io.github.amirmwhdi.Corewatch.desktop
           appstreamcli validate --no-net --explain data/io.github.amirmwhdi.Corewatch.metainfo.xml
       - name: Release build
-        run: cargo build --workspace --release
+        run: cargo build --locked --workspace --release
 
   service:
     name: System service (systemd)

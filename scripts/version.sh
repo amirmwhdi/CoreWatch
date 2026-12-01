@@ -45,7 +45,7 @@ current() {
 # Every place a version is written, one "file: version" line each.
 found() {
     printf '%s: %s\n' "$meson" "$(sed -n "s/^  version: '\(.*\)',$/\1/p" "$meson")"
-    for crate in corewatch corewatch-core; do
+    for crate in corewatch corewatch-core corewatch-daemon; do
         printf '%s (%s): %s\n' "$cargo_lock" "$crate" "$(awk -v name="$crate" '
             $0 == "name = \"" name "\"" { getline; gsub(/version = |"/, ""); print; exit }
         ' "$cargo_lock")"
@@ -116,9 +116,9 @@ bump() {
     awk -v v="$new" '!done && /^version = "/ { $0 = "version = \"" v "\""; done = 1 } 1' \
         "$cargo_toml" >"$tmp/f" && cat "$tmp/f" >"$cargo_toml"
 
-    # Cargo.lock: the two workspace crates, not a dependency of that version.
+    # Cargo.lock: the workspace's crates, not a dependency of that version.
     awk -v v="$new" '
-        /^name = "corewatch(-core)?"$/ { print; getline; $0 = "version = \"" v "\"" }
+        /^name = "corewatch(-core|-daemon)?"$/ { print; getline; $0 = "version = \"" v "\"" }
         1' "$cargo_lock" >"$tmp/f" && cat "$tmp/f" >"$cargo_lock"
 
     sed -i "s/^  version: '.*',$/  version: '$new',/" "$meson"
