@@ -112,21 +112,23 @@ impl Reader {
         matches!(self, Self::Direct { .. })
     }
 
-    /// Which processes hold GPU descriptors (`/dev/dri/*`), among `pids`.
-    pub fn gpu_fds(&self, root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<u32>> {
+    /// Which processes hold GPU descriptors (`/dev/dri/*`), among `pids`,
+    /// with the device node each points to (`renderD128`).
+    pub fn gpu_fds(&self, root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<(u32, String)>> {
         let mut found = HashMap::new();
         for &pid in pids {
             // Other users' descriptors cannot be read without root.
             let Ok(fds) = std::fs::read_dir(root.proc_path(&format!("{pid}/fd"))) else {
                 continue;
             };
-            let gpu: Vec<u32> = fds
+            let gpu: Vec<(u32, String)> = fds
                 .flatten()
-                .filter(|fd| {
-                    std::fs::read_link(fd.path())
-                        .is_ok_and(|target| target.starts_with("/dev/dri/"))
+                .filter_map(|fd| {
+                    let target = std::fs::read_link(fd.path()).ok()?;
+                    let node = target.strip_prefix("/dev/dri/").ok()?;
+                    let number = fd.file_name().to_str()?.parse().ok()?;
+                    Some((number, node.to_string_lossy().into_owned()))
                 })
-                .filter_map(|fd| fd.file_name().to_str()?.parse().ok())
                 .collect();
             if !gpu.is_empty() {
                 found.insert(pid, gpu);

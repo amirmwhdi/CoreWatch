@@ -15,6 +15,7 @@ use crate::app_icons::AppIcons;
 use crate::format;
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
+use corewatch_core::process::gpu::CardUsage;
 use corewatch_core::process::{current_uid, ProcessCollector, ProcessInfo, ProcessSource};
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::{gio, glib};
@@ -368,7 +369,7 @@ impl ProcessesPage {
 
     /// `nvml`: GPU usage by pid that NVIDIA's driver reports, merged with the
     /// usage the processes' own GPU files give.
-    fn sync(&self, processes: &[ProcessInfo], nvml: &HashMap<u32, f32>) {
+    fn sync(&self, processes: &[ProcessInfo], nvml: &HashMap<u32, Vec<CardUsage>>) {
         // At the top, stay at the top: the rows move every update, and GTK
         // would otherwise follow the row that was first to its new place.
         let at_top = self.columns.vadjustment().is_none_or(|a| a.value() < 1.0);
@@ -544,11 +545,12 @@ impl ResourcePage for ProcessesPage {
         self.generation.set(sample.generation);
         // The one other field this page reads: NVIDIA cards report usage per
         // process to the GPU collector (NVML), not in the processes' files.
-        let nvml: HashMap<u32, f32> = snapshot
-            .gpu
-            .as_ref()
-            .map(|g| g.process_usage.iter().copied().collect())
-            .unwrap_or_default();
+        let mut nvml: HashMap<u32, Vec<CardUsage>> = HashMap::new();
+        if let Some(g) = &snapshot.gpu {
+            for (pid, usage) in &g.processes {
+                nvml.entry(*pid).or_default().push(usage.clone());
+            }
+        }
         self.sync(&sample.processes, &nvml);
     }
 
@@ -602,9 +604,13 @@ fn any_child(row: &row::ProcessRow, f: impl Fn(&row::ProcessRow) -> bool) -> boo
     })
 }
 
-/// A process's GPU usage: the larger of its DRM files' and NVML's.
-fn gpu_of(info: &ProcessInfo, nvml: &HashMap<u32, f32>) -> Option<f32> {
-    match (info.gpu, nvml.get(&info.pid).copied()) {
+/// A process's GPU usage: its busiest card, from its DRM files and NVML.
+/// NVML knows every user's processes; DRM files only the readable ones.
+fn gpu_of(info: &ProcessInfo, nvml: &HashMap<u32, Vec<CardUsage>>) -> Option<f32> {
+    let from_nvml = nvml
+        .get(&info.pid)
+        .map(|cards| cards.iter().map(CardUsage::busy).fold(0.0, f32::max));
+    match (info.gpu, from_nvml) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     }

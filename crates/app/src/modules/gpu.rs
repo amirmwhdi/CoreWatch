@@ -7,7 +7,7 @@ use crate::format;
 use crate::widgets::{Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::gpu::{GpuCollector, GpuDevice};
+use corewatch_core::gpu::{GpuCollector, GpuDevice, GpuKind, Missing};
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
@@ -72,7 +72,7 @@ impl ResourcePage for GpuPage {
             && blocks
                 .iter()
                 .zip(&gpu.devices)
-                .all(|((id, _), d)| id == &d.id);
+                .all(|((id, _), d)| id == &d.info.id);
         if !same {
             for (_, block) in blocks.drain(..) {
                 self.gpus_box.remove(&block.container);
@@ -80,7 +80,7 @@ impl ResourcePage for GpuPage {
             for device in &gpu.devices {
                 let block = GpuBlock::new(device);
                 self.gpus_box.append(&block.container);
-                blocks.push((device.id.clone(), block));
+                blocks.push((device.info.id.clone(), block));
             }
         }
         for ((_, block), device) in blocks.iter().zip(&gpu.devices) {
@@ -97,7 +97,7 @@ impl ResourcePage for GpuPage {
         if let Some(usage) = gpu.max_usage() {
             return Some(format::percent(usage));
         }
-        let first = gpu.devices.first()?;
+        let first = gpu.gpus().next().or(gpu.devices.first())?;
         if first.asleep {
             return Some(String::from("Asleep"));
         }
@@ -126,21 +126,26 @@ struct GpuBlock {
 impl GpuBlock {
     fn new(device: &GpuDevice) -> Self {
         let title = gtk::Label::builder()
-            .label(device.name.as_str())
+            .label(device.info.name.as_str())
             .xalign(0.0)
             .wrap(true)
             .selectable(true)
             .css_classes(["heading"])
             .build();
         let driver = device
+            .info
             .driver
             .clone()
             .unwrap_or_else(|| String::from("Unknown"));
         let description = gtk::Label::builder()
             .label(format::fmt(
-                // e.g. "Driver amdgpu · 0000:01:00.0"
-                "Driver {driver} · {id}",
-                &[("driver", &driver), ("id", &device.id)],
+                // e.g. "Discrete · Driver amdgpu · 0000:01:00.0"
+                "{kind} · Driver {driver} · {id}",
+                &[
+                    ("kind", &kind_label(device.info.kind)),
+                    ("driver", &driver),
+                    ("id", &device.info.id),
+                ],
             ))
             .xalign(0.0)
             .selectable(true)
@@ -153,7 +158,7 @@ impl GpuBlock {
         let graph = Graph::new(140);
         graph.update_property(&[gtk::accessible::Property::Label(&format::fmt(
             "Load of {model}",
-            &[("model", &device.name)],
+            &[("model", &device.info.name)],
         ))]);
 
         let rows = adw::PreferencesGroup::new();
@@ -203,23 +208,22 @@ impl GpuBlock {
     }
 
     fn update(&self, d: &GpuDevice) {
-        if self.title.label() != d.name.as_str() {
-            self.title.set_label(&d.name);
+        if self.title.label() != d.info.name.as_str() {
+            self.title.set_label(&d.info.name);
             self.graph
                 .update_property(&[gtk::accessible::Property::Label(&format::fmt(
                     "Load of {model}",
-                    &[("model", &d.name)],
+                    &[("model", &d.info.name)],
                 ))]);
         }
         // Load when the driver reports it; nouveau and older Intel chips
         // without RC6 report only the clock, so the graph shows the clock's
         // share of its maximum there.
-        let graph_value = if d.asleep {
-            Some(0.0)
-        } else if d.usage_pending {
-            None
-        } else {
-            d.usage.or_else(|| d.freq_fraction())
+        let graph_value = match d.load {
+            _ if d.asleep => Some(0.0),
+            Ok(load) => Some(load),
+            Err(Missing::Measuring) => None,
+            Err(_) => d.freq_fraction(),
         };
         if let Some(value) = graph_value {
             self.graph.push(value);
@@ -228,11 +232,7 @@ impl GpuBlock {
 
         set(
             &self.usage,
-            (!d.asleep).then(|| match d.usage {
-                Some(usage) => format::percent(usage),
-                None if d.usage_pending => "…".to_owned(),
-                None => String::from("Not reported by the driver"),
-            }),
+            (!d.asleep && d.info.kind.is_gpu()).then(|| load_text(d.load)),
         );
         set(&self.clock, pair(d.freq_mhz, d.max_freq_mhz, mhz));
         set(
@@ -259,6 +259,29 @@ impl GpuBlock {
             .map(rpm)
             .or_else(|| d.fan_percent.map(format::percent));
         set(&self.fan, fan);
+    }
+}
+
+/// The load, or why it is not known.
+fn load_text(load: Result<f32, Missing>) -> String {
+    match load {
+        Ok(load) => format::percent(load),
+        Err(Missing::Measuring) => "…".to_owned(),
+        Err(Missing::Asleep) => String::from("Asleep"),
+        Err(Missing::Resetting) => String::from("The card is resetting"),
+        Err(Missing::NeedsLibrary) => String::from("Needs NVIDIA's management library (NVML)"),
+        Err(Missing::NeedsRestart) => String::from("Restart needed after a driver update"),
+        Err(Missing::NeedsRoot) => String::from("Needs administrator rights"),
+        Err(Missing::NotSupported) => String::from("Not reported by this driver"),
+    }
+}
+
+fn kind_label(kind: GpuKind) -> String {
+    match kind {
+        GpuKind::Discrete => String::from("Discrete"),
+        GpuKind::Integrated => String::from("Integrated"),
+        GpuKind::Virtual => String::from("Virtual"),
+        GpuKind::DisplayOnly => String::from("Display only"),
     }
 }
 

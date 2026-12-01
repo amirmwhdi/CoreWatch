@@ -82,11 +82,13 @@ fn main() {
         }
         if let Some(gpu) = &snap.gpu {
             for g in &gpu.devices {
-                let usage_str = g.usage.map_or("-".into(), |u| format!("{:.0}%", u * 100.0));
+                let usage_str = g
+                    .usage()
+                    .map_or("-".into(), |u| format!("{:.0}%", u * 100.0));
                 let freq_str = g.freq_mhz.map_or("-".into(), |f| format!("{f} MHz"));
                 println!(
-                    "GPU {:>3}  {} ({:?})  clock {}  temp {:?}",
-                    usage_str, g.name, g.vendor, freq_str, g.temp_c
+                    "GPU {:>3}  {} ({:?}, {:?})  clock {}  temp {:?}",
+                    usage_str, g.info.name, g.info.vendor, g.info.kind, freq_str, g.temp_c
                 );
             }
         }

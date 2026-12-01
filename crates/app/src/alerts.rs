@@ -154,8 +154,8 @@ fn alerts(s: &Snapshot, limits: &AlertSettings) -> Vec<Alert> {
         for device in &gpu.devices {
             if let Some(celsius) = device.temp_c {
                 list.push(temperature(
-                    &format!("gpu-temperature-{}", device.id),
-                    &device.name,
+                    &format!("gpu-temperature-{}", device.info.id),
+                    &device.info.name,
                     "gpu",
                     celsius as f32,
                 ));

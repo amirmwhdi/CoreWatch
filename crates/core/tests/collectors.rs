@@ -461,7 +461,7 @@ fn missing_power_supply_disables_battery() {
 
 #[test]
 fn intel_gpu_load_comes_from_its_idle_time() {
-    use corewatch_core::gpu::{GpuCollector, GpuVendor};
+    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
 
     let root = fixture("laptop");
     let mut collector = GpuCollector::new(&root).unwrap();
@@ -472,10 +472,12 @@ fn intel_gpu_load_comes_from_its_idle_time() {
     // card0-eDP-1 is a connector, not a second card.
     assert_eq!(gpu.devices.len(), 1);
     let dev = &gpu.devices[0];
-    assert_eq!(dev.vendor, GpuVendor::Intel);
-    assert_eq!(dev.driver.as_deref(), Some("i915"));
+    assert_eq!(dev.info.vendor, GpuVendor::Intel);
+    assert_eq!(dev.info.kind, GpuKind::Integrated);
+    assert_eq!(dev.info.driver.as_deref(), Some("i915"));
+    assert_eq!(dev.info.nodes, ["card0"]);
     // The load needs two readings of the RC6 counter.
-    assert_eq!(dev.usage, None);
+    assert_eq!(dev.load, Err(Missing::Measuring));
     assert_eq!(dev.freq_mhz, Some(700));
     assert_eq!(dev.freq_fraction(), Some(0.5));
     assert_eq!(dev.temp_c, Some(45));
@@ -483,12 +485,12 @@ fn intel_gpu_load_comes_from_its_idle_time() {
     // The fixture's counter does not move: the GT was never idle.
     std::thread::sleep(std::time::Duration::from_millis(20));
     collector.collect(&root, &mut snap).unwrap();
-    assert_eq!(snap.gpu.unwrap().devices[0].usage, Some(1.0));
+    assert_eq!(snap.gpu.unwrap().devices[0].load, Ok(1.0));
 }
 
 #[test]
 fn gpus_of_every_vendor_report_what_their_driver_has() {
-    use corewatch_core::gpu::{GpuCollector, GpuVendor};
+    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
 
     let root = fixture("gpus");
     let mut collector = GpuCollector::new(&root).unwrap();
@@ -496,15 +498,17 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
     collector.collect(&root, &mut snap).unwrap();
     let gpus = snap.gpu.unwrap().devices;
 
-    // The network card is not a GPU; Intel's integrated one comes last.
-    let ids: Vec<_> = gpus.iter().map(|g| g.id.as_str()).collect();
+    // The network card is not a GPU; discrete cards come before Intel's
+    // integrated one.
+    let ids: Vec<_> = gpus.iter().map(|g| g.info.id.as_str()).collect();
     assert_eq!(ids, ["0000:01:00.0", "0000:02:00.0", "0000:00:02.0"]);
 
     let amd = &gpus[0];
-    assert_eq!(amd.name, "AMD Radeon RX 580 Armor 4G OC");
-    assert_eq!(amd.vendor, GpuVendor::Amd);
-    assert_eq!(amd.driver.as_deref(), Some("amdgpu"));
-    assert_eq!(amd.usage, Some(0.37));
+    assert_eq!(amd.info.name, "AMD Radeon RX 580 Armor 4G OC");
+    assert_eq!(amd.info.vendor, GpuVendor::Amd);
+    assert_eq!(amd.info.kind, GpuKind::Discrete);
+    assert_eq!(amd.info.driver.as_deref(), Some("amdgpu"));
+    assert_eq!(amd.load, Ok(0.37));
     assert_eq!(amd.vram_total, Some(8 << 30));
     // The measured clock, and the top level as the maximum.
     assert_eq!(amd.freq_mhz, Some(1150));
@@ -518,18 +522,282 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
 
     // Asleep: named, but nothing read (reading would wake it).
     let nvidia = &gpus[1];
-    assert_eq!(nvidia.name, "NVIDIA GeForce RTX 3060 Lite Hash Rate");
+    assert_eq!(nvidia.info.name, "NVIDIA GeForce RTX 3060 Lite Hash Rate");
+    assert_eq!(nvidia.info.kind, GpuKind::Discrete);
     assert!(nvidia.asleep);
+    assert_eq!(nvidia.load, Err(Missing::Asleep));
     assert_eq!(nvidia.temp_c, None);
 
     let intel = &gpus[2];
-    assert_eq!(intel.name, "Intel Iris Xe Graphics");
-    assert_eq!(intel.driver.as_deref(), Some("xe"));
-    assert_eq!(intel.usage, None); // until the second reading
+    assert_eq!(intel.info.name, "Intel Iris Xe Graphics");
+    assert_eq!(intel.info.kind, GpuKind::Integrated);
+    assert_eq!(intel.info.driver.as_deref(), Some("xe"));
+    assert_eq!(intel.load, Err(Missing::Measuring)); // until the second reading
     assert_eq!(
         (intel.freq_mhz, intel.max_freq_mhz),
         (Some(800), Some(1300))
     );
+}
+
+/// A fake `/sys` written by a test, for links and changes the fixtures in
+/// the repository cannot hold.
+struct Tree(std::path::PathBuf);
+
+impl Tree {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir().join(format!("corewatch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sys/bus/pci/devices")).unwrap();
+        std::fs::create_dir_all(base.join("sys/class/drm")).unwrap();
+        std::fs::create_dir_all(base.join("sys/bus/drivers")).unwrap();
+        Self(base)
+    }
+
+    fn root(&self) -> SysRoot {
+        SysRoot::at(&self.0)
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn link(&self, path: &str, target: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = if target.starts_with('/') {
+            std::path::PathBuf::from(target)
+        } else {
+            self.0.join(target)
+        };
+        std::os::unix::fs::symlink(target, path).unwrap();
+    }
+
+    /// A PCI device `0000:<address>` with its ids, class and driver.
+    fn pci(&self, address: &str, vendor: &str, class: &str, driver: &str) -> String {
+        let dir = format!("sys/devices/pci0000:00/{address}");
+        self.write(&format!("{dir}/vendor"), &format!("0x{vendor}\n"));
+        self.write(&format!("{dir}/device"), "0x0001\n");
+        self.write(&format!("{dir}/subsystem_vendor"), "0x0000\n");
+        self.write(&format!("{dir}/subsystem_device"), "0x0000\n");
+        self.write(&format!("{dir}/class"), &format!("0x{class}\n"));
+        self.write(&format!("{dir}/power/runtime_status"), "active\n");
+        self.link(&format!("sys/bus/pci/devices/{address}"), &dir);
+        self.link(
+            &format!("{dir}/driver"),
+            &format!("sys/bus/drivers/{driver}"),
+        );
+        dir
+    }
+
+    /// A DRM node in `/sys/class/drm` for the device folder `dir`.
+    fn node(&self, name: &str, dir: &str) {
+        self.write(&format!("{dir}/drm/{name}/dev"), "226:0\n");
+        self.link(
+            &format!("sys/class/drm/{name}"),
+            &format!("{dir}/drm/{name}"),
+        );
+        self.link(&format!("{dir}/drm/{name}/device"), dir);
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn cards_are_told_apart_by_kind() {
+    use corewatch_core::gpu::{GpuCollector, GpuKind};
+
+    let t = Tree::new("gpu-kinds");
+    // An AMD APU: off bus 0, but its hwmon has the APU's vddnb voltage.
+    let apu = t.pci("0000:c4:00.0", "1002", "030000", "amdgpu");
+    t.write(&format!("{apu}/hwmon/hwmon1/in1_label"), "vddnb\n");
+    t.write(&format!("{apu}/gpu_busy_percent"), "12\n");
+    t.node("card1", &apu);
+    t.node("renderD129", &apu);
+    // A virtual machine's virtio-gpu: the DRM device sits below the PCI one.
+    let virtio = t.pci("0000:00:01.0", "1af4", "030000", "virtio-pci");
+    let virtio0 = format!("{virtio}/virtio0");
+    t.link(&format!("{virtio0}/driver"), "sys/bus/drivers/virtio_gpu");
+    t.node("card0", &virtio0);
+    // A server's management chip.
+    let ast = t.pci("0000:05:00.0", "1a03", "030000", "ast");
+    t.node("card2", &ast);
+    // An NVIDIA card without nvidia-drm: on PCI only.
+    t.pci("0000:01:00.0", "10de", "030000", "nvidia");
+    // A virtual function of an SR-IOV card: not a card of its own.
+    let vf = t.pci("0000:03:00.1", "8086", "038000", "xe");
+    t.link(
+        &format!("{vf}/physfn"),
+        "sys/devices/pci0000:00/0000:03:00.0",
+    );
+
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent)).unwrap();
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    let gpus = snap.gpu.unwrap();
+    let list: Vec<(&str, GpuKind)> = gpus
+        .devices
+        .iter()
+        .map(|d| (d.info.id.as_str(), d.info.kind))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            ("0000:01:00.0", GpuKind::Discrete),
+            ("0000:c4:00.0", GpuKind::Integrated),
+            ("0000:00:01.0", GpuKind::Virtual),
+            ("0000:05:00.0", GpuKind::DisplayOnly),
+        ]
+    );
+    let apu = &gpus.devices[1];
+    assert_eq!(apu.info.nodes, ["card1", "renderD129"]);
+    assert_eq!(apu.load, Ok(0.12));
+    assert_eq!(gpus.gpus().count(), 2);
+}
+
+#[test]
+fn a_card_plugged_in_later_shows_up() {
+    use corewatch_core::gpu::GpuCollector;
+    use std::time::Duration;
+
+    let t = Tree::new("gpu-hotplug");
+    let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
+    t.node("card0", &igpu);
+    let root = t.root();
+    let mut collector = GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
+        .unwrap()
+        .rediscover_every(Duration::ZERO);
+    let mut snap = Snapshot::new();
+    collector.collect(&root, &mut snap).unwrap();
+    assert_eq!(snap.gpu.take().unwrap().devices.len(), 1);
+
+    // An eGPU over Thunderbolt.
+    let egpu = t.pci("0000:07:00.0", "1002", "030000", "amdgpu");
+    t.node("card1", &egpu);
+    collector.collect(&root, &mut snap).unwrap();
+    let ids: Vec<String> = snap
+        .gpu
+        .take()
+        .unwrap()
+        .devices
+        .iter()
+        .map(|d| d.info.id.clone())
+        .collect();
+    assert_eq!(ids, ["0000:07:00.0", "0000:00:02.0"]);
+
+    // Unplugged again.
+    std::fs::remove_file(t.0.join("sys/class/drm/card1")).unwrap();
+    std::fs::remove_file(t.0.join("sys/bus/pci/devices/0000:07:00.0")).unwrap();
+    collector.collect(&root, &mut snap).unwrap();
+    assert_eq!(snap.gpu.unwrap().devices.len(), 1);
+}
+
+/// NVML stand-ins: a library that is not there, one from an older driver
+/// than the one running, and one with a single card.
+mod fake_nvml {
+    use corewatch_core::gpu::nvml::{
+        NvmlLibrary, NvmlProcess, NvmlReading, NvmlSession, NvmlUnavailable,
+    };
+    use corewatch_core::gpu::EngineClass;
+
+    pub struct Absent;
+    impl NvmlLibrary for Absent {
+        fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+            Err(NvmlUnavailable::Missing)
+        }
+    }
+
+    pub struct Mismatch;
+    impl NvmlLibrary for Mismatch {
+        fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+            Err(NvmlUnavailable::VersionMismatch)
+        }
+    }
+
+    pub struct OneCard {
+        pub lost: bool,
+    }
+    impl NvmlLibrary for OneCard {
+        fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+            Ok(Box::new(Session { lost: self.lost }))
+        }
+    }
+
+    struct Session {
+        lost: bool,
+    }
+    impl NvmlSession for Session {
+        fn device(&mut self, slot: &str) -> Option<usize> {
+            (slot == "0000:01:00.0").then_some(0)
+        }
+        fn name(&self, _: usize) -> Option<String> {
+            Some("NVIDIA GeForce RTX 4060 Laptop GPU".into())
+        }
+        fn read(&self, _: usize) -> NvmlReading {
+            if self.lost {
+                return NvmlReading {
+                    lost: true,
+                    ..NvmlReading::default()
+                };
+            }
+            NvmlReading {
+                usage: Some(0.71),
+                vram_used: Some(3 << 30),
+                vram_total: Some(8 << 30),
+                temp_c: Some(64),
+                ..NvmlReading::default()
+            }
+        }
+        fn processes(&self, _: usize, since: u64) -> (Vec<NvmlProcess>, u64) {
+            let blender = NvmlProcess {
+                pid: 48211,
+                engines: vec![(EngineClass::Render3d, 0.7)],
+                memory: Some(3 << 30),
+            };
+            (vec![blender], since + 1)
+        }
+    }
+}
+
+#[test]
+fn nvidia_cards_are_read_through_nvml() {
+    use corewatch_core::gpu::{EngineClass, GpuCollector, Missing};
+
+    let t = Tree::new("gpu-nvml");
+    t.pci("0000:01:00.0", "10de", "030000", "nvidia");
+    let root = t.root();
+    let read = |lib: Box<dyn corewatch_core::gpu::nvml::NvmlLibrary>| {
+        let mut collector = GpuCollector::with_nvml(&root, lib).unwrap();
+        let mut snap = Snapshot::new();
+        collector.collect(&root, &mut snap).unwrap();
+        snap.gpu.unwrap()
+    };
+
+    let gpu = read(Box::new(fake_nvml::OneCard { lost: false }));
+    let card = &gpu.devices[0];
+    assert_eq!(card.info.name, "NVIDIA GeForce RTX 4060 Laptop GPU");
+    assert_eq!(card.load, Ok(0.71));
+    assert_eq!(card.vram_used, Some(3 << 30));
+    // Every user's processes, with their card and memory.
+    let (pid, usage) = &gpu.processes[0];
+    assert_eq!(*pid, 48211);
+    assert_eq!(usage.card.as_deref(), Some("0000:01:00.0"));
+    assert_eq!(usage.engines, [(EngineClass::Render3d, 0.7)]);
+    assert_eq!(usage.memory, Some(3 << 30));
+
+    // Why there is nothing, when there is nothing.
+    let lost = read(Box::new(fake_nvml::OneCard { lost: true }));
+    assert_eq!(lost.devices[0].load, Err(Missing::Resetting));
+    let absent = read(Box::new(fake_nvml::Absent));
+    assert_eq!(absent.devices[0].load, Err(Missing::NeedsLibrary));
+    let mismatch = read(Box::new(fake_nvml::Mismatch));
+    assert_eq!(mismatch.devices[0].load, Err(Missing::NeedsRestart));
 }
 
 #[test]
@@ -673,8 +941,12 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
     std::fs::write(pid.join("statm"), "100 50 10 1 0 20 0\n").unwrap();
     std::os::unix::fs::symlink("/dev/dri/renderD128", pid.join("fd/3")).unwrap();
     std::os::unix::fs::symlink("/dev/null", pid.join("fd/4")).unwrap();
-    let fdinfo =
-        |ns: u64| format!("drm-driver:\tamdgpu\ndrm-client-id:\t9\ndrm-engine-gfx:\t{ns} ns\n");
+    let fdinfo = |ns: u64| {
+        format!(
+            "drm-driver:\tamdgpu\ndrm-client-id:\t9\ndrm-pdev:\t0000:01:00.0\n\
+             drm-engine-gfx:\t{ns} ns\ndrm-resident-vram:\t2048 KiB\n"
+        )
+    };
     std::fs::write(pid.join("fdinfo/3"), fdinfo(1_000_000_000)).unwrap();
 
     let root = SysRoot::at(&base);
@@ -687,8 +959,15 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
     let mut snap = Snapshot::new();
     collector.collect(&root, &mut snap).unwrap();
     let wall = started.elapsed().as_secs_f32();
-    let game = &snap.processes.unwrap().processes[0];
+    let sample = snap.processes.unwrap();
+    use corewatch_core::process::GpuAccess;
+    assert!(matches!(sample.gpu_access, GpuAccess::Own | GpuAccess::All));
+    let game = &sample.processes[0];
     let gpu = game.gpu.expect("own process: GPU usage known");
     assert!((gpu - 0.1 / wall).abs() < 0.1, "gpu {gpu}, wall {wall}");
+    // The card it runs on, and its memory there.
+    let card = &game.gpu_cards[0];
+    assert_eq!(card.card.as_deref(), Some("0000:01:00.0"));
+    assert_eq!(card.memory, Some(2 << 20));
     std::fs::remove_dir_all(&base).unwrap();
 }

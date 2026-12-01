@@ -5,15 +5,25 @@
 //! `libnvidia-ml.so.1`, which comes with the driver (and with the NVIDIA GL
 //! extension inside Flatpak). It is opened at run time, so Corewatch neither
 //! links to it nor needs it on other machines.
+//!
+//! The collector talks to NVML through [`NvmlLibrary`] and [`NvmlSession`],
+//! so the tests can stand in for a card that is not there.
 
+use super::EngineClass;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 
 type Device = *mut c_void;
 type Ret = c_int;
 const SUCCESS: Ret = 0;
+const ERROR_INSUFFICIENT_SIZE: Ret = 7;
+const ERROR_GPU_IS_LOST: Ret = 15;
+const ERROR_RESET_REQUIRED: Ret = 16;
+const ERROR_LIB_RM_VERSION_MISMATCH: Ret = 18;
 const CLOCK_GRAPHICS: c_int = 0;
 const CLOCK_MEM: c_int = 2;
 const TEMPERATURE_GPU: c_int = 0;
+/// `NVML_VALUE_NOT_AVAILABLE` in a 64-bit field.
+const NOT_AVAILABLE: u64 = u64::MAX;
 
 /// What NVML reports for one card in one tick; each value is `None` when
 /// the card or driver does not support it.
@@ -30,7 +40,110 @@ pub struct NvmlReading {
     pub power_w: Option<f32>,
     pub power_cap_w: Option<f32>,
     pub fan_percent: Option<f32>,
+    /// The card fell off the bus or needs a reset: nothing else is valid.
+    pub lost: bool,
 }
+
+/// One process on one card, as NVML sees it: for every user, without root.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NvmlProcess {
+    pub pid: u32,
+    /// Busy share per kind of engine since the last call, 0.0..=1.0.
+    pub engines: Vec<(EngineClass, f32)>,
+    /// Bytes of video memory; `None` when the driver does not say.
+    pub memory: Option<u64>,
+}
+
+/// Why NVML could not be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvmlUnavailable {
+    /// No `libnvidia-ml.so.1`, or one too old for the calls Corewatch needs.
+    Missing,
+    /// The driver was updated and the old one still runs: a restart is
+    /// needed before the library and the driver match again.
+    VersionMismatch,
+    /// Any other failure to start.
+    Failed,
+}
+
+/// Opens NVML; [`SystemNvml`] for the real library.
+pub trait NvmlLibrary: Send {
+    fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable>;
+}
+
+/// An open NVML. Dropping it shuts NVML down.
+pub trait NvmlSession: Send {
+    /// A handle for the card at PCI address `slot` (`"0000:01:00.0"`).
+    fn device(&mut self, slot: &str) -> Option<usize>;
+    fn name(&self, device: usize) -> Option<String>;
+    /// Everything the card reports now. Unsupported values stay `None`.
+    fn read(&self, device: usize) -> NvmlReading;
+    /// Every process on the card: its engine use since `since` (µs, NVML's
+    /// clock; 0 for everything it still has) and its memory, and the newest
+    /// sample's time for the next call.
+    fn processes(&self, device: usize, since: u64) -> (Vec<NvmlProcess>, u64);
+}
+
+/// The driver's own `libnvidia-ml.so.1`.
+pub struct SystemNvml;
+
+impl NvmlLibrary for SystemNvml {
+    fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+        let nvml = Nvml::open()?;
+        Ok(Box::new(Session {
+            devices: Vec::new(),
+            nvml,
+        }))
+    }
+}
+
+struct Session {
+    devices: Vec<Device>,
+    nvml: Nvml,
+}
+
+// SAFETY: NVML is thread-safe; the handles are only used from the sampler
+// thread, and only while `nvml` lives.
+unsafe impl Send for Session {}
+
+impl NvmlSession for Session {
+    fn device(&mut self, slot: &str) -> Option<usize> {
+        let device = self.nvml.device(slot)?;
+        self.devices.push(device);
+        Some(self.devices.len() - 1)
+    }
+
+    fn name(&self, device: usize) -> Option<String> {
+        self.nvml.name(*self.devices.get(device)?)
+    }
+
+    fn read(&self, device: usize) -> NvmlReading {
+        match self.devices.get(device) {
+            Some(d) => self.nvml.read(*d),
+            None => NvmlReading::default(),
+        }
+    }
+
+    fn processes(&self, device: usize, since: u64) -> (Vec<NvmlProcess>, u64) {
+        let Some(&d) = self.devices.get(device) else {
+            return (Vec::new(), since);
+        };
+        let (mut list, newest) = self.nvml.process_usage(d, since);
+        for (pid, memory) in self.nvml.process_memory(d) {
+            match list.iter_mut().find(|p| p.pid == pid) {
+                Some(p) => p.memory = Some(p.memory.unwrap_or(0).max(memory)),
+                None => list.push(NvmlProcess {
+                    pid,
+                    engines: Vec::new(),
+                    memory: Some(memory),
+                }),
+            }
+        }
+        (list, newest)
+    }
+}
+
+type ProcessListFn = unsafe extern "C" fn(Device, *mut c_uint, *mut ProcessInfo) -> Ret;
 
 #[allow(non_snake_case)]
 struct Api {
@@ -45,9 +158,12 @@ struct Api {
     nvmlDeviceGetPowerUsage: unsafe extern "C" fn(Device, *mut c_uint) -> Ret,
     nvmlDeviceGetEnforcedPowerLimit: unsafe extern "C" fn(Device, *mut c_uint) -> Ret,
     nvmlDeviceGetFanSpeed: unsafe extern "C" fn(Device, *mut c_uint) -> Ret,
-    /// Missing from old drivers: no usage per process then.
+    /// The optional calls below are missing from older drivers; only what
+    /// they give is missing then.
     nvmlDeviceGetProcessUtilization:
         Option<unsafe extern "C" fn(Device, *mut ProcessSample, *mut c_uint, u64) -> Ret>,
+    nvmlDeviceGetComputeRunningProcesses_v3: Option<ProcessListFn>,
+    nvmlDeviceGetGraphicsRunningProcesses_v3: Option<ProcessListFn>,
 }
 
 /// `nvmlProcessUtilizationSample_t`.
@@ -62,27 +178,30 @@ struct ProcessSample {
     dec_util: c_uint,
 }
 
-const ERROR_INSUFFICIENT_SIZE: Ret = 7;
+/// `nvmlProcessInfo_t` (`nvmlProcessInfo_v2_t`), for the `_v3` calls.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProcessInfo {
+    pid: c_uint,
+    used_gpu_memory: u64,
+    gpu_instance_id: c_uint,
+    compute_instance_id: c_uint,
+}
 
 /// An initialized NVML. Dropping it shuts NVML down and closes the library.
-pub struct Nvml {
+struct Nvml {
     lib: *mut c_void,
     api: Api,
 }
 
-// SAFETY: NVML is thread-safe; the handle is only used from the sampler thread.
-unsafe impl Send for Nvml {}
-
 impl Nvml {
-    /// `None` when the library is missing (no proprietary driver) or does
-    /// not start (driver and library versions differ).
     // Each symbol's type comes from the `Api` field it is stored in.
     #[allow(clippy::missing_transmute_annotations)]
-    pub fn open() -> Option<Self> {
+    fn open() -> Result<Self, NvmlUnavailable> {
         // SAFETY: dlopen with a constant, NUL-terminated name.
         let lib = unsafe { libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_NOW) };
         if lib.is_null() {
-            return None;
+            return Err(NvmlUnavailable::Missing);
         }
         // SAFETY: each symbol is cast to the signature NVML documents for it.
         let api = unsafe {
@@ -91,9 +210,15 @@ impl Nvml {
                     let ptr = libc::dlsym(lib, concat!($name, "\0").as_ptr().cast());
                     if ptr.is_null() {
                         libc::dlclose(lib);
-                        return None;
+                        return Err(NvmlUnavailable::Missing);
                     }
                     std::mem::transmute::<*mut c_void, _>(ptr)
+                }};
+            }
+            macro_rules! optional {
+                ($name:literal) => {{
+                    let ptr = libc::dlsym(lib, concat!($name, "\0").as_ptr().cast());
+                    (!ptr.is_null()).then(|| std::mem::transmute::<*mut c_void, _>(ptr))
                 }};
             }
             // Every symbol is looked up before NVML is initialized: a symbol
@@ -112,36 +237,44 @@ impl Nvml {
                 nvmlDeviceGetPowerUsage: sym!("nvmlDeviceGetPowerUsage"),
                 nvmlDeviceGetEnforcedPowerLimit: sym!("nvmlDeviceGetEnforcedPowerLimit"),
                 nvmlDeviceGetFanSpeed: sym!("nvmlDeviceGetFanSpeed"),
-                nvmlDeviceGetProcessUtilization: {
-                    let ptr = libc::dlsym(lib, c"nvmlDeviceGetProcessUtilization".as_ptr());
-                    (!ptr.is_null()).then(|| std::mem::transmute::<*mut c_void, _>(ptr))
-                },
+                nvmlDeviceGetProcessUtilization: optional!("nvmlDeviceGetProcessUtilization"),
+                nvmlDeviceGetComputeRunningProcesses_v3: optional!(
+                    "nvmlDeviceGetComputeRunningProcesses_v3"
+                ),
+                nvmlDeviceGetGraphicsRunningProcesses_v3: optional!(
+                    "nvmlDeviceGetGraphicsRunningProcesses_v3"
+                ),
             };
-            if init() != SUCCESS {
-                libc::dlclose(lib);
-                return None;
+            match init() {
+                SUCCESS => {}
+                code => {
+                    libc::dlclose(lib);
+                    return Err(if code == ERROR_LIB_RM_VERSION_MISMATCH {
+                        NvmlUnavailable::VersionMismatch
+                    } else {
+                        NvmlUnavailable::Failed
+                    });
+                }
             }
             api
         };
-        Some(Self { lib, api })
+        Ok(Self { lib, api })
     }
 
-    /// The card at PCI address `slot` (`"0000:01:00.0"`).
-    pub fn device(&self, slot: &str) -> Option<NvmlDevice> {
+    fn device(&self, slot: &str) -> Option<Device> {
         let slot = CString::new(slot).ok()?;
         let mut device: Device = std::ptr::null_mut();
         // SAFETY: valid C string and out pointer.
         let ret =
             unsafe { (self.api.nvmlDeviceGetHandleByPciBusId_v2)(slot.as_ptr(), &mut device) };
-        (ret == SUCCESS && !device.is_null()).then_some(NvmlDevice(device))
+        (ret == SUCCESS && !device.is_null()).then_some(device)
     }
 
-    pub fn name(&self, device: &NvmlDevice) -> Option<String> {
+    fn name(&self, device: Device) -> Option<String> {
         let mut buf = [0 as c_char; 96];
         // SAFETY: the buffer length is passed along.
-        let ret = unsafe {
-            (self.api.nvmlDeviceGetName)(device.0, buf.as_mut_ptr(), buf.len() as c_uint)
-        };
+        let ret =
+            unsafe { (self.api.nvmlDeviceGetName)(device, buf.as_mut_ptr(), buf.len() as c_uint) };
         if ret != SUCCESS {
             return None;
         }
@@ -150,9 +283,7 @@ impl Nvml {
         Some(name.to_string_lossy().trim().to_owned())
     }
 
-    /// Everything the card reports now. Unsupported values stay `None`.
-    pub fn read(&self, device: &NvmlDevice) -> NvmlReading {
-        let d = device.0;
+    fn read(&self, d: Device) -> NvmlReading {
         let api = &self.api;
         let u32_of = |f: &dyn Fn(*mut c_uint) -> Ret| {
             let mut value: c_uint = 0;
@@ -160,8 +291,14 @@ impl Nvml {
         };
         // SAFETY (all calls below): a valid device handle and out pointers.
         let mut util = [0 as c_uint; 2];
-        let usage = (unsafe { (api.nvmlDeviceGetUtilizationRates)(d, &mut util) } == SUCCESS)
-            .then(|| (util[0] as f32 / 100.0).clamp(0.0, 1.0));
+        let util_ret = unsafe { (api.nvmlDeviceGetUtilizationRates)(d, &mut util) };
+        if util_ret == ERROR_GPU_IS_LOST || util_ret == ERROR_RESET_REQUIRED {
+            return NvmlReading {
+                lost: true,
+                ..NvmlReading::default()
+            };
+        }
+        let usage = (util_ret == SUCCESS).then(|| (util[0] as f32 / 100.0).clamp(0.0, 1.0));
         let mut mem = [0u64; 3]; // total, free, used
         let mem_ok = unsafe { (api.nvmlDeviceGetMemoryInfo)(d, &mut mem) } == SUCCESS;
         let clock = |kind| u32_of(&|v| unsafe { (api.nvmlDeviceGetClockInfo)(d, kind, v) });
@@ -182,27 +319,25 @@ impl Nvml {
                 .filter(|w| *w > 0.0),
             fan_percent: u32_of(&|v| unsafe { (api.nvmlDeviceGetFanSpeed)(d, v) })
                 .map(|p| (p as f32 / 100.0).clamp(0.0, 1.0)),
+            lost: false,
         }
     }
-}
 
-impl Nvml {
-    /// How busy each process kept the card's shaders since `since` (µs,
-    /// NVML's clock; 0 for everything it still has), and the newest sample's
-    /// time for the next call. Empty when the driver cannot say.
-    pub fn process_usage(&self, device: &NvmlDevice, since: u64) -> (Vec<(u32, f32)>, u64) {
+    /// How busy each process kept the card's engines since `since`, and the
+    /// newest sample's time. Empty when the driver cannot say.
+    fn process_usage(&self, device: Device, since: u64) -> (Vec<NvmlProcess>, u64) {
         let Some(get) = self.api.nvmlDeviceGetProcessUtilization else {
             return (Vec::new(), since);
         };
         let mut count: c_uint = 0;
         // SAFETY: a null buffer with a zero count asks for the count.
-        let ret = unsafe { get(device.0, std::ptr::null_mut(), &mut count, since) };
+        let ret = unsafe { get(device, std::ptr::null_mut(), &mut count, since) };
         if ret != ERROR_INSUFFICIENT_SIZE || count == 0 {
             return (Vec::new(), since);
         }
         let mut samples = vec![ProcessSample::default(); count as usize];
         // SAFETY: the buffer holds `count` samples, as NVML is told.
-        let ret = unsafe { get(device.0, samples.as_mut_ptr(), &mut count, since) };
+        let ret = unsafe { get(device, samples.as_mut_ptr(), &mut count, since) };
         if ret != SUCCESS {
             return (Vec::new(), since);
         }
@@ -210,15 +345,66 @@ impl Nvml {
         let newest = samples.iter().map(|s| s.time_stamp).max().unwrap_or(since);
         // Several samples of one process: the latest wins.
         samples.sort_by_key(|s| s.time_stamp);
-        let mut usage: Vec<(u32, f32)> = Vec::new();
+        let mut list: Vec<NvmlProcess> = Vec::new();
         for s in samples {
-            let share = (s.sm_util as f32 / 100.0).clamp(0.0, 1.0);
-            match usage.iter_mut().find(|(pid, _)| *pid == s.pid) {
-                Some(entry) => entry.1 = share,
-                None => usage.push((s.pid, share)),
+            let share = |pct: c_uint| (pct as f32 / 100.0).clamp(0.0, 1.0);
+            let engines = vec![
+                // The SMs run both 3D and compute work.
+                (EngineClass::Render3d, share(s.sm_util)),
+                (EngineClass::VideoEncode, share(s.enc_util)),
+                (EngineClass::VideoDecode, share(s.dec_util)),
+            ];
+            match list.iter_mut().find(|p| p.pid == s.pid) {
+                Some(p) => p.engines = engines,
+                None => list.push(NvmlProcess {
+                    pid: s.pid,
+                    engines,
+                    memory: None,
+                }),
             }
         }
-        (usage, newest)
+        (list, newest)
+    }
+
+    /// Video memory of every process on the card, compute and graphics.
+    fn process_memory(&self, device: Device) -> Vec<(u32, u64)> {
+        let mut out: Vec<(u32, u64)> = Vec::new();
+        let calls = [
+            self.api.nvmlDeviceGetComputeRunningProcesses_v3,
+            self.api.nvmlDeviceGetGraphicsRunningProcesses_v3,
+        ];
+        for get in calls.into_iter().flatten() {
+            // Room for a few more than asked for, as processes come and go.
+            let mut count: c_uint = 0;
+            // SAFETY: a null buffer with a zero count asks for the count.
+            let ret = unsafe { get(device, &mut count, std::ptr::null_mut()) };
+            if ret == SUCCESS || count == 0 {
+                continue; // none
+            }
+            if ret != ERROR_INSUFFICIENT_SIZE {
+                continue;
+            }
+            count += 8;
+            let mut infos = vec![ProcessInfo::default(); count as usize];
+            // SAFETY: the buffer holds `count` entries, as NVML is told.
+            let ret = unsafe { get(device, &mut count, infos.as_mut_ptr()) };
+            if ret != SUCCESS {
+                continue;
+            }
+            infos.truncate(count as usize);
+            for info in infos {
+                if info.used_gpu_memory == NOT_AVAILABLE {
+                    continue;
+                }
+                // One process can be both a compute and a graphics client;
+                // NVML reports its whole memory in each list.
+                match out.iter_mut().find(|(pid, _)| *pid == info.pid) {
+                    Some((_, m)) => *m = (*m).max(info.used_gpu_memory),
+                    None => out.push((info.pid, info.used_gpu_memory)),
+                }
+            }
+        }
+        out
     }
 }
 
@@ -232,9 +418,3 @@ impl Drop for Nvml {
         }
     }
 }
-
-/// A card handle from [`Nvml::device`]; valid while the `Nvml` lives.
-pub struct NvmlDevice(Device);
-
-// SAFETY: see `Nvml`.
-unsafe impl Send for NvmlDevice {}

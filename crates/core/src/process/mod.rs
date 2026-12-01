@@ -58,10 +58,28 @@ pub struct ProcessInfo {
     pub group: Option<Arc<str>>,
     /// A kernel thread: kthreadd (pid 2) or one of its children.
     pub kernel_thread: bool,
-    /// How busy the process keeps the graphics card (its busiest engine),
-    /// 0.0..=1.0, from DRM fdinfo while the list is shown; `None` when
-    /// unknown (another user's process, inside Flatpak, or the list hidden).
+    /// How busy the process keeps the graphics cards (the busiest engine of
+    /// the busiest card), 0.0..=1.0, from DRM fdinfo while the list is
+    /// shown; `None` when unknown (see [`ProcessSample::gpu_access`]).
     pub gpu: Option<f32>,
+    /// What it does on each card it uses: engines and memory, from DRM
+    /// fdinfo. NVIDIA's proprietary driver reports this through NVML
+    /// instead (`GpuSample::processes`).
+    pub gpu_cards: Vec<gpu::CardUsage>,
+}
+
+/// Whose GPU usage the process list knows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GpuAccess {
+    /// Not read: the list is not shown.
+    #[default]
+    Paused,
+    /// Every process's: Corewatch runs as root.
+    All,
+    /// Only the user's own processes': other users' need root.
+    Own,
+    /// No process's: inside Flatpak the processes' files are out of reach.
+    None,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,6 +88,7 @@ pub struct ProcessSample {
     pub processes: Arc<[ProcessInfo]>,
     /// Counts up with every scan, so the page can skip unchanged samples.
     pub generation: u64,
+    pub gpu_access: GpuAccess,
 }
 
 /// What is kept per process between scans.
@@ -91,6 +110,8 @@ pub struct ProcessCollector {
     idle_countdown: u32,
     net: NetTracker,
     gpu: gpu::GpuTracker,
+    /// Card id by DRM node (`renderD128`), from the last search.
+    gpu_nodes: HashMap<String, String>,
     my_uid: u32,
 }
 
@@ -115,6 +136,7 @@ impl ProcessCollector {
             idle_countdown: 0,
             net: NetTracker::default(),
             gpu: gpu::GpuTracker::default(),
+            gpu_nodes: HashMap::new(),
             my_uid: current_uid(),
         };
         collector.scan(root)?;
@@ -144,56 +166,82 @@ impl ProcessCollector {
         Some(self.net.rates(sockets))
     }
 
-    /// GPU usage by pid while the list is shown; `None` otherwise or when
-    /// it cannot be read. `own`: the processes whose descriptors can be read.
-    fn gpu_usage(&mut self, root: &SysRoot, own: &[u32]) -> Option<HashMap<u32, f32>> {
+    /// What each process does on each card while the list is shown, by
+    /// pid; `None` otherwise or when it cannot be read. `own`: the
+    /// processes whose descriptors can be read, with their start times.
+    fn gpu_usage(
+        &mut self,
+        root: &SysRoot,
+        own: &HashMap<u32, u64>,
+    ) -> Option<HashMap<u32, Vec<gpu::CardUsage>>> {
         if !self.active.load(Ordering::Relaxed) || !self.reader.reads_gpu() {
             self.gpu.pause();
             return None;
         }
         if self.gpu.find_countdown == 0 {
-            self.gpu.fds = self.reader.gpu_fds(root, own);
+            let pids: Vec<u32> = own.keys().copied().collect();
+            self.gpu.fds = self.reader.gpu_fds(root, &pids);
+            // Which card each device node belongs to, for drivers that do
+            // not name the card (off PCI).
+            if !self.gpu.fds.is_empty() {
+                self.gpu_nodes = crate::gpu::discover::node_ids(root);
+            }
             self.gpu.find_countdown = gpu::FIND_EVERY;
         }
         self.gpu.find_countdown -= 1;
-        let now = std::time::Instant::now();
+        let now = crate::stamp::Stamp::now();
         let mut usage = HashMap::new();
-        let holders: Vec<(u32, Vec<u32>)> =
+        let holders: Vec<(u32, Vec<(u32, String)>)> =
             self.gpu.fds.iter().map(|(p, f)| (*p, f.clone())).collect();
         for (pid, fds) in holders {
+            let Some(&start) = own.get(&pid) else {
+                continue;
+            };
             let mut clients: Vec<gpu::ClientCounters> = Vec::new();
-            for fd in fds {
-                let Some(client) = self
+            for (fd, node) in fds {
+                let Some(mut client) = self
                     .reader
                     .fdinfo(root, pid, fd)
                     .and_then(|text| gpu::parse_fdinfo(&text))
                 else {
                     continue;
                 };
+                if client.card.is_none() {
+                    client.card = self.gpu_nodes.get(&node).cloned();
+                }
                 // One client open through several descriptors counts once.
-                if client.client.is_none() || !clients.iter().any(|c| c.client == client.client) {
+                let seen = clients.iter().any(|c| {
+                    c.client.is_some() && c.client == client.client && c.card == client.card
+                });
+                if !seen {
                     clients.push(client);
                 }
             }
-            if let Some(share) = self.gpu.usage(pid, clients, now) {
-                usage.insert(pid, share);
+            let cards = self.gpu.usage(pid, start, clients, now);
+            if !cards.is_empty() {
+                usage.insert(pid, cards);
             }
         }
-        let own: std::collections::HashSet<u32> = own.iter().copied().collect();
-        self.gpu.retain(|pid| own.contains(&pid));
+        self.gpu.retain(own);
         Some(usage)
     }
 
     fn scan(&mut self, root: &SysRoot) -> Result<(), CollectError> {
         let scan = self.reader.scan(root)?;
         let rates = self.net_rates(root);
-        let own: Vec<u32> = scan
+        let own: HashMap<u32, u64> = scan
             .processes
             .iter()
             .filter(|p| self.my_uid == 0 || p.uid == Some(self.my_uid))
-            .map(|p| p.stat.pid)
+            .map(|p| (p.stat.pid, p.stat.start_ticks))
             .collect();
         let gpu_usage = self.gpu_usage(root, &own);
+        let gpu_access = match (&gpu_usage, self.reader.reads_gpu()) {
+            (_, false) => GpuAccess::None,
+            (None, true) => GpuAccess::Paused,
+            (Some(_), true) if self.my_uid == 0 => GpuAccess::All,
+            (Some(_), true) => GpuAccess::Own,
+        };
         let cpu_now = scan
             .cpu_line
             .as_deref()
@@ -256,9 +304,17 @@ impl ProcessCollector {
                     }
                     _ => (None, None),
                 };
-                let gpu = gpu_usage.as_ref().and_then(|usage| {
-                    let readable = self.my_uid == 0 || raw.uid == Some(self.my_uid);
-                    readable.then(|| usage.get(&stat.pid).copied().unwrap_or(0.0))
+                let readable = self.my_uid == 0 || raw.uid == Some(self.my_uid);
+                let gpu_cards: Vec<gpu::CardUsage> = gpu_usage
+                    .as_ref()
+                    .filter(|_| readable)
+                    .and_then(|usage| usage.get(&stat.pid).cloned())
+                    .unwrap_or_default();
+                let gpu = (readable && gpu_usage.is_some()).then(|| {
+                    gpu_cards
+                        .iter()
+                        .map(gpu::CardUsage::busy)
+                        .fold(0.0, f32::max)
                 });
                 ProcessInfo {
                     pid: stat.pid,
@@ -273,6 +329,7 @@ impl ProcessCollector {
                     download,
                     upload,
                     gpu,
+                    gpu_cards,
                     group,
                     kernel_thread: stat.pid == 2 || stat.ppid == 2,
                 }
@@ -284,6 +341,7 @@ impl ProcessCollector {
         self.last = ProcessSample {
             processes: processes.into(),
             generation: self.last.generation + 1,
+            gpu_access,
         };
         Ok(())
     }

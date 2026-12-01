@@ -146,9 +146,13 @@ impl ResourcePage for OverviewPage {
             );
         }
 
-        if let Some(g) = s.gpu.as_ref().and_then(|g| g.devices.first()) {
+        if let Some(g) = s
+            .gpu
+            .as_ref()
+            .and_then(|g| g.gpus().next().or(g.devices.first()))
+        {
             // Like the GPU page: usage when the driver reports it, else the clock.
-            let value = match (g.usage, g.freq_mhz) {
+            let value = match (g.usage(), g.freq_mhz) {
                 _ if g.asleep => String::from("Asleep"),
                 (Some(usage), _) => format::percent(usage),
                 (None, Some(mhz)) => format::fmt("{cur} MHz", &[("cur", &mhz)]),
@@ -157,9 +161,9 @@ impl ResourcePage for OverviewPage {
             let share = if g.asleep {
                 Some(0.0)
             } else {
-                g.usage.or_else(|| g.freq_fraction())
+                g.usage().or_else(|| g.freq_fraction())
             };
-            self.gpu.set(share, &value, &g.name);
+            self.gpu.set(share, &value, &g.info.name);
         }
 
         if let Some(d) = &s.disk {
