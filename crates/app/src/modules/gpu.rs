@@ -1255,6 +1255,10 @@ fn fans_text(d: &GpuDevice) -> Option<String> {
         return None;
     }
     let one = |f: &corewatch_core::gpu::Fan| {
+        // Cards stop their fans at low load (zero RPM).
+        if f.rpm == Some(0) {
+            return String::from("Stopped");
+        }
         let parts: Vec<String> = [f.rpm.map(rpm), f.percent.map(format::percent)]
             .into_iter()
             .flatten()

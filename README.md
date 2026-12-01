@@ -82,9 +82,12 @@ temperature sensors and fan.
   <img src="data/screenshots/light/graphics.png" alt="Graphics page" width="80%">
 </p>
 
-One section for each graphics card, named the way you know it ("AMD Radeon
-RX 580", "GeForce RTX 3060"), with its load, core and memory clock, video
-memory, temperature, power draw and fan speed. See
+A page for each graphics card, named the way you know it ("AMD Radeon
+RX 580", "GeForce RTX 3060"), whether it is discrete or integrated: its
+load and each engine (3D, compute, video), video and shared memory, core
+and memory clock, every temperature sensor with its limit, power and its
+limit, fans, voltage, PCIe link, why it is slowing down, the processes on
+it, and its driver, VBIOS and board. See
 [which cards report what](#graphics-cards).
 
 ### Disks
@@ -127,8 +130,12 @@ and Wi-Fi signal strength.
   memory or disks (the kernel's pressure stall information), on the
   Overview and on each of those pages: a better answer to "why is it slow"
   than the load average.
-- **Graphics:** every card with its model name, driver, load graph, core and
-  memory clock, video memory, temperature, power and fan.
+- **Graphics:** a page per card, discrete cards first: load graph and
+  engines, memory, clocks, every temperature sensor with its limit, power,
+  fans, voltage, PCIe link, slowdowns, the processes on the card, and its
+  specifications. Warnings when a card nears its temperature limit, fills
+  its video memory or stays slowed down. Cards plugged in later (an eGPU)
+  show up on their own.
 - **Disks:** activity graph, read and write speed, temperature and SMART
   health of each drive (hard disks, SATA SSDs and NVMe): a health
   percentage, and, opened, life left, bad sectors, power-on time, power
@@ -174,15 +181,18 @@ and Wi-Fi signal strength.
 
 | Card | What Corewatch shows |
 | --- | --- |
-| AMD (amdgpu) | Load, core and memory clock, video memory, temperature, power, fan |
-| NVIDIA, proprietary driver | Load, core and memory clock, video memory, temperature, power, fan, read through NVML (`libnvidia-ml.so.1`, which comes with the driver) |
-| NVIDIA, nouveau | Temperature and fan |
-| Intel (i915, xe) | Load (from the time the GPU spends idle) and clock speed |
+| AMD (amdgpu) | Load, memory controller, video and shared memory, clocks, edge, junction and memory temperatures with limits, power and its limit range, fan speed and duty, voltage, PCIe link, VBIOS |
+| NVIDIA, proprietary driver | Load, video encoder and decoder, video memory, clocks, temperature with limits, power, energy, every fan, PCIe link and traffic, why it slows down, performance state, VBIOS, MIG instances, every user's processes; read through NVML (`libnvidia-ml.so.1`, which comes with the driver) |
+| NVIDIA, nouveau | Temperature, fan, power and voltage |
+| Intel (i915, xe) | Load (from the time the GPU spends idle), clock, and on Arc cards every temperature, power, fans, voltage and why it slows down |
+| ARM (Mali, VideoCore, Adreno, …) | Name from the device tree, clock, temperature, and load from your processes |
 
 A laptop's graphics card that is asleep to save power is shown as asleep and
-is not woken up just to be measured. An NVIDIA card in a laptop shows its
-values while something uses it; a few seconds after it becomes idle,
-Corewatch lets go of it so it can sleep again.
+is not woken up just to be measured. A discrete card that has been idle for
+a few seconds is left alone for a while, as reading its values keeps it
+awake, so it can fall asleep; an NVIDIA card's NVML is closed for the same
+reason. Virtual machines' graphics and display-only chips (a server's
+management controller) are listed on the overview, without a page.
 
 ### Good to know
 
@@ -190,8 +200,9 @@ Corewatch lets go of it so it can sleep again.
 - Graphics card usage per process comes from the driver: amdgpu, Intel
   (i915, xe) and other drivers that report it in `/proc/<pid>/fdinfo`, and
   the proprietary NVIDIA driver through NVML. Like the network speeds, it
-  is shown for your own processes unless Corewatch runs as root; inside
-  Flatpak only NVIDIA cards report it.
+  is shown for your own processes unless Corewatch runs as root, each on
+  the card it runs on, with its graphics memory; inside Flatpak only
+  NVIDIA cards report it.
 - Download and upload speeds per process count TCP traffic, not UDP or QUIC.
   For other users' processes they are only shown when Corewatch runs as root.
 - SATA drives show a temperature through UDisks when the kernel's

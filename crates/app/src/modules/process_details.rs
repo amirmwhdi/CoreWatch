@@ -314,15 +314,25 @@ impl Window {
     fn live(&self, process: &ProcessRow) {
         set(&self.cpu, &process.cpu_text());
         set(&self.memory, &process.memory_text());
+        // The GPU share, then what it does on each card and its memory.
         let gpu = process.gpu_text();
-        set(
-            &self.gpu,
-            match gpu.as_str() {
-                "" => "Not used",
-                "—" => "Not known for another user's process",
-                text => text,
-            },
-        );
+        let detail = process.gpu_detail();
+        let text = match gpu.as_str() {
+            "" if process.gpu_memory() == 0 => String::from("Not used"),
+            "—" => detail,
+            share => {
+                let share = if share.is_empty() { "0%" } else { share };
+                if detail.is_empty() {
+                    share.to_owned()
+                } else {
+                    format::fmt(
+                        "{share}\n{detail}",
+                        &[("share", &share), ("detail", &detail)],
+                    )
+                }
+            }
+        };
+        set(&self.gpu, &text);
     }
 
     fn show_details(&self, d: &Details) {

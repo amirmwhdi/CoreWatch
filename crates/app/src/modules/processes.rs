@@ -16,7 +16,9 @@ use crate::format;
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::process::gpu::CardUsage;
-use corewatch_core::process::{current_uid, ProcessCollector, ProcessInfo, ProcessSource};
+use corewatch_core::process::{
+    current_uid, GpuAccess, ProcessCollector, ProcessInfo, ProcessSource,
+};
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -609,13 +611,22 @@ impl ResourcePage for ProcessesPage {
         // The one other field this page reads: NVIDIA cards report usage per
         // process to the GPU collector (NVML), not in the processes' files.
         let mut nvml: HashMap<u32, Vec<CardUsage>> = HashMap::new();
-        let mut gpus = GpuNames::new();
+        let mut gpus = GpuNames {
+            unknown: match sample.gpu_access {
+                GpuAccess::None => {
+                    "Not known: inside Flatpak the processes' graphics use cannot be read"
+                }
+                _ => "Not known: another user's process needs administrator rights",
+            },
+            ..GpuNames::default()
+        };
         if let Some(g) = &snapshot.gpu {
             for (pid, usage) in &g.processes {
                 nvml.entry(*pid).or_default().push(usage.clone());
             }
             for d in &g.devices {
-                gpus.insert(d.info.id.clone(), super::gpu::short_name(&d.info.name));
+                gpus.names
+                    .insert(d.info.id.clone(), super::gpu::short_name(&d.info.name));
             }
         }
         self.sync(&sample.processes, &gpus, &nvml);
@@ -671,8 +682,13 @@ fn any_child(row: &row::ProcessRow, f: impl Fn(&row::ProcessRow) -> bool) -> boo
     })
 }
 
-/// Card short names by card id.
-type GpuNames = HashMap<String, String>;
+/// What the GPU columns need besides the process: the cards' short names
+/// by card id, and why a process's GPU use may be unknown.
+#[derive(Default)]
+struct GpuNames {
+    names: HashMap<String, String>,
+    unknown: &'static str,
+}
 
 /// What a process does on the graphics cards, from its DRM files and NVML:
 /// NVML knows every user's processes, DRM files only the readable ones. A
@@ -703,7 +719,7 @@ fn gpu_of(
     let name = |card: &CardUsage| {
         card.card
             .as_ref()
-            .and_then(|id| gpus.get(id).cloned())
+            .and_then(|id| gpus.names.get(id).cloned())
             .unwrap_or_else(|| String::from("Graphics card"))
     };
     let used: Vec<&CardUsage> = cards
@@ -743,7 +759,11 @@ fn gpu_of(
         busy,
         memory,
         cards: names.join(", "),
-        detail,
+        detail: if busy.is_none() {
+            gpus.unknown.to_owned()
+        } else {
+            detail
+        },
     }
 }
 
