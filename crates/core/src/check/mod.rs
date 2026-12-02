@@ -16,7 +16,7 @@ use crate::gpu::{GpuCollector, GpuVendor};
 use crate::memory::MemoryCollector;
 use crate::network::NetworkCollector;
 use crate::process::{ProcessCollector, ProcessSource};
-use crate::sensors::SensorCollector;
+use crate::sensors::{MeasureKind, SensorCollector};
 use crate::{Collector, Snapshot, SysRoot};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -1311,6 +1311,39 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
                 moving(60.0, 0.08),
             );
         }
+        // Voltages, currents, power and humidity, in sensors' own units
+        // (volts, amperes, watts, percent).
+        for m in &chip.measures {
+            let (key, unit, margin) = match m.kind {
+                MeasureKind::Voltage => (format!("in{}_input", m.index), "V", moving(0.03, 0.02)),
+                MeasureKind::Current => (format!("curr{}_input", m.index), "A", moving(0.1, 0.1)),
+                MeasureKind::Power => {
+                    let input = format!("power{}_input", m.index);
+                    let listed = theirs
+                        .iter()
+                        .any(|(_, (_, v))| v.iter().any(|(_, k, _)| *k == input));
+                    let key = if listed {
+                        input
+                    } else {
+                        format!("power{}_average", m.index)
+                    };
+                    (key, "W", moving(1.0, 0.15))
+                }
+                MeasureKind::Humidity => {
+                    (format!("humidity{}_input", m.index), "%", moving(2.0, 0.0))
+                }
+                // sensors does not show fan control, light or pressure.
+                _ => continue,
+            };
+            let name = format!(
+                "{} {}",
+                chip.driver,
+                m.label
+                    .clone()
+                    .unwrap_or_else(|| key.trim_end_matches("_input").to_owned())
+            );
+            compare(key, m.value, name, unit, margin);
+        }
     }
     // What `sensors` lists that Corewatch leaves out (on purpose: readings
     // out of range, fans that never turned, chips other pages show).
@@ -1320,6 +1353,16 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
                 "°C"
             } else if key.starts_with("fan") && key.ends_with("_input") {
                 "rpm"
+            } else if key.starts_with("in") && key.ends_with("_input") {
+                "V"
+            } else if key.starts_with("curr") && key.ends_with("_input") {
+                "A"
+            } else if key.starts_with("power")
+                && (key.ends_with("_input") || key.ends_with("_average"))
+            {
+                "W"
+            } else if key.starts_with("humidity") && key.ends_with("_input") {
+                "%"
             } else {
                 continue;
             };
@@ -1327,6 +1370,18 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
                 continue;
             }
             let driver = tools::sensors_driver(chip);
+            // Corewatch leaves out on purpose what no sensor can read: an
+            // unwired input (0 V, −128 °C), an empty fan header (0 rpm).
+            let chip_kind = crate::sensors::chip_kind(driver);
+            let real = match kind {
+                "°C" => crate::sensors::plausible(chip_kind, *value as f32),
+                "rpm" => *value > 0.0,
+                "V" => crate::sensors::plausible_measure(chip_kind, MeasureKind::Voltage, *value),
+                _ => true,
+            };
+            if !real {
+                continue;
+            }
             let shown_elsewhere = s.chips.iter().any(|c| c.driver == driver);
             if shown_elsewhere {
                 // The chip is shown; only this reading is not.
@@ -1334,12 +1389,18 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
                     let index: u32 = key
                         .trim_start_matches(|c: char| c.is_ascii_alphabetic())
                         .trim_end_matches("_input")
+                        .trim_end_matches("_average")
                         .parse()
                         .unwrap_or(0);
-                    if kind == "°C" {
-                        c.temperatures.iter().any(|t| t.index == index)
-                    } else {
-                        c.fans.iter().any(|f| f.index == index)
+                    let measure =
+                        |k: MeasureKind| c.measures.iter().any(|m| m.kind == k && m.index == index);
+                    match kind {
+                        "°C" => c.temperatures.iter().any(|t| t.index == index),
+                        "rpm" => c.fans.iter().any(|f| f.index == index),
+                        "V" => measure(MeasureKind::Voltage),
+                        "A" => measure(MeasureKind::Current),
+                        "W" => measure(MeasureKind::Power),
+                        _ => measure(MeasureKind::Humidity),
                     }
                 });
                 if listed {
