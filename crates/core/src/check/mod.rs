@@ -264,17 +264,25 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     // second Corewatch measures its power over.
     let mut energy_before = None;
     let mut rapl = None;
+    let mut clocks = (None, None);
     for tick in 0..4 {
         let next = started + Duration::from_secs(tick);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         if tick == 2 && is_root() {
             energy_before = Some((rapl_energy(), Instant::now()));
         }
+        // The cores' clocks jump between 400 and 4000 MHz many times a
+        // second on an idle machine, and the tools this check runs keep
+        // them up: /proc/cpuinfo is read right around the last reading.
+        if tick == 3 {
+            clocks.0 = cpuinfo_clock();
+        }
         snap = Snapshot::new();
         for c in &mut collectors {
             let _ = c.collect(root, &mut snap);
         }
         if tick == 3 {
+            clocks.1 = cpuinfo_clock();
             rapl = energy_before
                 .take()
                 .map(|(before, then): (_, Instant)| Rapl {
@@ -291,7 +299,7 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     let vmstat = vmstat
         .join()
         .unwrap_or_else(|_| Err("vmstat failed".into()));
-    cpu(&mut r, &snap, vmstat, rapl.as_ref());
+    cpu(&mut r, &snap, vmstat, rapl.as_ref(), clocks);
     memory(&mut r, &snap);
     disks(&mut r, &snap);
     battery(&mut r, &snap);
@@ -323,7 +331,13 @@ fn is_root() -> bool {
 
 const NEEDS_ROOT: &str = "needs root: run with sudo";
 
-fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>, rapl: Option<&Rapl>) {
+fn cpu(
+    r: &mut Report,
+    snap: &Snapshot,
+    vmstat: Result<String, String>,
+    rapl: Option<&Rapl>,
+    clocks: (Option<f64>, Option<f64>),
+) {
     let Some(cpu) = &snap.cpu else { return };
     const S: &str = "Processor";
     let lscpu = r.tool("lscpu", &[]).map(|t| fields(&t));
@@ -405,22 +419,19 @@ fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>, rapl: Op
         .map(f64::from)
         .collect();
     let shown = (!clocks.is_empty()).then(|| clocks.iter().sum::<f64>() / clocks.len() as f64);
-    let cpuinfo = read("/proc/cpuinfo").map(|t| {
-        let mhz: Vec<f64> = t
-            .lines()
-            .filter(|l| l.starts_with("cpu MHz"))
-            .filter_map(|l| number(l.split_once(':')?.1))
-            .collect();
-        (!mhz.is_empty()).then(|| mhz.iter().sum::<f64>() / mhz.len() as f64)
-    });
+    // Within what /proc/cpuinfo said just before and just after.
+    let (reference, spread) = match clocks {
+        (Some(a), Some(b)) => (Some((a + b) / 2.0), (a - b).abs() / 2.0),
+        (a, b) => (a.or(b), 0.0),
+    };
     r.number(
         S,
         "Clock, all cores on average",
         "MHz",
         shown,
-        Ok(cpuinfo.flatten()),
-        "/proc/cpuinfo",
-        moving(100.0, 0.25),
+        Ok(reference),
+        "/proc/cpuinfo, the same moment",
+        moving(150.0_f64.max(spread), 0.25),
     );
     let reference = match rapl {
         Some(rapl) => Ok(rapl.watts(|name| name.starts_with("package-"))),
@@ -437,6 +448,17 @@ fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>, rapl: Op
             moving(1.5, 0.2),
         );
     }
+}
+
+/// All cores' clock on average, as /proc/cpuinfo measures it.
+fn cpuinfo_clock() -> Option<f64> {
+    let text = read("/proc/cpuinfo")?;
+    let mhz: Vec<f64> = text
+        .lines()
+        .filter(|l| l.starts_with("cpu MHz"))
+        .filter_map(|l| number(l.split_once(':')?.1))
+        .collect();
+    (!mhz.is_empty()).then(|| mhz.iter().sum::<f64>() / mhz.len() as f64)
 }
 
 /// Each RAPL zone's name and energy counter (root only). Only the
