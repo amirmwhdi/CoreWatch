@@ -45,3 +45,22 @@
   background-color: alpha(@accent_bg_color, 0.15);
   color: @accent_color;
 }
+
+/* The battery history's colors, in its legend and its list: charging,
+   on battery, plugged in and full (widgets/battery_chart.rs draws the
+   same). */
+.cw-key-charging {
+  color: @success_color;
+}
+
+.cw-key-battery {
+  color: @accent_color;
+}
+
+.cw-key-plugged {
+  color: alpha(currentColor, 0.45);
+}
+
+.cw-chart-card {
+  padding: 12px 12px 6px 6px;
+}

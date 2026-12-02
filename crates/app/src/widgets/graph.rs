@@ -544,7 +544,7 @@ fn push_capped(series: &RefCell<VecDeque<f32>>, value: f32, capacity: u32) {
 
 /// The accent color: the user's choice on libadwaita 1.6 and later, the
 /// theme's accent before (Ubuntu 24.04's libadwaita 1.5 has no choice).
-fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
+pub(crate) fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
     let style = adw::StyleManager::default();
     if style.find_property("accent-color-rgba").is_some() {
         return style.property::<gdk::RGBA>("accent-color-rgba");
