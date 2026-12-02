@@ -5,9 +5,10 @@
 //! drive temperatures. What is left stays on the Sensors page. The group is
 //! hidden while the page has no sensor.
 
+use super::sensor_names;
 use crate::format;
 use adw::prelude::*;
-use corewatch_core::sensors::{Chip, Home, SensorSample, Temperature};
+use corewatch_core::sensors::{Chip, ChipKind, Home, MeasureKind, SensorSample, Temperature};
 use std::cell::RefCell;
 
 /// One row: its title and subtitle. The rows are rebuilt only when these or
@@ -176,6 +177,18 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// A name for an unlabeled sensor from what its chip is.
+fn unlabeled(chip: &Chip, label: Option<&str>) -> Option<String> {
+    if label.is_some() {
+        return None;
+    }
+    match chip.kind {
+        ChipKind::Ambient => Some(String::from("Air temperature")),
+        ChipKind::Battery => Some(String::from("Battery")),
+        _ => None,
+    }
+}
+
 /// What a sensor measures, in a sentence, for the ones whose name does not
 /// say it.
 fn about(driver: &str, label: Option<&str>) -> Option<String> {
@@ -208,6 +221,7 @@ fn about(driver: &str, label: Option<&str>) -> Option<String> {
             "A sensor the laptop's maker put on the motherboard (its place is not reported)"
         }
         ("TSKN", None) => "Where the case meets your hands or lap",
+        (d, None) if d.starts_with("BAT") => "The battery's own temperature sensor",
         _ => return None,
     };
     Some(text.to_owned())
@@ -240,6 +254,7 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
                 continue;
             }
             let title = friendly(&chip.driver, t.label.as_deref())
+                .or_else(|| unlabeled(chip, t.label.as_deref()))
                 .unwrap_or_else(|| numbered("Temperature", i));
             let critical = t.critical.map(critical_at);
             out.push(Reading {
@@ -294,8 +309,49 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
                 value: rpm(f.rpm),
             });
         }
+        // Voltages, currents, power, humidity, fan control, light, pressure.
+        for m in &chip.measures {
+            // A fan's control goes where the fan goes.
+            let label = match m.kind {
+                MeasureKind::FanControl => chip
+                    .fans
+                    .iter()
+                    .find(|f| f.index == m.index)
+                    .and_then(|f| f.label.as_deref())
+                    .or(m.label.as_deref()),
+                _ => m.label.as_deref(),
+            };
+            if chip.home(label) != home || chip.measure_shown_by_page(m.kind) {
+                continue;
+            }
+            let fan = (m.kind == MeasureKind::FanControl)
+                .then(|| fan_title(chip, m.index))
+                .flatten();
+            out.push(Reading {
+                chip,
+                title: sensor_names::title(chip, m, fan),
+                about: sensor_names::about(chip, m),
+                critical: None,
+                value: sensor_names::value(m),
+            });
+        }
     }
     out
+}
+
+/// What the fan `index` of `chip` is called, as its own row calls it.
+fn fan_title(chip: &Chip, index: u32) -> Option<String> {
+    let (i, f) = chip
+        .fans
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.index == index)?;
+    Some(
+        f.label
+            .as_deref()
+            .map(fan_name)
+            .unwrap_or_else(|| numbered("Fan", i)),
+    )
 }
 
 fn critical_at(celsius: f32) -> String {
@@ -360,6 +416,7 @@ mod tests {
                     t("Core 4", 6, 60.0),
                 ],
                 fans: vec![],
+                measures: vec![],
             }],
         };
         let readings = readings(&sample, Home::Cpu);

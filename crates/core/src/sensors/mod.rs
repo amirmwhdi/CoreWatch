@@ -1,5 +1,11 @@
-//! Sensors module: temperatures and fan speeds from `/sys/class/hwmon`, and
-//! the thermal zones that have no hwmon chip (`/sys/class/thermal`).
+//! Sensors module: every sensor the kernel shows.
+//! - hwmon chips (`/sys/class/hwmon`): temperatures, fan speeds, voltages,
+//!   currents, power, humidity, and how hard each fan is told to spin;
+//! - thermal zones that have no hwmon chip (`/sys/class/thermal`), and ACPI
+//!   fans that report only a level (its cooling devices);
+//! - IIO environment sensors (`/sys/bus/iio`): light, air temperature,
+//!   humidity and pressure;
+//! - a battery's own temperature (`/sys/class/power_supply`).
 //!
 //! Each `hwmonN` directory is one chip (the CPU's thermal sensor, an NVMe
 //! drive, the motherboard's fan controller). Which files a chip has is found
@@ -9,6 +15,8 @@
 //! the unwired ones read a fixed nonsense value (−128, 0, 127 °C) and the
 //! empty fan headers 0 RPM. [`plausible`] drops such temperatures, and a fan
 //! is shown only once it has turned.
+
+mod extra;
 
 use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::fs;
@@ -32,6 +40,9 @@ pub enum ChipKind {
     PowerSupply,
     Network,
     Battery,
+    /// Sensors of the surroundings: ambient light, air temperature,
+    /// humidity and pressure (IIO).
+    Ambient,
     Other,
 }
 
@@ -65,6 +76,17 @@ impl Chip {
         self.kind == ChipKind::Gpu
     }
 
+    /// Whether a measure of `kind` is one the chip's page already shows: a
+    /// graphics card's power and fan control on its Graphics page, a
+    /// battery's voltage, current and power on the Battery page.
+    pub fn measure_shown_by_page(&self, kind: MeasureKind) -> bool {
+        match self.kind {
+            ChipKind::Gpu => matches!(kind, MeasureKind::Power | MeasureKind::FanControl),
+            ChipKind::Battery if self.driver.starts_with("BAT") => true,
+            _ => false,
+        }
+    }
+
     /// Where the sensor with `label` on this chip belongs. A motherboard
     /// sensor labeled for the processor (`CPU_FAN`, `CPUTIN`) goes with the
     /// processor.
@@ -76,6 +98,7 @@ impl Chip {
             ChipKind::Network => Home::Network,
             ChipKind::Battery => Home::Battery,
             ChipKind::Board
+            | ChipKind::Ambient
             | ChipKind::Cooling
             | ChipKind::Memory
             | ChipKind::PowerSupply
@@ -111,6 +134,36 @@ pub struct Fan {
     pub rpm: u32,
 }
 
+/// What a [`Measure`] is, and so its unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MeasureKind {
+    /// Volts.
+    Voltage,
+    /// Amperes.
+    Current,
+    /// Watts.
+    Power,
+    /// Relative humidity, percent.
+    Humidity,
+    /// How hard a fan is told to spin (PWM duty, or an ACPI fan's level),
+    /// percent.
+    FanControl,
+    /// Ambient light, lux.
+    Light,
+    /// Air pressure, hectopascals.
+    Pressure,
+}
+
+/// A reading other than a temperature or a fan speed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measure {
+    pub kind: MeasureKind,
+    pub label: Option<String>,
+    /// The `N` of the driver's `inN_input`, `pwmN`...
+    pub index: u32,
+    pub value: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chip {
     /// The hwmon driver name, e.g. `"k10temp"`, `"nvme"`, `"nct6798"`.
@@ -120,6 +173,8 @@ pub struct Chip {
     pub model: Option<String>,
     pub temperatures: Vec<Temperature>,
     pub fans: Vec<Fan>,
+    /// Voltages, currents, power, humidity, fan control, light, pressure.
+    pub measures: Vec<Measure>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -189,6 +244,24 @@ struct Input {
     critical: Option<f32>,
     /// A fan: whether it has ever turned since Corewatch started.
     turned: bool,
+    /// What the file's thousandths are multiplied by: 1, or 100 for a
+    /// battery's tenths of a degree.
+    scale: f32,
+}
+
+/// The file of one [`Measure`], found once: its value is
+/// `(number in the file + offset) × scale`.
+#[derive(Debug, Clone)]
+struct MeasureInput {
+    kind: MeasureKind,
+    label: Option<String>,
+    index: u32,
+    path: PathBuf,
+    scale: f64,
+    offset: f64,
+    /// A fan control: the fan it drives (`pwmN` drives `fanN`), shown only
+    /// while that fan is.
+    fan: Option<u32>,
 }
 
 /// The highest temperature a motherboard, cooler or memory sensor can
@@ -225,6 +298,7 @@ struct ChipPlan {
     model: Option<String>,
     temps: Vec<Input>,
     fans: Vec<Input>,
+    measures: Vec<MeasureInput>,
 }
 
 pub struct SensorCollector {
@@ -286,7 +360,7 @@ impl Collector for SensorCollector {
                     .temps
                     .iter()
                     .filter_map(|t| {
-                        let celsius = read_drive_temp(&t.path)?;
+                        let celsius = read_drive_temp(&t.path)? * t.scale;
                         plausible(chip.kind, celsius).then(|| Temperature {
                             label: t.label.clone(),
                             index: t.index,
@@ -309,8 +383,33 @@ impl Collector for SensorCollector {
                         })
                     })
                     .collect(),
+                measures: Vec::new(),
             })
-            .filter(|c| !c.temperatures.is_empty() || !c.fans.is_empty())
+            .collect::<Vec<_>>();
+        let chips = chips
+            .into_iter()
+            .zip(&self.plan)
+            .map(|(mut c, plan)| {
+                let fans: Vec<u32> = c.fans.iter().map(|f| f.index).collect();
+                c.measures = plan
+                    .measures
+                    .iter()
+                    // A fan's control shows while the fan does.
+                    .filter(|m| m.fan.is_none_or(|n| fans.contains(&n)))
+                    .filter_map(|m| {
+                        let raw = read_trimmed(&m.path)?.parse::<f64>().ok()?;
+                        let value = (raw + m.offset) * m.scale;
+                        plausible_measure(c.kind, m.kind, value).then(|| Measure {
+                            kind: m.kind,
+                            label: m.label.clone(),
+                            index: m.index,
+                            value,
+                        })
+                    })
+                    .collect();
+                c
+            })
+            .filter(|c| !c.temperatures.is_empty() || !c.fans.is_empty() || !c.measures.is_empty())
             .collect();
         out.sensors = Some(SensorSample { chips });
         Ok(())
@@ -328,6 +427,10 @@ fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter_map(|path| scan_chip(&path))
         .collect();
+    chips.extend(extra::scan(
+        root,
+        &chips.iter().map(|c| c.driver.clone()).collect::<Vec<_>>(),
+    ));
     let zones = scan_zones(root);
     let hwmon: Vec<String> = chips.iter().map(|c| c.driver.clone()).collect();
     chips.extend(
@@ -343,10 +446,15 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
     let driver = read_trimmed(&dir.join("name"))?;
     let mut temps = Vec::new();
     let mut fans = Vec::new();
-    let mut names: Vec<String> = fs::read_dir(dir)
+    let mut measures = Vec::new();
+    let files: Vec<String> = fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with("_input"))
+        .collect();
+    let mut names: Vec<String> = files
+        .iter()
+        .filter(|n| n.ends_with("_input") || is_power_average(n, &files))
+        .cloned()
         .collect();
     // temp2 before temp10.
     names.sort_by_key(|n| {
@@ -354,7 +462,7 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
         (n.chars().next(), digits.parse::<u32>().unwrap_or(0))
     });
     for name in names {
-        let base = name.trim_end_matches("_input");
+        let base = name.trim_end_matches("_input").trim_end_matches("_average");
         let index = base
             .trim_start_matches(|c: char| c.is_ascii_alphabetic())
             .parse()
@@ -366,14 +474,56 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
             critical: read_milli(&dir.join(format!("{base}_crit")))
                 .filter(|c| *c > 0.0 && *c < 200.0),
             turned: false,
+            scale: 1.0,
+        };
+        // hwmon's units: millivolts, milliamperes, microwatts, and
+        // thousandths of a percent of humidity.
+        let measure = |kind, scale| MeasureInput {
+            kind,
+            label: input.label.clone(),
+            index,
+            path: input.path.clone(),
+            scale,
+            offset: 0.0,
+            fan: None,
         };
         if base.starts_with("temp") {
             temps.push(input);
         } else if base.starts_with("fan") {
             fans.push(input);
+        } else if base.starts_with("in") {
+            measures.push(measure(MeasureKind::Voltage, 1e-3));
+        } else if base.starts_with("curr") {
+            measures.push(measure(MeasureKind::Current, 1e-3));
+        } else if base.starts_with("power") {
+            measures.push(measure(MeasureKind::Power, 1e-6));
+        } else if base.starts_with("humidity") {
+            measures.push(measure(MeasureKind::Humidity, 1e-3));
         }
     }
-    if temps.is_empty() && fans.is_empty() {
+    // How hard each fan is told to spin: pwmN from 0 to 255, for fanN.
+    // Only where the fan is set to be controlled (pwmN_enable 1 or more,
+    // or no such file).
+    for name in &files {
+        let Some(n) = name.strip_prefix("pwm").and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let enable = read_number(&dir.join(format!("pwm{n}_enable")));
+        if enable == Some(0) {
+            continue;
+        }
+        measures.push(MeasureInput {
+            kind: MeasureKind::FanControl,
+            label: read_trimmed(&dir.join(format!("fan{n}_label"))).filter(|l| !l.is_empty()),
+            index: n,
+            path: dir.join(name),
+            scale: 100.0 / 255.0,
+            offset: 0.0,
+            fan: Some(n),
+        });
+    }
+    measures.sort_by_key(|m| (m.kind, m.index));
+    if temps.is_empty() && fans.is_empty() && measures.is_empty() {
         return None;
     }
     let kind = chip_kind(&driver);
@@ -388,7 +538,44 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
         model,
         temps,
         fans,
+        measures,
     })
+}
+
+/// `powerN_average` where the chip has no `powerN_input` (amdgpu, many
+/// power meters report only the average).
+fn is_power_average(name: &str, files: &[String]) -> bool {
+    name.strip_suffix("_average").is_some_and(|base| {
+        base.starts_with("power")
+            && base[5..].bytes().all(|b| b.is_ascii_digit())
+            && !files.iter().any(|f| *f == format!("{base}_input"))
+    })
+}
+
+/// Whether a measure can be a real reading, not an unwired input's fixed
+/// value or a failed read.
+pub fn plausible_measure(chip: ChipKind, kind: MeasureKind, value: f64) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    match kind {
+        // Unwired motherboard inputs read 0 V; mains through a power supply
+        // reads up to 250 V.
+        MeasureKind::Voltage => {
+            let max = if chip == ChipKind::PowerSupply {
+                300.0
+            } else {
+                60.0
+            };
+            value > 0.01 && value < max
+        }
+        MeasureKind::Current => (0.0..200.0).contains(&value),
+        MeasureKind::Power => (0.0..5000.0).contains(&value),
+        MeasureKind::Humidity | MeasureKind::FanControl => (0.0..=100.0).contains(&value),
+        MeasureKind::Light => (0.0..200_000.0).contains(&value),
+        // 300 to 1100 hPa covers every place on Earth people live.
+        MeasureKind::Pressure => (300.0..1100.0).contains(&value),
+    }
 }
 
 /// Thermal zones that show nothing a hwmon chip does not already show, or
@@ -436,8 +623,10 @@ fn scan_zones(root: &SysRoot) -> Vec<ChipPlan> {
                     path: dir.join("temp"),
                     critical: None,
                     turned: false,
+                    scale: 1.0,
                 }],
                 fans: Vec::new(),
+                measures: Vec::new(),
             })
         })
         .collect();
@@ -512,6 +701,8 @@ pub fn chip_kind(driver: &str) -> ChipKind {
             ChipKind::Board
         }
         d if d.starts_with("BAT") || d == "battery" => ChipKind::Battery,
+        // USB-C ports' power delivery (UCSI): what the charger supplies.
+        d if d.starts_with("ucsi_source_psy") => ChipKind::Battery,
         _ => ChipKind::Other,
     }
 }
@@ -612,6 +803,7 @@ mod tests {
             model: None,
             temperatures: temps,
             fans: vec![],
+            measures: vec![],
         };
         let ryzen = SensorSample {
             chips: vec![chip("k10temp", vec![t("Tctl", 72.0), t("Tdie", 52.0)])],
@@ -638,6 +830,7 @@ mod tests {
             model: None,
             temperatures: vec![],
             fans: vec![],
+            measures: vec![],
         };
         assert_eq!(chip("k10temp").home(Some("Tctl")), Home::Cpu);
         assert_eq!(chip("nvme").home(Some("Composite")), Home::Disk);
@@ -668,6 +861,7 @@ mod tests {
                 model: None,
                 temperatures: vec![t("Core 0", 50.0), t("Package id 0", 55.0)],
                 fans: vec![],
+                measures: vec![],
             }],
         };
         assert_eq!(sample.cpu_celsius(), Some(55.0));

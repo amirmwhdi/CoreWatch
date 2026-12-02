@@ -161,6 +161,7 @@ fn chip_title(chip: &Chip) -> String {
         ChipKind::PowerSupply => String::from("Power supply"),
         ChipKind::Network => String::from("Wireless card"),
         ChipKind::Battery => String::from("Battery"),
+        ChipKind::Ambient => String::from("Surroundings"),
         ChipKind::Other => chip.driver.clone(),
     }
 }

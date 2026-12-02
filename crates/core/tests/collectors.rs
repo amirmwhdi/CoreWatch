@@ -1871,3 +1871,97 @@ fn thermal_zones_that_repeat_coretemp_are_left_out() {
     // The package sensor once (coretemp), and the board's own sensor.
     assert_eq!(drivers, ["coretemp", "SEN1"]);
 }
+
+#[test]
+fn every_kind_of_sensor_is_read() {
+    use corewatch_core::sensors::{ChipKind, MeasureKind, SensorCollector};
+    let t = Tree::new("all-sensors");
+    // A motherboard chip: voltages (one unwired, at 0 V), a fan and its
+    // control, an empty header's control, a current, power, humidity.
+    let h = "sys/class/hwmon/hwmon0";
+    t.write(&format!("{h}/name"), "nct6798\n");
+    t.write(&format!("{h}/in0_input"), "1104\n");
+    t.write(&format!("{h}/in0_label"), "Vcore\n");
+    t.write(&format!("{h}/in1_input"), "0\n");
+    t.write(&format!("{h}/in2_input"), "12096\n");
+    t.write(&format!("{h}/fan2_input"), "1250\n");
+    t.write(&format!("{h}/fan2_label"), "CPU_FAN\n");
+    t.write(&format!("{h}/pwm2"), "128\n");
+    t.write(&format!("{h}/pwm2_enable"), "5\n");
+    t.write(&format!("{h}/fan3_input"), "0\n");
+    t.write(&format!("{h}/pwm3"), "255\n");
+    t.write(&format!("{h}/curr1_input"), "2500\n");
+    t.write(&format!("{h}/power1_average"), "45500000\n");
+    t.write(&format!("{h}/humidity1_input"), "41500\n");
+    // A USB-C port's power delivery.
+    let u = "sys/class/hwmon/hwmon1";
+    t.write(&format!("{u}/name"), "ucsi_source_psy_USBC000:001\n");
+    t.write(&format!("{u}/in0_input"), "20000\n");
+    t.write(&format!("{u}/curr1_input"), "3250\n");
+    // A laptop's light sensor, its ACPI fan, its battery's temperature.
+    let als = "sys/bus/iio/devices/iio:device0";
+    t.write(&format!("{als}/name"), "als\n");
+    t.write(&format!("{als}/in_illuminance_raw"), "1200\n");
+    t.write(&format!("{als}/in_illuminance_scale"), "0.1\n");
+    let fan = "sys/class/thermal/cooling_device3";
+    t.write(&format!("{fan}/type"), "Fan\n");
+    t.write(&format!("{fan}/max_state"), "4\n");
+    t.write(&format!("{fan}/cur_state"), "2\n");
+    let bat = "sys/class/power_supply/BAT0";
+    t.write(&format!("{bat}/type"), "Battery\n");
+    t.write(&format!("{bat}/temp"), "312\n");
+
+    let root = t.root();
+    let mut snap = Snapshot::new();
+    SensorCollector::new(&root)
+        .unwrap()
+        .collect(&root, &mut snap)
+        .unwrap();
+    let chips = snap.sensors.unwrap().chips;
+    let chip = |d: &str| {
+        chips
+            .iter()
+            .find(|c| c.driver == d)
+            .unwrap_or_else(|| panic!("{d}: {chips:?}"))
+    };
+    let value = |d: &str, kind: MeasureKind, index: u32| {
+        chip(d)
+            .measures
+            .iter()
+            .find(|m| m.kind == kind && m.index == index)
+            .map(|m| (m.value * 1000.0).round() / 1000.0)
+    };
+
+    let board = chip("nct6798");
+    assert_eq!(value("nct6798", MeasureKind::Voltage, 0), Some(1.104));
+    assert_eq!(value("nct6798", MeasureKind::Voltage, 1), None, "unwired");
+    assert_eq!(value("nct6798", MeasureKind::Voltage, 2), Some(12.096));
+    assert_eq!(value("nct6798", MeasureKind::Current, 1), Some(2.5));
+    assert_eq!(value("nct6798", MeasureKind::Power, 1), Some(45.5));
+    assert_eq!(value("nct6798", MeasureKind::Humidity, 1), Some(41.5));
+    // The fan's control, under the fan's label; not the empty header's.
+    let control: Vec<_> = board
+        .measures
+        .iter()
+        .filter(|m| m.kind == MeasureKind::FanControl)
+        .collect();
+    assert_eq!(control.len(), 1);
+    assert_eq!(control[0].label.as_deref(), Some("CPU_FAN"));
+    assert!((control[0].value - 50.2).abs() < 0.1);
+
+    assert_eq!(chip("ucsi_source_psy_USBC000:001").kind, ChipKind::Battery);
+    assert_eq!(
+        value("ucsi_source_psy_USBC000:001", MeasureKind::Voltage, 0),
+        Some(20.0)
+    );
+    assert_eq!(
+        value("ucsi_source_psy_USBC000:001", MeasureKind::Current, 1),
+        Some(3.25)
+    );
+
+    assert_eq!(chip("als").kind, ChipKind::Ambient);
+    assert_eq!(value("als", MeasureKind::Light, 1), Some(120.0));
+    assert_eq!(chip("acpi_fan").kind, ChipKind::Cooling);
+    assert_eq!(value("acpi_fan", MeasureKind::FanControl, 1), Some(50.0));
+    assert_eq!(chip("BAT0").temperatures[0].celsius, 31.2);
+}
