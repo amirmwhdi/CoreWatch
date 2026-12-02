@@ -284,7 +284,7 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     gpus(&mut r, &snap);
     sensors(&mut r, &snap);
     processes(&mut r, &snap);
-    for why in r.missing.drain(..).collect::<Vec<_>>() {
+    for why in std::mem::take(&mut r.missing) {
         r.checks.push(Check {
             section: "Tools",
             item: String::from("(missing)"),
@@ -560,7 +560,7 @@ fn disks(r: &mut Report, snap: &Snapshot) {
             "lsblk",
             EXACT,
         );
-        if !disk.model.is_empty() {
+        if !disk.model.is_empty() && disk.model != disk.name {
             r.text(
                 S,
                 format!("{} model", disk.name),
