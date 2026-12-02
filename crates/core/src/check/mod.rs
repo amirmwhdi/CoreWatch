@@ -439,12 +439,15 @@ fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>, rapl: Op
     }
 }
 
-/// Each RAPL zone's name and energy counter (root only).
+/// Each RAPL zone's name and energy counter (root only). Only the
+/// `intel-rapl:*` zones: on recent Intel laptops `intel-rapl-mmio:0`
+/// repeats the package's counter, which would count it twice.
 fn rapl_energy() -> Vec<(String, u64)> {
     let Ok(dir) = std::fs::read_dir("/sys/class/powercap") else {
         return Vec::new();
     };
     dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("intel-rapl:"))
         .filter_map(|e| {
             let p = e.path();
             Some((
