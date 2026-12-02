@@ -26,15 +26,34 @@ pub struct SensorGroup {
 pub struct Reading<'a> {
     pub chip: &'a Chip,
     pub title: String,
+    /// What the sensor measures, when that is known: "The hottest point
+    /// on the whole processor".
+    pub about: Option<String>,
     /// "Critical at 95 °C", when the chip reports a critical point.
     pub critical: Option<String>,
     pub value: String,
 }
 
 impl Reading<'_> {
-    /// The device and the critical point, for a row outside its chip's group.
+    /// What it measures and the critical point, for a row in its chip's
+    /// group, which names the chip already.
+    pub fn in_group(&self) -> Option<String> {
+        match (&self.about, &self.critical) {
+            (Some(about), Some(critical)) => Some(format::fmt(
+                "{about} · {critical}",
+                &[("about", about), ("critical", critical)],
+            )),
+            (about, critical) => about.clone().or_else(|| critical.clone()),
+        }
+    }
+
+    /// What it measures (or the device) and the critical point, for a row
+    /// outside its chip's group.
     pub fn subtitle(&self) -> String {
-        let device = self.chip.model.as_deref().unwrap_or(&self.chip.driver);
+        let device = self
+            .about
+            .as_deref()
+            .unwrap_or(self.chip.model.as_deref().unwrap_or(&self.chip.driver));
         match &self.critical {
             Some(critical) => format::fmt(
                 // e.g. "k10temp · Critical at 95 °C"
@@ -101,7 +120,20 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
         // Drivers whose one sensor has no label.
         return match driver {
             "iwlwifi_1" | "iwlwifi" | "mt7921_phy0" | "ath11k_hwmon" => Some("Wi-Fi card"),
-            "acpitz" => Some("ACPI zone"),
+            "acpitz" => Some("Firmware (ACPI)"),
+            "x86_pkg_temp" | "TCPU" | "TCPU_PCI" | "B0D4" => Some("Whole chip"),
+            "TSKN" => Some("Case surface"),
+            "TMEM" => Some("Memory area"),
+            "TAMB" => Some("Air inside"),
+            "TCHG" | "CHRG" => Some("Charger"),
+            "TPWR" => Some("Power supply area"),
+            "TVR" => Some("Voltage regulator"),
+            d if d
+                .strip_prefix("SEN")
+                .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+            {
+                return Some(format!("Board sensor {}", &d[3..]));
+            }
             "pch_cannonlake" | "pch_cometlake" | "pch_skylake" | "pch_tigerlake" => Some("Chipset"),
             "spd5118" | "jc42" => Some("Memory module"),
             _ => None,
@@ -110,9 +142,11 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
     };
     let upper = label.to_ascii_uppercase();
     let name = match upper.as_str() {
+        // Intel processors: coretemp's package sensor
+        "PACKAGE ID 0" => "Whole chip",
         // AMD processors
-        "TCTL" => "Control (Tctl)",
-        "TDIE" => "Die",
+        "TCTL" => "Control value (Tctl)",
+        "TDIE" => "Die (Tdie)",
         // Super I/O chips on motherboards (nct6775, it87)
         "SYSTIN" => "Motherboard",
         "CPUTIN" => "Processor socket",
@@ -122,6 +156,11 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
         "SMBUSMASTER 0" => "Processor (SMBus)",
         "COMPOSITE" => "Drive",
         _ => {
+            if let Some(n) = upper.strip_prefix("PACKAGE ID ") {
+                // Machines with several processors: "Processor 2".
+                let n: u32 = n.parse().unwrap_or(0);
+                return Some(format!("Processor {} (whole chip)", n + 1));
+            }
             if let Some(n) = upper.strip_prefix("TCCD") {
                 return Some(format!("Core complex {n}"));
             }
@@ -135,6 +174,43 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
         }
     };
     Some(name.to_owned())
+}
+
+/// What a sensor measures, in a sentence, for the ones whose name does not
+/// say it.
+fn about(driver: &str, label: Option<&str>) -> Option<String> {
+    let upper = label.map(str::to_ascii_uppercase);
+    let text = match (driver, upper.as_deref()) {
+        ("coretemp", Some(l)) if l.starts_with("PACKAGE ID") => {
+            "The hottest point on the whole processor chip"
+        }
+        ("k10temp", Some("TCTL")) => {
+            "What the fans and power limits go by; on some Ryzen models set \
+             above the real temperature"
+        }
+        ("k10temp", Some("TDIE")) => "The real temperature of the processor die",
+        ("k10temp", Some(l)) if l.starts_with("TCCD") => "One of the chiplets that hold the cores",
+        ("nvme", Some("COMPOSITE")) => "The drive's overall temperature, as it reports it",
+        ("nvme", Some(l)) if l.starts_with("SENSOR") => {
+            "One of the drive's own sensors (often its controller)"
+        }
+        ("acpitz", _) => "A temperature the firmware reports; often updated rarely",
+        ("x86_pkg_temp" | "TCPU" | "TCPU_PCI" | "B0D4", _) => {
+            "The processor package's sensor, as the firmware's thermal zone reads it"
+        }
+        (d, None) if d.starts_with("iwlwifi") || d.starts_with("mt79") || d.starts_with("ath") => {
+            "The Wi-Fi card's own sensor"
+        }
+        (d, None)
+            if d.strip_prefix("SEN")
+                .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+        {
+            "A sensor the laptop's maker put on the motherboard (its place is not reported)"
+        }
+        ("TSKN", None) => "Where the case meets your hands or lap",
+        _ => return None,
+    };
+    Some(text.to_owned())
 }
 
 /// Motherboard fan headers: `CPU_FAN` → "Processor fan".
@@ -169,17 +245,36 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
             out.push(Reading {
                 chip,
                 title,
+                about: about(&chip.driver, t.label.as_deref()),
                 critical,
                 value: format::celsius(t.celsius),
             });
         }
         if !cores.is_empty() {
+            let n = cores.len().to_string();
+            let critical = cores.iter().find_map(|t| t.critical).map(critical_at);
             let average = cores.iter().map(|t| t.celsius).sum::<f32>() / cores.len() as f32;
             out.push(Reading {
                 chip,
-                title: String::from("Core Average"),
-                critical: cores.iter().find_map(|t| t.critical).map(critical_at),
+                title: String::from("Cores, on average"),
+                about: Some(format::fmt(
+                    // e.g. "The average of the 8 cores' own sensors"
+                    "The average of the {n} cores' own sensors",
+                    &[("n", &n)],
+                )),
+                critical: critical.clone(),
                 value: format::celsius(average),
+            });
+            // The warmest core is the one that slows down first.
+            let hottest = cores.iter().map(|t| t.celsius).fold(f32::MIN, f32::max);
+            out.push(Reading {
+                chip,
+                title: String::from("Hottest core"),
+                about: Some(String::from(
+                    "The warmest core right now: the first to slow down",
+                )),
+                critical,
+                value: format::celsius(hottest),
             });
         }
         for (i, f) in chip.fans.iter().enumerate() {
@@ -194,6 +289,7 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
             out.push(Reading {
                 chip,
                 title,
+                about: None,
                 critical: None,
                 value: rpm(f.rpm),
             });
@@ -268,8 +364,13 @@ mod tests {
         };
         let readings = readings(&sample, Home::Cpu);
         let titles: Vec<&str> = readings.iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Package id 0", "Core Average"]);
+        assert_eq!(titles, ["Whole chip", "Cores, on average", "Hottest core"]);
         assert!(readings[1].value.starts_with("55"), "{}", readings[1].value);
+        assert!(readings[2].value.starts_with("60"), "{}", readings[2].value);
+        assert_eq!(
+            readings[0].about.as_deref(),
+            Some("The hottest point on the whole processor chip")
+        );
         assert!(is_core_label("Core 12"));
         assert!(!is_core_label("Core"));
         assert!(!is_core_label("Package id 0"));

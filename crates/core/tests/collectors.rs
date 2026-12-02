@@ -1830,3 +1830,44 @@ fn an_arm_board_reports_processor_power_through_hwmon() {
     assert_eq!(cpu.power_w, Some(2.0));
     assert!(cpu.power_counters);
 }
+
+#[test]
+fn thermal_zones_that_repeat_coretemp_are_left_out() {
+    use corewatch_core::sensors::SensorCollector;
+    let t = Tree::new("intel-zones");
+    let h = "sys/class/hwmon/hwmon1";
+    t.write(&format!("{h}/name"), "coretemp\n");
+    t.write(&format!("{h}/temp1_label"), "Package id 0\n");
+    t.write(&format!("{h}/temp1_input"), "48000\n");
+    for (n, kind, milli) in [
+        (0, "INT3400 Thermal", "20000"),
+        (1, "SEN1", "42000"),
+        (2, "TCPU", "48000"),
+        (3, "x86_pkg_temp", "48000"),
+        (4, "TCPU_PCI", "48000"),
+    ] {
+        t.write(
+            &format!("sys/class/thermal/thermal_zone{n}/type"),
+            &format!("{kind}\n"),
+        );
+        t.write(
+            &format!("sys/class/thermal/thermal_zone{n}/temp"),
+            &format!("{milli}\n"),
+        );
+    }
+    let root = t.root();
+    let mut snap = Snapshot::new();
+    SensorCollector::new(&root)
+        .unwrap()
+        .collect(&root, &mut snap)
+        .unwrap();
+    let drivers: Vec<String> = snap
+        .sensors
+        .unwrap()
+        .chips
+        .iter()
+        .map(|c| c.driver.clone())
+        .collect();
+    // The package sensor once (coretemp), and the board's own sensor.
+    assert_eq!(drivers, ["coretemp", "SEN1"]);
+}

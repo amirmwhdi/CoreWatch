@@ -328,7 +328,13 @@ fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter_map(|path| scan_chip(&path))
         .collect();
-    chips.extend(scan_zones(root));
+    let zones = scan_zones(root);
+    let hwmon: Vec<String> = chips.iter().map(|c| c.driver.clone()).collect();
+    chips.extend(
+        zones
+            .into_iter()
+            .filter(|z| !zone_repeats(&z.driver, &hwmon)),
+    );
     chips.sort_by(|a, b| (a.kind, &a.driver).cmp(&(b.kind, &b.driver)));
     Ok(chips)
 }
@@ -383,6 +389,20 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
         temps,
         fans,
     })
+}
+
+/// Thermal zones that show nothing a hwmon chip does not already show, or
+/// nothing at all, on Intel machines:
+/// - `x86_pkg_temp`, and DPTF's `TCPU`, `TCPU_PCI` and `B0D4`, read the
+///   processor package's own sensor, which coretemp shows as "Package id 0";
+/// - DPTF's `INT3400 Thermal` is its manager's zone, with no sensor behind
+///   it (it reads a fixed 20 °C).
+fn zone_repeats(kind: &str, hwmon: &[String]) -> bool {
+    match kind {
+        "INT3400 Thermal" => true,
+        "x86_pkg_temp" | "TCPU" | "TCPU_PCI" | "B0D4" => hwmon.iter().any(|d| d == "coretemp"),
+        _ => false,
+    }
 }
 
 /// The thermal zones with no hwmon chip of their own (`x86_pkg_temp`, many
@@ -463,6 +483,19 @@ pub fn chip_kind(driver: &str) -> ChipKind {
             ChipKind::Gpu
         }
         "nvme" | "drivetemp" => ChipKind::Storage,
+        // Intel DPTF's sensors on the motherboard (thermistors the laptop's
+        // maker placed: near the charger, the memory, the case), SEN1, SEN2...
+        // and named ones for the case (skin), memory, ambient air, charger.
+        d if d
+            .strip_prefix("SEN")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            || matches!(
+                d,
+                "TSKN" | "TMEM" | "TAMB" | "TCHG" | "TPWR" | "TVR" | "CHRG"
+            ) =>
+        {
+            ChipKind::Board
+        }
         d if d.starts_with("iwlwifi") || d.starts_with("mt79") || d.starts_with("ath") => {
             ChipKind::Network
         }

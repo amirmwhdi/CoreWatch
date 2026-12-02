@@ -84,8 +84,8 @@ impl SensorsPage {
             let Some((_, g)) = &group else { continue };
             let row = adw::ActionRow::builder().title(&r.title).build();
             // The group already names the chip.
-            if let Some(critical) = &r.critical {
-                row.set_subtitle(critical);
+            if let Some(subtitle) = r.in_group() {
+                row.set_subtitle(&subtitle);
             }
             values.push(value_label(&row));
             g.add(&row);
@@ -125,7 +125,7 @@ impl ResourcePage for SensorsPage {
                 last = Some(r.chip);
             }
             if let Some((_, rows)) = chips.last_mut() {
-                rows.push((r.title.clone(), r.critical.clone().unwrap_or_default()));
+                rows.push((r.title.clone(), r.in_group().unwrap_or_default()));
             }
         }
         let shape: Shape = (chips, format::units_generation());
