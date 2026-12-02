@@ -260,7 +260,11 @@ impl ResourcePage for GpuPage {
                 (Err(Missing::NotSupported), Some(load)) => format::percent(load),
                 (Err(Missing::Asleep), _) => String::from("Asleep"),
                 (Err(Missing::Resting), _) => String::from("Idle"),
-                _ => device.freq_mhz.map(mhz).unwrap_or_else(|| "—".to_owned()),
+                _ => match device.freq_mhz {
+                    Some(0) => String::from("Idle"),
+                    Some(m) => mhz(m),
+                    None => "—".to_owned(),
+                },
             },
         )
     }
@@ -721,7 +725,7 @@ impl CardView {
             None => format::size(used),
         }));
         self.memory_busy.set(d.memory_busy.map(format::percent));
-        self.clock.set(pair(d.freq_mhz, d.max_freq_mhz, mhz));
+        self.clock.set(core_clock(d.freq_mhz, d.max_freq_mhz));
         self.mem_clock
             .set(pair(d.mem_freq_mhz, d.mem_max_freq_mhz, mhz));
         self.update_temps(&d.temps);

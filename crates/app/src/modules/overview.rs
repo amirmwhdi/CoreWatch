@@ -231,6 +231,8 @@ impl ResourcePage for OverviewPage {
             let value = match (g.usage(), g.freq_mhz) {
                 _ if g.asleep => String::from("Asleep"),
                 (Some(usage), _) => format::percent(usage),
+                // A stopped clock: the chip is at rest.
+                (None, Some(0)) => String::from("Idle"),
                 (None, Some(mhz)) => format::fmt("{cur} MHz", &[("cur", &mhz)]),
                 // No load and no clock (nouveau): what it does report.
                 (None, None) => g

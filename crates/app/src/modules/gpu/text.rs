@@ -243,6 +243,21 @@ pub(super) fn mhz(value: u32) -> String {
     format::fmt("{cur} MHz", &[("cur", &value)])
 }
 
+/// The core clock and its maximum. A clock of 0 is a graphics chip at
+/// rest: Intel's (and others') stop their clock entirely between frames
+/// (RC6), which is most of the time on a quiet desktop.
+pub(super) fn core_clock(now: Option<u32>, max: Option<u32>) -> Option<String> {
+    match (now?, max) {
+        (0, Some(max)) => Some(format::fmt(
+            // e.g. "Stopped while idle · up to 1550 MHz"
+            "Stopped while idle · up to {max}",
+            &[("max", &mhz(max))],
+        )),
+        (0, None) => Some(String::from("Stopped while idle")),
+        _ => pair(now, max, mhz),
+    }
+}
+
 pub(super) fn watts(value: f32) -> String {
     // Integrated graphics draws well under a watt at rest: "0.4 W", not
     // "0 W". Whole watts from 10 W up.
