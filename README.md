@@ -240,14 +240,14 @@ laptops, `aarch64` for ARM machines.
 | `.flatpak` | Any distribution with Flatpak |
 | `.deb` | Ubuntu 24.04 LTS and newer and the distributions built on it (Linux Mint 22, Pop!_OS 24.04), Debian 13 and newer |
 | `.rpm` | Fedora (the spec in `packaging/rpm` builds on openSUSE too) |
-| `.pkg.tar.zst` | Arch Linux and its derivatives |
+| `.pkg.tar.zst`, `.pacman` | Arch Linux and its derivatives (Manjaro, EndeavourOS, CachyOS); the same package under two names |
 | `.AppImage` | Any distribution with GTK 4.14 and libadwaita 1.5 or newer installed |
 
 ```sh
 flatpak install --user corewatch-0.7.0-x86_64.flatpak
 sudo apt install ./corewatch-0.7.0-x86_64.deb
 sudo dnf install ./corewatch-0.7.0-x86_64.rpm
-sudo pacman -U corewatch-0.7.0-x86_64.pkg.tar.zst
+sudo pacman -U corewatch-0.7.0-x86_64.pkg.tar.zst   # or the .pacman file
 ```
 
 Releases contain only installable packages: the program, its desktop entry,

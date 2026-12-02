@@ -166,6 +166,23 @@ jobs:
           su builder -c "cd $pkg && makepkg --noconfirm"
           mkdir -p out
           cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-x86_64.pkg.tar.zst"
+          # The same package under the .pacman name some people look for
+          # (pacman reads a package by its contents, not its name).
+          cp "out/corewatch-$v-x86_64.pkg.tar.zst" "out/corewatch-$v-x86_64.pacman"
+      - name: The package installs, under either name
+        run: |
+          v=${{ needs.source.outputs.version }}
+          for f in "out/corewatch-$v-x86_64.pacman" "out/corewatch-$v-x86_64.pkg.tar.zst"; do
+            pacman -U --noconfirm "$f"
+            test -x /usr/bin/corewatch
+            test -f /usr/lib/systemd/system/corewatch-daemon.service
+            test -f /usr/lib/sysusers.d/corewatch.conf
+            # pacman's systemd hook made the service's user.
+            getent passwd corewatch >/dev/null
+            pacman -Qi corewatch | grep -q "^Version *: $v-"
+            pacman -R --noconfirm corewatch
+            ! test -e /usr/bin/corewatch
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: arch
@@ -288,7 +305,7 @@ jobs:
               *) echo "::error::$f is not named corewatch-$v-<x86_64|aarch64>.<format>"; exit 1 ;;
             esac
             case "$f" in
-              *.deb | *.rpm | *.pkg.tar.zst | *.AppImage | *.flatpak) ;;
+              *.deb | *.rpm | *.pkg.tar.zst | *.pacman | *.AppImage | *.flatpak) ;;
               *) echo "::error::Unexpected release file: $f"; exit 1 ;;
             esac
           done
