@@ -248,13 +248,27 @@ pub fn read_info(root: &SysRoot, cpu_ids: &[usize]) -> Result<CpuInfo, crate::Co
 
 /// Current frequency of logical core `id` in MHz, if the kernel exposes it.
 /// Missing in most VMs and on some ARM boards: [`cpuinfo_mhz`] stands in.
+///
+/// The clock the core really ran at, measured by the processor over the
+/// last moment it worked (`cpuinfo_avg_freq`, Linux 6.14 and newer; what
+/// `/proc/cpuinfo` and turbostat show), when the kernel has it. Otherwise
+/// `scaling_cur_freq`, which on Intel processors since Linux 6.13 is the
+/// clock the driver last asked for, often far below the real one.
 pub fn read_freq_mhz(root: &SysRoot, id: usize) -> Option<u32> {
-    let khz = root
-        .read_sys(&format!(
-            "devices/system/cpu/cpu{id}/cpufreq/scaling_cur_freq"
-        ))
-        .ok()?;
-    khz.trim().parse::<u32>().ok().map(|k| k / 1000)
+    let dir = format!("devices/system/cpu/cpu{id}/cpufreq");
+    ["cpuinfo_avg_freq", "scaling_cur_freq"]
+        .iter()
+        .find_map(|f| {
+            // An idle core has no measurement: the file answers with an
+            // error, and the requested clock stands in.
+            root.read_sys(&format!("{dir}/{f}"))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&k| k > 0)
+        })
+        .map(|k| k / 1000)
 }
 
 /// Each logical CPU's `cpu MHz` from `/proc/cpuinfo`, by its number: what

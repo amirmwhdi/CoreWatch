@@ -260,28 +260,42 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     let vmstat = std::thread::spawn(|| run("vmstat", &["1", "4"]));
     let started = Instant::now();
     let mut snap = Snapshot::new();
+    // As root, the RAPL counters around the last two readings: the same
+    // second Corewatch measures its power over.
+    let mut energy_before = None;
+    let mut rapl = None;
     for tick in 0..4 {
         let next = started + Duration::from_secs(tick);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        if tick == 2 && is_root() {
+            energy_before = Some((rapl_energy(), Instant::now()));
+        }
         snap = Snapshot::new();
         for c in &mut collectors {
             let _ = c.collect(root, &mut snap);
         }
+        if tick == 3 {
+            rapl = energy_before
+                .take()
+                .map(|(before, then): (_, Instant)| Rapl {
+                    before,
+                    after: rapl_energy(),
+                    secs: then.elapsed().as_secs_f64(),
+                });
+        }
     }
 
     let mut r = Report::default();
-    cpu(
-        &mut r,
-        &snap,
-        vmstat
-            .join()
-            .unwrap_or_else(|_| Err("vmstat failed".into())),
-    );
+    // What moves fastest first (the Wi-Fi signal), right after the reading.
+    network(&mut r, &snap);
+    let vmstat = vmstat
+        .join()
+        .unwrap_or_else(|_| Err("vmstat failed".into()));
+    cpu(&mut r, &snap, vmstat, rapl.as_ref());
     memory(&mut r, &snap);
     disks(&mut r, &snap);
-    network(&mut r, &snap);
     battery(&mut r, &snap);
-    gpus(&mut r, &snap);
+    gpus(&mut r, &snap, rapl.as_ref());
     sensors(&mut r, &snap);
     processes(&mut r, &snap);
     for why in std::mem::take(&mut r.missing) {
@@ -309,7 +323,7 @@ fn is_root() -> bool {
 
 const NEEDS_ROOT: &str = "needs root: run with sudo";
 
-fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>) {
+fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>, rapl: Option<&Rapl>) {
     let Some(cpu) = &snap.cpu else { return };
     const S: &str = "Processor";
     let lscpu = r.tool("lscpu", &[]).map(|t| fields(&t));
@@ -408,10 +422,9 @@ fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>) {
         "/proc/cpuinfo",
         moving(100.0, 0.25),
     );
-    let reference = if is_root() {
-        Ok(rapl_watts(|name| name.starts_with("package-")))
-    } else {
-        Err(NEEDS_ROOT.into())
+    let reference = match rapl {
+        Some(rapl) => Ok(rapl.watts(|name| name.starts_with("package-"))),
+        None => Err(NEEDS_ROOT.into()),
     };
     if cpu.power_w.is_some() || cpu.power_counters {
         r.number(
@@ -420,33 +433,46 @@ fn cpu(r: &mut Report, snap: &Snapshot, vmstat: Result<String, String>) {
             "W",
             cpu.power_w.map(f64::from),
             reference,
-            "RAPL energy over 1 s",
-            moving(1.5, 0.3),
+            "RAPL, the same second",
+            moving(1.5, 0.2),
         );
     }
 }
 
-/// Power of the RAPL zones whose name `wanted` picks, measured over a
-/// second (root only).
-fn rapl_watts(wanted: impl Fn(&str) -> bool) -> Option<f64> {
-    let zones: Vec<_> = std::fs::read_dir("/sys/class/powercap")
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| read(p.join("name")).is_some_and(|n| wanted(&n)))
-        .collect();
-    let energy = || -> Option<u64> {
-        zones
-            .iter()
-            .map(|z| read(z.join("energy_uj"))?.parse::<u64>().ok())
-            .sum()
+/// Each RAPL zone's name and energy counter (root only).
+fn rapl_energy() -> Vec<(String, u64)> {
+    let Ok(dir) = std::fs::read_dir("/sys/class/powercap") else {
+        return Vec::new();
     };
-    let before = energy()?;
-    let t = Instant::now();
-    std::thread::sleep(Duration::from_secs(1));
-    let after = energy()?;
-    (!zones.is_empty() && after > before)
-        .then(|| (after - before) as f64 / 1e6 / t.elapsed().as_secs_f64())
+    dir.flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            Some((
+                read(p.join("name"))?,
+                read(p.join("energy_uj"))?.parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// The RAPL counters over the second of Corewatch's last reading.
+struct Rapl {
+    before: Vec<(String, u64)>,
+    after: Vec<(String, u64)>,
+    secs: f64,
+}
+
+impl Rapl {
+    /// Power of the zones whose name `wanted` picks.
+    fn watts(&self, wanted: impl Fn(&str) -> bool) -> Option<f64> {
+        let sum = |v: &[(String, u64)]| -> u64 {
+            v.iter().filter(|(n, _)| wanted(n)).map(|(_, e)| e).sum()
+        };
+        let any = self.before.iter().any(|(n, _)| wanted(n));
+        let (before, after) = (sum(&self.before), sum(&self.after));
+        (any && after >= before && self.secs > 0.0)
+            .then(|| (after - before) as f64 / 1e6 / self.secs)
+    }
 }
 
 fn memory(r: &mut Report, snap: &Snapshot) {
@@ -505,23 +531,28 @@ fn memory(r: &mut Report, snap: &Snapshot) {
     );
     if let Some(hw) = &m.hardware {
         let dmi = if is_root() {
-            r.tool("dmidecode", &["-t", "17"]).map(|t| {
-                let total: f64 = t
-                    .lines()
-                    .filter_map(|l| l.trim().strip_prefix("Size:"))
-                    .filter_map(|v| {
-                        let n = number(v)?;
-                        Some(if v.contains("GB") {
-                            n * 1024.0 * MIB
-                        } else if v.contains("MB") {
-                            n * MIB
-                        } else {
-                            return None;
+            r.tool("dmidecode", &["-t", "17"])
+                .map(|t| {
+                    let total: f64 = t
+                        .lines()
+                        .filter_map(|l| l.trim().strip_prefix("Size:"))
+                        .filter_map(|v| {
+                            let n = number(v)?;
+                            Some(if v.contains("GB") {
+                                n * 1024.0 * MIB
+                            } else if v.contains("MB") {
+                                n * MIB
+                            } else {
+                                return None;
+                            })
                         })
-                    })
-                    .sum();
-                (total > 0.0).then_some(total)
-            })
+                        .sum();
+                    (total > 0.0).then_some(total)
+                })
+                .and_then(|v| {
+                    v.map(Some)
+                        .ok_or_else(|| String::from("dmidecode -t 17 lists no module sizes"))
+                })
         } else {
             Err(NEEDS_ROOT.into())
         };
@@ -749,13 +780,24 @@ fn network(r: &mut Report, snap: &Snapshot) {
                 get("SSID"),
                 "iw link",
             );
+            // Corewatch shows the signal averaged over the last frames, as
+            // `iw station dump` does under "signal avg"; `iw link`'s is the
+            // last frame's alone.
+            let avg = r
+                .tool("iw", &["dev", &iface.name, "station", "dump"])
+                .map(|t| {
+                    let f = fields(&t);
+                    f.get("signal avg")
+                        .or_else(|| f.get("signal"))
+                        .and_then(|v| number(v))
+                });
             r.number(
                 S,
-                format!("{} signal", iface.name),
+                format!("{} signal (average)", iface.name),
                 "dBm",
                 wifi.signal_dbm.map(f64::from),
-                get("signal").map(|v| v.and_then(|v| number(&v))),
-                "iw link",
+                avg,
+                "iw station dump",
                 moving(4.0, 0.0),
             );
             r.number(
@@ -924,7 +966,7 @@ fn battery(r: &mut Report, snap: &Snapshot) {
     }
 }
 
-fn gpus(r: &mut Report, snap: &Snapshot) {
+fn gpus(r: &mut Report, snap: &Snapshot, rapl: Option<&Rapl>) {
     let Some(g) = &snap.gpu else { return };
     const S: &str = "Graphics";
     let sensors = r.tool("sensors", &["-u"]).map(|t| tools::parse_sensors(&t));
@@ -1166,10 +1208,9 @@ fn gpus(r: &mut Report, snap: &Snapshot) {
                         "sensors",
                         moving(3.0, 0.0),
                     );
-                    let power = if is_root() {
-                        Ok(rapl_watts(|n| n == "uncore"))
-                    } else {
-                        Err(NEEDS_ROOT.into())
+                    let power = match rapl {
+                        Some(rapl) => Ok(rapl.watts(|n| n == "uncore")),
+                        None => Err(NEEDS_ROOT.into()),
                     };
                     if card.power_w.is_some() || card.power_not_kept || is_root() {
                         r.number(
@@ -1178,8 +1219,8 @@ fn gpus(r: &mut Report, snap: &Snapshot) {
                             "W",
                             card.power_w.map(f64::from),
                             power,
-                            "RAPL uncore over 1 s",
-                            moving(0.5, 0.3),
+                            "RAPL uncore, the same second",
+                            moving(0.3, 0.2),
                         );
                     }
                 }
@@ -1217,7 +1258,11 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
                     .or_else(|| v.iter().find(|(_, k, _)| *k == key))
                     .map(|(f, _, value)| (*i, f.clone(), *value))
             });
-            let reference = if theirs.is_empty() {
+            let reference = if theirs.is_empty() && is_thermal_zone(&chip.driver) {
+                Err(String::from(
+                    "a thermal zone (/sys/class/thermal): sensors reads only hwmon chips",
+                ))
+            } else if theirs.is_empty() {
                 Err(format!("sensors does not list {}", chip.driver))
             } else {
                 Ok(found.as_ref().map(|f| f.2))
@@ -1302,6 +1347,14 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
             });
         }
     }
+}
+
+/// A thermal zone of that type, which `sensors` does not read.
+fn is_thermal_zone(kind: &str) -> bool {
+    std::fs::read_dir("/sys/class/thermal").is_ok_and(|d| {
+        d.flatten()
+            .any(|z| read(z.path().join("type")).is_some_and(|t| t == kind))
+    })
 }
 
 fn processes(r: &mut Report, snap: &Snapshot) {
