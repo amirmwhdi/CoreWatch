@@ -336,7 +336,7 @@ fn cpu(
     snap: &Snapshot,
     vmstat: Result<String, String>,
     rapl: Option<&Rapl>,
-    clocks: (Option<f64>, Option<f64>),
+    cpuinfo: (Option<f64>, Option<f64>),
 ) {
     let Some(cpu) = &snap.cpu else { return };
     const S: &str = "Processor";
@@ -420,7 +420,7 @@ fn cpu(
         .collect();
     let shown = (!clocks.is_empty()).then(|| clocks.iter().sum::<f64>() / clocks.len() as f64);
     // Within what /proc/cpuinfo said just before and just after.
-    let (reference, spread) = match clocks {
+    let (reference, spread) = match cpuinfo {
         (Some(a), Some(b)) => (Some((a + b) / 2.0), (a - b).abs() / 2.0),
         (a, b) => (a.or(b), 0.0),
     };
