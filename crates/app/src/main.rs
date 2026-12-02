@@ -34,6 +34,9 @@ fn main() -> glib::ExitCode {
         print_help();
         return glib::ExitCode::SUCCESS;
     }
+    if has("", "--check-readings") {
+        return check_readings();
+    }
     if let Some(i) = args.iter().position(|a| a == "--dump-hardware") {
         return dump_hardware(args.get(i + 1).map(std::path::PathBuf::from));
     }
@@ -126,6 +129,31 @@ fn english_only() {
 
 /// `--dump-hardware`: copy what Corewatch reads into a `.tar.gz` that a
 /// bug report can carry, and that tests can read back.
+/// `--check-readings`: what Corewatch reads, next to what the system's own
+/// tools report, for this machine. Fails when a value differs.
+fn check_readings() -> glib::ExitCode {
+    println!(
+        "Corewatch {}: comparing its readings with the system's tools (a few seconds)...",
+        config::VERSION
+    );
+    let checks = corewatch_core::check::check(&corewatch_core::SysRoot::host());
+    print!("{}", corewatch_core::check::render(&checks));
+    if corewatch_core::process::current_uid() != 0 {
+        println!(
+            "Run it with sudo too: power, installed memory and SATA drive \
+             temperatures need root to compare."
+        );
+    }
+    let differs = checks
+        .iter()
+        .any(|c| c.verdict == corewatch_core::check::Verdict::Differs);
+    if differs {
+        glib::ExitCode::FAILURE
+    } else {
+        glib::ExitCode::SUCCESS
+    }
+}
+
 fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
     let stamp = glib::DateTime::now_local()
         .and_then(|d| d.format("%Y%m%d-%H%M%S"))
@@ -192,6 +220,9 @@ fn print_help() {
 
 Options:
   -v, --verbose   Detailed logs in the terminal and the log file
+      --check-readings
+                  Compare every reading with what the system's own tools
+                  report (sensors, free, df, upower, iw, nvidia-smi, ...)
       --dump-hardware [FILE.tar.gz]
                   Save the system files Corewatch reads (no processes, serial
                   numbers or network addresses) to send with a bug report

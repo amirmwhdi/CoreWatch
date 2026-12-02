@@ -385,6 +385,20 @@ versions of Corewatch, GTK, libadwaita, the kernel and the distribution were
 running, and which modules were enabled or disabled and why. Logs never leave
 your computer unless you attach them yourself.
 
+To see whether Corewatch reads your machine right, compare every value it
+shows with what the system's own tools report (`lscpu`, `free`, `df`,
+`lsblk`, `sensors`, `ip`, `iw`, `ethtool`, `upower`, `nvidia-smi`,
+`smartctl`, `dmidecode`, `ps`):
+
+```sh
+corewatch --check-readings
+sudo corewatch --check-readings   # power, installed memory, SATA drive temperatures
+```
+
+Each value is marked `ok`, `~` (a value that moves, read a moment apart),
+`DIFF` (wrong), `MISS` (a tool reports it and Corewatch does not) or `-`
+(no tool to compare with, and why). Install `lm-sensors` for the sensors.
+
 When a value is wrong or missing on your hardware, also attach a copy of the
 system files Corewatch reads:
 

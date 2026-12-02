@@ -13,6 +13,7 @@
 )]
 
 pub mod battery;
+pub mod check;
 pub mod collector;
 pub mod cpu;
 pub mod disk;

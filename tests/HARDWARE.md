@@ -5,6 +5,18 @@ hand. Those trees hold what the kernel documentation says the drivers
 report; a real machine can report something else. A copy of a real
 machine's files closes that gap.
 
+## Checking a machine's readings
+
+`corewatch --check-readings` (and `sudo corewatch --check-readings`) reads
+the machine as the app does and puts each value next to what the system's
+own tools report: `lscpu` and `vmstat` for the processor, `free` for memory,
+`lsblk`, `df` and `smartctl` for disks, `ip`, `iw` and `ethtool` for the
+network, `upower` for batteries, `nvidia-smi` and `sensors` for graphics
+cards, `sensors` for every other temperature and fan, and `ps` for
+processes. Its output, with a copy of the files below, makes a bug report
+that can be turned into a test. `src/check/` in `corewatch-core` is the
+code; `cargo run -p corewatch-core --example check` runs it without GTK.
+
 ## Getting a copy
 
 On the machine:
