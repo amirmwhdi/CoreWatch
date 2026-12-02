@@ -532,23 +532,7 @@ fn memory(r: &mut Report, snap: &Snapshot) {
     if let Some(hw) = &m.hardware {
         let dmi = if is_root() {
             r.tool("dmidecode", &["-t", "17"])
-                .map(|t| {
-                    let total: f64 = t
-                        .lines()
-                        .filter_map(|l| l.trim().strip_prefix("Size:"))
-                        .filter_map(|v| {
-                            let n = number(v)?;
-                            Some(if v.contains("GB") {
-                                n * 1024.0 * MIB
-                            } else if v.contains("MB") {
-                                n * MIB
-                            } else {
-                                return None;
-                            })
-                        })
-                        .sum();
-                    (total > 0.0).then_some(total)
-                })
+                .map(|t| dmidecode_installed(&t))
                 .and_then(|v| {
                     v.map(Some)
                         .ok_or_else(|| String::from("dmidecode -t 17 lists no module sizes"))
@@ -1349,6 +1333,29 @@ fn sensors(r: &mut Report, snap: &Snapshot) {
     }
 }
 
+/// The installed memory from `dmidecode -t 17`: each module's "Size:"
+/// line, "8 GiB" (dmidecode 3.5 and newer) or "8192 MB" (older), empty
+/// slots ("No Module Installed") left out.
+fn dmidecode_installed(text: &str) -> Option<f64> {
+    let total: f64 = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("Size:"))
+        .filter_map(|v| {
+            let n = number(v)?;
+            let unit = v.split_whitespace().nth(1)?;
+            let scale = match unit {
+                "kB" | "KB" | "KiB" => 1.0 / 1024.0,
+                "MB" | "MiB" => 1.0,
+                "GB" | "GiB" => 1024.0,
+                "TB" | "TiB" => 1024.0 * 1024.0,
+                _ => return None,
+            };
+            Some(n * scale * MIB)
+        })
+        .sum();
+    (total > 0.0).then_some(total)
+}
+
 /// A thermal zone of that type, which `sensors` does not read.
 fn is_thermal_zone(kind: &str) -> bool {
     std::fs::read_dir("/sys/class/thermal").is_ok_and(|d| {
@@ -1537,6 +1544,16 @@ mod tests {
         assert_eq!(sensors_pci_suffix("0000:01:00.0").as_deref(), Some("0100"));
         assert_eq!(sensors_pci_suffix("0000:c1:00.1").as_deref(), Some("c101"));
         assert_eq!(sensors_pci_suffix("0000:00:02.0").as_deref(), Some("0010"));
+    }
+
+    #[test]
+    fn installed_memory_from_dmidecode() {
+        // dmidecode 3.7 on an i5-13420H laptop: one empty slot, one module.
+        let new = "Memory Device\n\tSize: No Module Installed\n\tType: Unknown\nMemory Device\n\tSize: 8 GiB\n\tType: DDR4\n\tNon-Volatile Size: None\n\tVolatile Size: 8 GiB\n\tCache Size: None\n\tLogical Size: None\n";
+        assert_eq!(dmidecode_installed(new), Some(8.0 * 1024.0 * MIB));
+        let old = "Memory Device\n\tSize: 8192 MB\nMemory Device\n\tSize: 16 GB\n";
+        assert_eq!(dmidecode_installed(old), Some(24.0 * 1024.0 * MIB));
+        assert_eq!(dmidecode_installed("\tSize: No Module Installed\n"), None);
     }
 
     #[test]
