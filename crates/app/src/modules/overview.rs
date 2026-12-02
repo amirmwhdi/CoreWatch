@@ -12,6 +12,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::system::SystemCollector;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
+use gtk::glib;
 
 fn collector(_root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(SystemCollector))
@@ -363,11 +364,11 @@ struct Card {
 
 impl Card {
     fn new(cards: &gtk::FlowBox, page: &str, title: &str, icon: &str) -> Self {
-        Self::with_graph(cards, page, title, icon, Graph::new(56))
+        Self::with_graph(cards, page, title, icon, Graph::new(GRAPH_MAX))
     }
 
     fn new_autoscale(cards: &gtk::FlowBox, page: &str, title: &str, icon: &str) -> Self {
-        let graph = Graph::new_autoscale(56, network::GRAPH_FLOOR);
+        let graph = Graph::new_autoscale(GRAPH_MAX, network::GRAPH_FLOOR);
         Self::with_graph(cards, page, title, icon, graph)
     }
 
@@ -396,7 +397,7 @@ impl Card {
         graph.remove_css_class("card");
         graph.set_can_target(false);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, CARD_SPACING);
         content.append(&heading);
         content.append(&value);
         content.append(&detail);
@@ -404,7 +405,6 @@ impl Card {
 
         let button = gtk::Button::builder()
             .child(&content)
-            .width_request(180)
             .css_classes(["card", "cw-card"])
             .action_name("app.show-page")
             .action_target(&page.to_variant())
@@ -454,8 +454,121 @@ impl Card {
     }
 }
 
+/// The tallest a card's graph grows: the height it asks for with room to
+/// spare.
+const GRAPH_MAX: i32 = 56;
+
+/// The shortest graph still worth showing; below it the graphs are hidden
+/// so every card fits.
+const GRAPH_MIN: i32 = 24;
+
+/// The most cards side by side.
+const MOST_PER_ROW: u32 = 4;
+
+/// The narrowest a card is laid out, for its text to stay readable.
+const CARD_WIDTH: i32 = 200;
+
+/// Fit the cards to the page: as many side by side as the width allows (up
+/// to [`MOST_PER_ROW`], spread evenly over the rows: 8 cards as 4 and 4, 6
+/// as 3 and 3), and graphs as tall as the height allows, so that every card
+/// shows without scrolling. When even cards without graphs do not fit (a
+/// narrow window, one card per row), the page scrolls with full graphs.
+fn fit(cards: &gtk::FlowBox) {
+    let cells: Vec<gtk::Widget> = std::iter::successors(cards.first_child(), |c| c.next_sibling())
+        .filter(|c| c.is_visible())
+        .collect();
+    let n = cells.len() as u32;
+    if n == 0 {
+        return;
+    }
+    // As many side by side as the width holds at CARD_WIDTH each (not
+    // what the cards' text would like: that changes with every number),
+    // then spread evenly: the fewest rows, as few per row as fill them.
+    let spacing_x = cards.column_spacing() as i32;
+    let fit_width = ((cards.width() + spacing_x) / (CARD_WIDTH + spacing_x)).max(1) as u32;
+    let most = fit_width.min(MOST_PER_ROW).min(n);
+    let per_row = n.div_ceil(n.div_ceil(most));
+    if cards.max_children_per_line() != per_row || cards.min_children_per_line() != per_row {
+        // Lower the minimum first: it may not exceed the maximum.
+        cards.set_min_children_per_line(1);
+        cards.set_max_children_per_line(per_row);
+        cards.set_min_children_per_line(per_row);
+        // Fit the graphs once the new layout is done.
+        let cards = cards.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(cards) = cards.upgrade() {
+                fit(&cards);
+            }
+        });
+        return;
+    }
+
+    let graphs: Vec<gtk::Widget> = cells
+        .iter()
+        .filter_map(|cell| cell.first_child()?.first_child()?.last_child())
+        .collect();
+    let Some(scrolled) = cards
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+    else {
+        return;
+    };
+    // Rows as laid out now: the cells' distinct tops.
+    let mut tops: Vec<i32> = cells
+        .iter()
+        .filter_map(|c| c.compute_bounds(cards).map(|b| b.y().round() as i32))
+        .collect();
+    tops.sort_unstable();
+    tops.dedup();
+    let rows = tops.len().max(1) as i32;
+
+    // The tallest card's height without its graph (and the space above
+    // it): a row is as tall as its tallest card.
+    let base = cells
+        .iter()
+        .zip(&graphs)
+        .map(|(cell, graph)| {
+            let graph_now = if graph.is_visible() {
+                graph.height() + CARD_SPACING
+            } else {
+                0
+            };
+            // The cell, with the padding around the card.
+            cell.height() - graph_now
+        })
+        .max()
+        .unwrap_or(0);
+    // Everything on the page around the cards: its margins (set in CSS),
+    // the list of graphics cards under them. The scroll range is the whole
+    // page's height.
+    let around = scrolled.vadjustment().upper() as i32 - cards.height();
+    let spacing = cards.row_spacing() as i32;
+    let per_row = (scrolled.height() - around - (rows - 1) * spacing) / rows;
+    let room = per_row - base - CARD_SPACING;
+
+    let target = if room >= GRAPH_MAX {
+        GRAPH_MAX
+    } else if room >= GRAPH_MIN {
+        room
+    } else if per_row >= base {
+        0
+    } else {
+        GRAPH_MAX
+    };
+    for graph in &graphs {
+        graph.set_visible(target > 0);
+        if target > 0 && (graph.height_request() - target).abs() >= 2 {
+            graph.set_height_request(target);
+        }
+    }
+}
+
+/// Space between the lines of a card (its vertical box).
+const CARD_SPACING: i32 = 6;
+
 /// The `CwOverviewPage` template from `data/ui/stable/overview-page.blp`.
 mod view {
+    use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::{glib, CompositeTemplate, TemplateChild};
 
@@ -469,6 +582,8 @@ mod view {
             pub cards: TemplateChild<gtk::FlowBox>,
             #[template_child]
             pub gpus: TemplateChild<adw::PreferencesGroup>,
+            /// A fit is already waiting for the layout to settle.
+            pub fitting: std::cell::Cell<bool>,
         }
 
         #[glib::object_subclass]
@@ -486,7 +601,36 @@ mod view {
             }
         }
 
-        impl ObjectImpl for OverviewView {}
+        impl ObjectImpl for OverviewView {
+            /// Fit the cards each time the page's height or the cards'
+            /// layout changes (the scroll area's range changes with both),
+            /// once the layout settles: sizes cannot change while it runs.
+            fn constructed(&self) {
+                self.parent_constructed();
+                let Some(scrolled) = self
+                    .cards
+                    .ancestor(gtk::ScrolledWindow::static_type())
+                    .and_downcast::<gtk::ScrolledWindow>()
+                else {
+                    return;
+                };
+                let obj = self.obj().downgrade();
+                scrolled.vadjustment().connect_changed(move |_| {
+                    let Some(view) = obj.upgrade() else { return };
+                    if view.imp().fitting.replace(true) {
+                        return;
+                    }
+                    let obj = view.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(view) = obj.upgrade() {
+                            view.imp().fitting.set(false);
+                            super::super::fit(&view.imp().cards);
+                        }
+                    });
+                });
+            }
+        }
+
         impl WidgetImpl for OverviewView {}
         impl BinImpl for OverviewView {}
     }

@@ -94,6 +94,7 @@ pub fn present(app: &adw::Application) {
     let mut sampler = Sampler::new(root.clone(), settings.speed.as_duration());
 
     let window = Window::new(app);
+    remember_size(&window, &settings);
     let ui = window.imp();
     let stack = ui.stack.get();
     let sidebar = ui.sidebar.get();
@@ -396,6 +397,50 @@ pub fn present(app: &adw::Application) {
     });
 
     window.present();
+}
+
+/// Open at the size the window had when last resized (and maximized if it
+/// was), and keep that size: each resize is saved a moment after it ends,
+/// so a size survives a crash or quitting from the menu too.
+fn remember_size(window: &Window, settings: &crate::settings::AppSettings) {
+    if let Some((width, height)) = settings.window_size {
+        window.set_default_size(width, height);
+    }
+    if settings.window_maximized {
+        window.maximize();
+    }
+    let pending: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+    let save_soon = move |window: &Window| {
+        if let Some(source) = pending.take() {
+            source.remove();
+        }
+        let window = window.downgrade();
+        let pending_inner = pending.clone();
+        pending.set(Some(glib::timeout_add_local_once(
+            std::time::Duration::from_millis(500),
+            move || {
+                pending_inner.set(None);
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                let mut settings = crate::settings::AppSettings::load();
+                // A maximized window keeps the size it returns to.
+                if !window.is_maximized() {
+                    let (width, height) = window.default_size();
+                    if width > 0 && height > 0 {
+                        settings.window_size = Some((width, height));
+                    }
+                }
+                settings.window_maximized = window.is_maximized();
+                settings.save();
+            },
+        )));
+    };
+    let save = Rc::new(save_soon);
+    for property in ["default-width", "default-height", "maximized"] {
+        let save = save.clone();
+        window.connect_notify_local(Some(property), move |window, _| save(window));
+    }
 }
 
 /// Remember the open page for "Open On: Last Opened Page".

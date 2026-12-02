@@ -183,6 +183,10 @@ pub struct AppSettings {
     /// (`disk-read`, `gpu-card`).
     pub hidden_columns: Vec<String>,
     pub alerts: AlertSettings,
+    /// The window's size when last resized, and whether it was maximized;
+    /// `None` until the user first resizes it.
+    pub window_size: Option<(i32, i32)>,
+    pub window_maximized: bool,
 }
 
 /// Columns hidden until the user shows them (right click on a column's
@@ -207,6 +211,8 @@ impl Default for AppSettings {
             history_minutes: 1,
             hidden_columns: default_hidden_columns(),
             alerts: AlertSettings::default(),
+            window_size: None,
+            window_maximized: false,
         }
     }
 }
@@ -286,6 +292,13 @@ impl AppSettings {
                             .collect()
                     })
                     .unwrap_or_else(default_hidden_columns),
+                window_size: key_file
+                    .integer("Window", "width")
+                    .ok()
+                    .zip(key_file.integer("Window", "height").ok())
+                    // A size that fits no screen is a broken file.
+                    .filter(|(w, h)| (200..=16_384).contains(w) && (200..=16_384).contains(h)),
+                window_maximized: key_file.boolean("Window", "maximized").unwrap_or(false),
                 alerts: {
                     let default = AlertSettings::default();
                     let flag = |key: &str, d: bool| key_file.boolean("Alerts", key).unwrap_or(d);
@@ -366,6 +379,11 @@ impl AppSettings {
             "hidden_columns",
             &self.hidden_columns.join(","),
         );
+        if let Some((width, height)) = self.window_size {
+            key_file.set_integer("Window", "width", width);
+            key_file.set_integer("Window", "height", height);
+        }
+        key_file.set_boolean("Window", "maximized", self.window_maximized);
         let a = &self.alerts;
         key_file.set_boolean("Alerts", "enabled", a.enabled);
         key_file.set_double("Alerts", "temperature_c", f64::from(a.temperature_c));

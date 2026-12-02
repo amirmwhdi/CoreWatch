@@ -2,13 +2,13 @@ using Gtk 4.0;
 using Adw 1;
 
 // Overview page: one card per resource, filled in overview.rs. A card opens
-// its resource's page.
+// its resource's page. The cards fit the window (overview.rs, fit).
 template $CwOverviewPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
     child: Adw.Clamp {
-      maximum-size: 1000;
+      maximum-size: 1400;
 
       child: Box {
         orientation: vertical;
@@ -22,7 +22,9 @@ template $CwOverviewPage: Adw.Bin {
         FlowBox cards {
           homogeneous: true;
           min-children-per-line: 1;
-          max-children-per-line: 3;
+          // overview.rs sets how many fit side by side, and how tall the
+          // graphs can be for every card to show.
+          max-children-per-line: 4;
           column-spacing: 12;
           row-spacing: 12;
           selection-mode: none;
