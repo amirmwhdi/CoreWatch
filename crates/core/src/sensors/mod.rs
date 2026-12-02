@@ -407,6 +407,14 @@ impl Collector for SensorCollector {
                         })
                     })
                     .collect();
+                // A USB-C port with nothing plugged in reads 0 V, which is
+                // left out, and 0 A: leave the current out too, rather than
+                // show a port's current with no voltage.
+                if c.driver.starts_with("ucsi_source_psy")
+                    && !c.measures.iter().any(|m| m.kind == MeasureKind::Voltage)
+                {
+                    c.measures.clear();
+                }
                 c
             })
             .filter(|c| !c.temperatures.is_empty() || !c.fans.is_empty() || !c.measures.is_empty())

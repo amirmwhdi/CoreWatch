@@ -1964,4 +1964,17 @@ fn every_kind_of_sensor_is_read() {
     assert_eq!(chip("acpi_fan").kind, ChipKind::Cooling);
     assert_eq!(value("acpi_fan", MeasureKind::FanControl, 1), Some(50.0));
     assert_eq!(chip("BAT0").temperatures[0].celsius, 31.2);
+
+    // Unplugged, the port reads 0 V and 0 A: shown as nothing at all.
+    t.write(&format!("{u}/in0_input"), "0\n");
+    t.write(&format!("{u}/curr1_input"), "0\n");
+    let mut sensors = SensorCollector::new(&root).unwrap();
+    let mut snap = Snapshot::new();
+    sensors.collect(&root, &mut snap).unwrap();
+    assert!(!snap
+        .sensors
+        .unwrap()
+        .chips
+        .iter()
+        .any(|c| c.driver.starts_with("ucsi")));
 }
