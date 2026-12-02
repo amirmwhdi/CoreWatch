@@ -244,8 +244,15 @@ pub(super) fn mhz(value: u32) -> String {
 }
 
 pub(super) fn watts(value: f32) -> String {
+    // Integrated graphics draws well under a watt at rest: "0.4 W", not
+    // "0 W". Whole watts from 10 W up.
+    let value = if value < 9.95 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    };
     // power in watts, e.g. "98 W"
-    format::fmt("{value} W", &[("value", &format!("{value:.0}"))])
+    format::fmt("{value} W", &[("value", &value)])
 }
 
 pub(super) fn rpm(value: u32) -> String {

@@ -704,6 +704,9 @@ impl CardView {
             (None, true) => self
                 .power
                 .set("—", "Turn on Administrator Access in Preferences"),
+            (None, false) if d.power_not_kept => {
+                self.power.set("—", "Not reported by this processor")
+            }
             (None, false) => self.power.show(false),
         }
 
@@ -732,6 +735,10 @@ impl CardView {
             (Some(w), _) => Some(watts(w)),
             (None, true) => Some(String::from(
                 "Needs administrator rights: turn on Administrator Access in Preferences",
+            )),
+            (None, false) if d.power_not_kept => Some(String::from(
+                "Not reported: this processor lists an energy counter for its graphics \
+                 but does not keep it (it stays at zero)",
             )),
             (None, false) => None,
         });

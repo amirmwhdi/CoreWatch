@@ -243,6 +243,10 @@ pub struct GpuDevice {
     /// graphics, through the processor's RAPL counters), and the system
     /// service that would read it is not running.
     pub power_needs_root: bool,
+    /// The power draw's counter is there but the processor does not keep
+    /// it: Intel's integrated graphics on many laptops, whose RAPL
+    /// `uncore` counter reads 0 (or stands still).
+    pub power_not_kept: bool,
     /// `power_w` is the whole processor package's, graphics and CPU
     /// together: what amdgpu reports for an APU (its PPT sensor).
     pub power_is_package: bool,
@@ -884,6 +888,10 @@ impl Collector for GpuCollector {
                     && intel_igpu
                     && reading.power_w.is_none()
                     && rapl_power.as_ref().is_some_and(|p| p.needs_root);
+                let power_not_kept = !asleep
+                    && intel_igpu
+                    && reading.power_w.is_none()
+                    && rapl_power.as_ref().is_some_and(|p| p.is_stuck("uncore"));
                 GpuDevice {
                     info: Arc::clone(&card.info),
                     asleep,
@@ -920,6 +928,7 @@ impl Collector for GpuCollector {
                     pcie: reading.pcie,
                     pcie_rx_tx: reading.pcie_rx_tx,
                     power_needs_root,
+                    power_not_kept,
                 }
             })
             .collect();

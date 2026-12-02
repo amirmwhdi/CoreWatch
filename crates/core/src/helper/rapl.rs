@@ -13,8 +13,9 @@
 use super::Helper;
 use crate::stamp::Stamp;
 use crate::SysRoot;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
+use std::time::Duration;
 
 /// One energy counter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,10 +106,23 @@ pub fn read_zones(root: &SysRoot) -> io::Result<Vec<Zone>> {
     Ok(zones)
 }
 
+/// How long a counter may stand still from the first read before it is
+/// taken as one the processor does not keep.
+const STUCK_AFTER: Duration = Duration::from_secs(20);
+
 /// Power from energy, zone by zone.
 #[derive(Default)]
 pub struct Meter {
     last: HashMap<String, (u64, Stamp)>,
+    /// Each zone's first reading and how long it has been watched since,
+    /// until its counter moves: one that has not moved is not believed.
+    unmoved: HashMap<String, (u64, Duration)>,
+    /// Zones whose counter stays still: reads 0, or has not moved for
+    /// [`STUCK_AFTER`]. Some processors list a zone whose counter they do
+    /// not keep (the `uncore` one, of the integrated graphics, on many
+    /// Intel laptops; it reads 0 until the graphics driver starts it, or
+    /// for good).
+    pub stuck: HashSet<String>,
 }
 
 impl Meter {
@@ -117,6 +131,34 @@ impl Meter {
     pub fn update(&mut self, zones: &[Zone], now: Stamp) -> HashMap<String, f32> {
         let mut watts = HashMap::new();
         for zone in zones {
+            // A counter that has not moved since it was first read: no
+            // power from it yet, and after a while none at all.
+            if let Some(&(first_uj, waited)) = self.unmoved.get(&zone.id) {
+                if zone.energy_uj == first_uj {
+                    // Time watched, read after read (a suspend or a long
+                    // pause does not count).
+                    let since_last = self
+                        .last
+                        .get(&zone.id)
+                        .and_then(|(_, then)| now.since(then))
+                        .unwrap_or_default();
+                    let waited = waited + since_last;
+                    self.unmoved.insert(zone.id.clone(), (first_uj, waited));
+                    if zone.energy_uj == 0 || waited >= STUCK_AFTER {
+                        self.stuck.insert(zone.id.clone());
+                    }
+                    self.last.insert(zone.id.clone(), (zone.energy_uj, now));
+                    continue;
+                }
+                self.unmoved.remove(&zone.id);
+                self.stuck.remove(&zone.id);
+            } else if !self.last.contains_key(&zone.id) {
+                self.unmoved
+                    .insert(zone.id.clone(), (zone.energy_uj, Duration::ZERO));
+                if zone.energy_uj == 0 {
+                    self.stuck.insert(zone.id.clone());
+                }
+            }
             let before = self.last.insert(zone.id.clone(), (zone.energy_uj, now));
             let Some((then_uj, then)) = before else {
                 continue;
@@ -136,6 +178,9 @@ impl Meter {
             }
         }
         self.last.retain(|id, _| zones.iter().any(|z| &z.id == id));
+        self.unmoved
+            .retain(|id, _| zones.iter().any(|z| &z.id == id));
+        self.stuck.retain(|id| zones.iter().any(|z| &z.id == id));
         watts
     }
 }
@@ -156,6 +201,8 @@ pub struct Reader {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Power {
     pub zones: Vec<(Zone, Option<f32>)>,
+    /// Zones whose counter stays still (see [`Meter::stuck`]).
+    pub stuck: Vec<String>,
     /// The zones are there but need root, and the service is away.
     pub needs_root: bool,
 }
@@ -181,6 +228,13 @@ impl Power {
             .iter()
             .find(|(z, _)| z.name == name)
             .and_then(|(_, w)| *w)
+    }
+
+    /// Whether the zone called `name` is there but its counter stays still.
+    pub fn is_stuck(&self, name: &str) -> bool {
+        self.zones
+            .iter()
+            .any(|(z, _)| z.name == name && self.stuck.contains(&z.id))
     }
 
     /// Whether a zone called `name` exists, even if it cannot be read.
@@ -227,8 +281,8 @@ impl Reader {
 
     pub fn read(&mut self, root: &SysRoot) -> Power {
         self.try_read(root).unwrap_or(Power {
-            zones: Vec::new(),
             needs_root: true,
+            ..Power::default()
         })
     }
 
@@ -253,7 +307,13 @@ impl Reader {
             Err(_) => return Ok(Power::default()),
         };
         let watts = self.meter.update(&zones, Stamp::now());
+        let stuck = zones
+            .iter()
+            .filter(|z| self.meter.stuck.contains(&z.id))
+            .map(|z| z.id.clone())
+            .collect();
         Ok(Power {
+            stuck,
             zones: zones
                 .into_iter()
                 .map(|z| {
@@ -271,7 +331,6 @@ struct NeedsRoot;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn zone(id: &str, name: &str, uj: u64) -> Zone {
         Zone {
@@ -311,10 +370,45 @@ mod tests {
                 (zone("intel-rapl:1", "package-1", 0), Some(5.0)),
                 (z, Some(2.0)),
             ],
-            needs_root: false,
+            ..Power::default()
         };
         assert_eq!(power.package_w(), Some(15.0));
         assert_eq!(power.zone_w("uncore"), Some(2.0));
         assert_eq!(Power::default().package_w(), None);
+    }
+
+    #[test]
+    fn a_counter_that_stays_still_gives_no_power() {
+        let t0 = Stamp::now();
+        let at = |s: u64| t0.plus(Duration::from_secs(s));
+        let uncore = |uj| zone("intel-rapl:0:1", "uncore", uj);
+        let package = |uj| zone("intel-rapl:0", "package-0", uj);
+
+        // Reads 0 (the processor does not keep it): stuck at once, no power.
+        let mut meter = Meter::default();
+        meter.update(&[package(1_000_000), uncore(0)], t0);
+        let w = meter.update(&[package(6_000_000), uncore(0)], at(1));
+        assert!((w["intel-rapl:0"] - 5.0).abs() < 0.01);
+        assert!(!w.contains_key("intel-rapl:0:1"));
+        assert!(meter.stuck.contains("intel-rapl:0:1"));
+
+        // Stands still at a value: no power, and after a while stuck.
+        let mut meter = Meter::default();
+        meter.update(&[uncore(500)], t0);
+        assert!(meter.update(&[uncore(500)], at(1)).is_empty());
+        assert!(meter.stuck.is_empty());
+        for s in (3..=25).step_by(2) {
+            assert!(meter.update(&[uncore(500)], at(s)).is_empty());
+        }
+        assert!(meter.stuck.contains("intel-rapl:0:1"));
+
+        // Starts moving (the graphics driver started it): believed from
+        // then on, idle readings included.
+        assert!(meter
+            .update(&[uncore(2_500_500)], at(26))
+            .contains_key("intel-rapl:0:1"));
+        assert!(meter.stuck.is_empty());
+        let w = meter.update(&[uncore(2_500_500)], at(27));
+        assert_eq!(w["intel-rapl:0:1"], 0.0);
     }
 }
