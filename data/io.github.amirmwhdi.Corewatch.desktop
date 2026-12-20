@@ -6,5 +6,5 @@ Icon=io.github.amirmwhdi.Corewatch
 Terminal=false
 Type=Application
 Categories=GTK;System;Monitor;
-Keywords=system;monitor;cpu;memory;disk;gpu;battery;performance;
+Keywords=system;monitor;task manager;process;cpu;memory;disk;gpu;network;temperature;battery;performance;
 StartupNotify=true

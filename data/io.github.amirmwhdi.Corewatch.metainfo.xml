@@ -6,11 +6,12 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Corewatch</name>
-  <summary>Watch your processor, memory, processes and more</summary>
+  <summary>System monitor and task manager</summary>
   <description>
     <p>
-      Corewatch is a native system monitor for Linux. It shows what your
-      computer is doing right now, with a live graph for every resource.
+      Corewatch is a native system monitor and task manager for Linux. It
+      shows what your computer is doing right now, with a live graph for
+      every resource.
     </p>
     <ul>
       <li>Overview: every resource on one page</li>
@@ -87,7 +88,9 @@
   <keywords>
     <keyword>system</keyword>
     <keyword>monitor</keyword>
+    <keyword>task manager</keyword>
     <keyword>cpu</keyword>
+    <keyword>gpu</keyword>
     <keyword>memory</keyword>
     <keyword>disk</keyword>
     <keyword>process</keyword>
