@@ -2,11 +2,11 @@
   <img src="data/icons/io.github.amirmwhdi.Corewatch.svg" alt="Corewatch logo" width="128" height="128">
 </p>
 
-<h1 align="center">Corewatch</h1>
+<h1 align="center">Corewatch: Linux System Monitor for GNOME</h1>
 
 <p align="center">
   <strong>Everything your Linux system is doing, in one place.</strong><br>
-  A fast, native system monitor for the GNOME desktop, written in Rust with GTK 4 and libadwaita.
+  A fast, native system monitor and task manager for the GNOME desktop, written in Rust with GTK4 and libadwaita.
 </p>
 
 <p align="center">
@@ -27,22 +27,24 @@
 </p>
 
 <p align="center">
-  <img src="data/screenshots/light/overview.png" alt="Corewatch Overview page in the light style" width="49%">
-  <img src="data/screenshots/dark/overview.png" alt="Corewatch Overview page in the dark style" width="49%">
+  <img src="data/screenshots/light/overview.png" alt="Corewatch, a Linux system monitor: Overview page in the light style" width="49%">
+  <img src="data/screenshots/dark/overview.png" alt="Corewatch, a Linux system monitor: Overview page in the dark style" width="49%">
 </p>
 
 ---
 
-Corewatch shows what your computer is doing right now: how busy the
-processor and graphics card are, how much memory is in use, which drives and
+Corewatch is a system monitor and task manager for Linux. It shows what your
+computer is doing right now: how busy the processor (CPU) and graphics card
+(GPU: NVIDIA, AMD or Intel) are, how much memory is in use, which drives and
 network connections are working, how warm everything is, and which apps are
 responsible. It reads everything straight from the Linux kernel, so it
 starts in an instant and stays light while it runs.
 
 It is made to feel at home on a modern Linux desktop. It follows your light
 or dark style and your accent color, fits a phone-sized window as well as a
-large monitor, and never asks for a password: everything it shows can be read
-as a normal user.
+large monitor, and runs as a normal user, without a password. Only a few extra
+readings, such as the processor's power, need the optional
+[administrator access](#administrator-access).
 
 > **Status: 0.7, preview.** Corewatch is young and changing quickly. Bug
 > reports and ideas are very welcome in
@@ -59,7 +61,7 @@ you can watch the processor while you look at your disks.
 ### Processes
 
 <p align="center">
-  <img src="data/screenshots/light/processes.png" alt="Processes page" width="80%">
+  <img src="data/screenshots/light/processes.png" alt="Corewatch Processes page: Linux processes with CPU, memory and network use" width="80%">
 </p>
 
 Every running process with its app icon, CPU and memory use, and how fast it
@@ -70,7 +72,7 @@ listen) right from the list.
 ### Processor
 
 <p align="center">
-  <img src="data/screenshots/dark/processor.png" alt="Processor page" width="80%">
+  <img src="data/screenshots/dark/processor.png" alt="Corewatch Processor page: total and per-core CPU usage, frequency and sensors" width="80%">
 </p>
 
 Total usage over the last minute, a small graph for each logical core, the
@@ -81,7 +83,7 @@ and its temperature sensors and fan.
 ### Graphics
 
 <p align="center">
-  <img src="data/screenshots/light/graphics.png" alt="Graphics page" width="80%">
+  <img src="data/screenshots/light/graphics.png" alt="Corewatch Graphics page: GPU load, clocks, video memory, temperature and power on Linux" width="80%">
 </p>
 
 A page for each graphics card, named the way you know it ("AMD Radeon
@@ -95,7 +97,7 @@ it, and its driver, VBIOS and board. See
 ### Disks
 
 <p align="center">
-  <img src="data/screenshots/dark/disks.png" alt="Disks page" width="80%">
+  <img src="data/screenshots/dark/disks.png" alt="Corewatch Disks page: activity, speed and temperature of each drive" width="80%">
 </p>
 
 How busy each drive is, its read and write speed, its temperature, and how
@@ -104,7 +106,7 @@ full each mounted filesystem is.
 ### Network
 
 <p align="center">
-  <img src="data/screenshots/light/network.png" alt="Network page" width="80%">
+  <img src="data/screenshots/light/network.png" alt="Corewatch Network page: download and upload speed of each network interface" width="80%">
 </p>
 
 Download and upload speed of every connection, with its addresses, link speed
@@ -227,13 +229,30 @@ management controller) are listed on the overview, without a page.
   reliability attributes (reallocated, pending and uncorrectable sectors,
   spin-up retries) above their thresholds.
 
+## Corewatch and other Linux system monitors
+
+If you are looking for an alternative to GNOME System Monitor, Mission Center
+or Resources, here is what each is good at. They overlap a lot, so try more
+than one:
+
+- **Corewatch** shows download and upload speed per process without extra
+  setup (TCP only, see [Good to know](#good-to-know)), the SMART health of
+  your drives, pressure stall information, and alerts when something runs
+  hot or full. It is young, still a preview, and in English only.
+- **[Mission Center](https://missioncenter.io/)** can also view and control
+  system services (systemd and OpenRC), and is on Flathub and Snap.
+- **[Resources](https://apps.gnome.org/app/net.nokyan.Resources/)** aims for a
+  balance between detail and simplicity, also shows NPUs, and is on Flathub.
+
 ## Install
 
 Every [release](https://github.com/amirmwhdi/CoreWatch/releases) has packages
 for x86_64 and aarch64 (the Arch package is x86_64 only). Each file is
 named `corewatch-<version>-<architecture>.<format>`, so the release lists
 each architecture's packages together: `x86_64` for ordinary PCs and
-laptops, `aarch64` for ARM machines.
+laptops, `aarch64` for ARM machines. In 0.7.0 and older releases all but the
+Flatpak have `linux-` before the architecture, and the `.deb` files say
+`amd64` and `arm64` instead.
 
 | Package | For |
 | --- | --- |
@@ -243,11 +262,14 @@ laptops, `aarch64` for ARM machines.
 | `.pkg.tar.zst`, `.pacman` | Arch Linux and its derivatives (Manjaro, EndeavourOS, CachyOS); the same package under two names |
 | `.AppImage` | Any distribution with GTK 4.14 and libadwaita 1.5 or newer installed |
 
+Download the one file for your system, then run its line in the folder you
+saved it to:
+
 ```sh
-flatpak install --user corewatch-0.7.0-x86_64.flatpak
-sudo apt install ./corewatch-0.7.0-x86_64.deb
-sudo dnf install ./corewatch-0.7.0-x86_64.rpm
-sudo pacman -U corewatch-0.7.0-x86_64.pkg.tar.zst   # or the .pacman file
+flatpak install --user ./corewatch-*.flatpak
+sudo apt install ./corewatch-*.deb
+sudo dnf install ./corewatch-*.rpm
+sudo pacman -U ./corewatch-*.pkg.tar.zst   # or the .pacman file
 ```
 
 Releases contain only installable packages: the program, its desktop entry,
