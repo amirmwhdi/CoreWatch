@@ -2,7 +2,7 @@
   <img src="data/icons/io.github.amirmwhdi.Corewatch.svg" alt="Corewatch logo" width="128" height="128">
 </p>
 
-<h1 align="center">Corewatch: Linux System Monitor for GNOME</h1>
+<h1 align="center">Corewatch: Linux System and GPU Monitor for GNOME</h1>
 
 <p align="center">
   <strong>Everything your Linux system is doing, in one place.</strong><br>
