@@ -3,10 +3,11 @@
 
 use super::{Module, ResourcePage};
 use crate::format;
-use crate::widgets::Graph;
+use crate::widgets::rows::{plain_bar, set_bar};
+use crate::widgets::{set_subtitle, text_row, Graph};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::memory::{MemoryCollector, MemoryHardware, MemoryModule};
+use corewatch_core::memory::{MemoryCollector, MemoryHardware, MemoryModule, Zram};
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
 };
 
 struct MemoryPage {
@@ -33,14 +35,16 @@ struct MemoryPage {
     cached: adw::ActionRow,
     zfs: adw::ActionRow,
     zram: adw::ActionRow,
+    zswap: adw::ActionRow,
     swap: adw::ActionRow,
     swap_bar: gtk::LevelBar,
     pressure: adw::ActionRow,
     installed: adw::ActionRow,
     kind: adw::ActionRow,
     modules: adw::ExpanderRow,
-    /// The modules shown, to fill the rows only when they change.
-    shown: RefCell<Option<Arc<MemoryHardware>>>,
+    /// The modules shown and the units they are in, to fill the rows only
+    /// when they change; `None` before the first sample.
+    shown: RefCell<Option<(Option<Arc<MemoryHardware>>, u32)>>,
     module_rows: RefCell<Vec<adw::ActionRow>>,
 }
 
@@ -50,6 +54,10 @@ impl MemoryPage {
     fn new() -> Self {
         let view = view::MemoryView::new();
         let ui = view.imp();
+        ui.graph.show_captions();
+        ui.graph
+            .update_property(&[gtk::accessible::Property::Label("Memory used")]);
+        plain_bar(&ui.swap_bar);
         Self {
             graph: ui.graph.get(),
             used: ui.used.get(),
@@ -57,6 +65,7 @@ impl MemoryPage {
             cached: ui.cached.get(),
             zfs: ui.zfs.get(),
             zram: ui.zram.get(),
+            zswap: ui.zswap.get(),
             swap: ui.swap.get(),
             swap_bar: ui.swap_bar.get(),
             pressure: ui.pressure.get(),
@@ -72,15 +81,16 @@ impl MemoryPage {
 
 impl MemoryPage {
     fn show_hardware(&self, hw: Option<&Arc<MemoryHardware>>, total: u64) {
+        let units = format::units_generation();
         let same = match (&*self.shown.borrow(), hw) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => !self.installed.subtitle().is_some_and(|s| s == "…"),
+            (Some((Some(a), u)), Some(b)) => *u == units && Arc::ptr_eq(a, b),
+            (Some((None, _)), None) => true,
             _ => false,
         };
         if same {
             return;
         }
-        *self.shown.borrow_mut() = hw.cloned();
+        *self.shown.borrow_mut() = Some((hw.cloned(), units));
         for row in self.module_rows.borrow_mut().drain(..) {
             self.modules.remove(&row);
         }
@@ -113,12 +123,12 @@ impl MemoryPage {
                 &[("max", &format::size(max))],
             ));
         }
-        // What the system cannot use: firmware, and graphics memory taken
-        // out of RAM by integrated graphics.
+        // What programs cannot use: what the firmware and the kernel keep,
+        // and graphics memory taken out of RAM by integrated graphics.
         let reserved = installed.saturating_sub(total);
         if reserved > 64 << 20 {
             parts.push(format::fmt(
-                "{size} reserved by firmware and integrated graphics",
+                "{size} reserved by the firmware, the kernel and integrated graphics",
                 &[("size", &format::size(reserved))],
             ));
         }
@@ -141,11 +151,9 @@ impl MemoryPage {
         ));
         let mut rows = self.module_rows.borrow_mut();
         for m in &hw.modules {
-            let row = adw::ActionRow::builder()
-                .title(module_title(m))
-                .subtitle(module_text(m))
-                .subtitle_selectable(true)
-                .build();
+            let row = text_row(&module_title(m));
+            row.set_subtitle(&module_text(m));
+            row.set_subtitle_selectable(true);
             self.modules.add_row(&row);
             rows.push(row);
         }
@@ -211,63 +219,64 @@ impl ResourcePage for MemoryPage {
         self.root.clone()
     }
 
+    fn record(&self, snapshot: &Snapshot) {
+        if let Some(m) = &snapshot.memory {
+            self.graph.push(m.used_fraction());
+        }
+    }
+
     fn update(&self, snapshot: &Snapshot) {
         let Some(m) = &snapshot.memory else { return };
         let size = format::size;
 
-        self.graph.push(m.used_fraction());
-        self.graph
-            .update_property(&[gtk::accessible::Property::Label(&format::fmt(
-                "Memory used: {value}",
-                &[("value", &format::percent(m.used_fraction()))],
-            ))]);
-        self.used.set_subtitle(&format::fmt(
-            // e.g. "6.2 GiB of 16 GiB (39%)"
-            "{used} of {total} ({percent})",
-            &[
-                ("used", &size(m.used)),
-                ("total", &size(m.total)),
-                ("percent", &format::percent(m.used_fraction())),
-            ],
-        ));
-        self.available.set_subtitle(&size(m.available));
-        self.cached.set_subtitle(&format::fmt(
-            "{cache} cache · {buffers} buffers",
-            &[("cache", &size(m.cached)), ("buffers", &size(m.buffers))],
-        ));
+        set_subtitle(
+            &self.used,
+            &format::fmt(
+                // e.g. "6.2 GiB of 16 GiB (39%)"
+                "{used} of {total} ({percent})",
+                &[
+                    ("used", &size(m.used)),
+                    ("total", &size(m.total)),
+                    ("percent", &format::percent(m.used_fraction())),
+                ],
+            ),
+        );
+        set_subtitle(&self.available, &size(m.available));
+        set_subtitle(
+            &self.cached,
+            &format::fmt(
+                "{cache} cache · {buffers} buffers",
+                &[("cache", &size(m.cached)), ("buffers", &size(m.buffers))],
+            ),
+        );
 
         self.zfs.set_visible(m.zfs_cache.is_some());
         if let Some(arc) = m.zfs_cache {
-            self.zfs.set_subtitle(&format::fmt(
-                // ZFS's cache, which it frees when programs need the memory
-                "{size}, given back when programs need it (not counted as used)",
-                &[("size", &size(arc))],
-            ));
+            set_subtitle(
+                &self.zfs,
+                &format::fmt(
+                    // ZFS's cache, which it frees when programs need the memory
+                    "{size}, given back when programs need it (not counted as used)",
+                    &[("size", &size(arc))],
+                ),
+            );
         }
-        let zram = m.zram.filter(|z| z.original > 0);
-        self.zram.set_visible(zram.is_some());
-        if let Some(z) = zram {
-            self.zram.set_subtitle(&format::fmt(
-                // e.g. "2.1 GiB swapped, taking 700 MiB of RAM (3.0× smaller)"
-                "{original} swapped, taking {in_ram} of RAM ({ratio}× smaller)",
-                &[
-                    ("original", &size(z.original)),
-                    ("in_ram", &size(z.in_ram)),
-                    ("ratio", &format!("{:.1}", z.ratio().unwrap_or(1.0))),
-                ],
-            ));
-        }
+        show_compressed(&self.zram, m.zram);
+        show_compressed(&self.zswap, m.zswap);
 
         if m.swap_total == 0 {
-            self.swap.set_subtitle("No swap configured");
+            set_subtitle(&self.swap, "No swap configured");
             self.swap_bar.set_visible(false);
         } else {
-            self.swap.set_subtitle(&format::fmt(
-                "{used} of {total}",
-                &[("used", &size(m.swap_used)), ("total", &size(m.swap_total))],
-            ));
+            set_subtitle(
+                &self.swap,
+                &format::fmt(
+                    "{used} of {total}",
+                    &[("used", &size(m.swap_used)), ("total", &size(m.swap_total))],
+                ),
+            );
             self.swap_bar.set_visible(true);
-            self.swap_bar.set_value(f64::from(m.swap_fraction()));
+            set_bar(&self.swap_bar, m.swap_fraction(), false, "Swap used");
         }
         format::set_pressure_row(&self.pressure, m.pressure.as_ref(), true);
         self.show_hardware(m.hardware.as_ref(), m.total);
@@ -285,75 +294,39 @@ impl ResourcePage for MemoryPage {
     }
 }
 
-/// The `CwMemoryPage` template from `data/ui/stable/memory-page.blp`.
-mod view {
-    use crate::widgets::Graph;
-    use adw::subclass::prelude::*;
-    use gtk::prelude::StaticTypeExt;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
-
-    mod imp {
-        use super::*;
-
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/memory-page.ui")]
-        pub struct MemoryView {
-            #[template_child]
-            pub graph: TemplateChild<Graph>,
-            #[template_child]
-            pub used: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub available: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub cached: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub zfs: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub zram: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub swap: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub swap_bar: TemplateChild<gtk::LevelBar>,
-            #[template_child]
-            pub pressure: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub installed: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub kind: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub modules: TemplateChild<adw::ExpanderRow>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for MemoryView {
-            const NAME: &'static str = "CwMemoryPage";
-            type Type = super::MemoryView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                Graph::ensure_type();
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for MemoryView {}
-        impl WidgetImpl for MemoryView {}
-        impl BinImpl for MemoryView {}
-    }
-
-    glib::wrapper! {
-        pub struct MemoryView(ObjectSubclass<imp::MemoryView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl MemoryView {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
+/// Memory kept compressed in RAM, in `row`; hidden while there is none.
+fn show_compressed(row: &adw::ActionRow, memory: Option<Zram>) {
+    let memory = memory.filter(|z| z.original > 0);
+    row.set_visible(memory.is_some());
+    if let Some(z) = memory {
+        set_subtitle(
+            row,
+            &format::fmt(
+                // e.g. "2.1 GiB swapped, taking 700 MiB of RAM (3.0× smaller)"
+                "{original} swapped, taking {in_ram} of RAM ({ratio}× smaller)",
+                &[
+                    ("original", &format::size(z.original)),
+                    ("in_ram", &format::size(z.in_ram)),
+                    ("ratio", &format!("{:.1}", z.ratio().unwrap_or(1.0))),
+                ],
+            ),
+        );
     }
 }
+
+// The `CwMemoryPage` template from `data/ui/stable/memory-page.blp`.
+page_template!(MemoryView, "CwMemoryPage", "/io/github/amirmwhdi/Corewatch/ui/memory-page.ui", {
+    graph: crate::widgets::Graph,
+    used: adw::ActionRow,
+    available: adw::ActionRow,
+    cached: adw::ActionRow,
+    zfs: adw::ActionRow,
+    zram: adw::ActionRow,
+    zswap: adw::ActionRow,
+    swap: adw::ActionRow,
+    swap_bar: gtk::LevelBar,
+    pressure: adw::ActionRow,
+    installed: adw::ActionRow,
+    kind: adw::ActionRow,
+    modules: adw::ExpanderRow,
+});

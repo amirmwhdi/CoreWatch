@@ -9,13 +9,18 @@
 //! The collector talks to NVML through [`NvmlLibrary`] and [`NvmlSession`],
 //! so the tests can stand in for a card that is not there.
 
+use super::pcie_meter::PcieMeter;
 use super::reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 use super::EngineClass;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::time::{Duration, Instant};
 
 type Device = *mut c_void;
 type Ret = c_int;
 const SUCCESS: Ret = 0;
+const ERROR_NOT_FOUND: Ret = 6;
 const ERROR_INSUFFICIENT_SIZE: Ret = 7;
 const ERROR_GPU_IS_LOST: Ret = 15;
 const ERROR_RESET_REQUIRED: Ret = 16;
@@ -23,6 +28,9 @@ const ERROR_LIB_RM_VERSION_MISMATCH: Ret = 18;
 const CLOCK_GRAPHICS: c_int = 0;
 const CLOCK_MEM: c_int = 2;
 const TEMPERATURE_GPU: c_int = 0;
+/// How long the processes' last use stands when the driver has no newer
+/// samples: it takes one about every second, not always between two ticks.
+const HOLD_USE: Duration = Duration::from_secs(2);
 /// `NVML_VALUE_NOT_AVAILABLE` in a 64-bit field.
 const NOT_AVAILABLE: u64 = u64::MAX;
 
@@ -78,6 +86,8 @@ impl NvmlLibrary for SystemNvml {
         let nvml = Nvml::open()?;
         Ok(Box::new(Session {
             devices: Vec::new(),
+            pcie: nvml.pcie_meter(),
+            used: RefCell::default(),
             nvml,
         }))
     }
@@ -85,11 +95,16 @@ impl NvmlLibrary for SystemNvml {
 
 struct Session {
     devices: Vec<Device>,
+    /// What each card's processes last did, and when that was read.
+    used: RefCell<HashMap<usize, (Instant, Vec<NvmlProcess>)>>,
+    // Dropped in this order: the meter's thread calls NVML, and ends before
+    // NVML is shut down.
+    pcie: Option<PcieMeter>,
     nvml: Nvml,
 }
 
-// SAFETY: NVML is thread-safe; the handles are only used from the sampler
-// thread, and only while `nvml` lives.
+// SAFETY: NVML is thread-safe; the handles are used from the sampler thread
+// and the PCIe meter's, and only while `nvml` lives.
 unsafe impl Send for Session {}
 
 impl NvmlSession for Session {
@@ -105,7 +120,13 @@ impl NvmlSession for Session {
 
     fn read(&self, device: usize) -> Reading {
         match self.devices.get(device) {
-            Some(d) => self.nvml.read(*d),
+            Some(d) => {
+                let mut reading = self.nvml.read(*d);
+                if !reading.lost {
+                    reading.pcie_rx_tx = self.pcie.as_ref().and_then(|m| m.read(*d as usize));
+                }
+                reading
+            }
             None => Reading::default(),
         }
     }
@@ -121,7 +142,20 @@ impl NvmlSession for Session {
         let Some(&d) = self.devices.get(device) else {
             return (Vec::new(), since);
         };
-        let (mut list, newest) = self.nvml.process_usage(d, since);
+        let (mut list, newest) = match self.nvml.process_usage(d, since) {
+            Some((list, newest)) => {
+                self.used
+                    .borrow_mut()
+                    .insert(device, (Instant::now(), list.clone()));
+                (list, newest)
+            }
+            // Nothing newer: what they did last, for a moment.
+            None => {
+                let used = self.used.borrow();
+                let held = used.get(&device).filter(|(at, _)| at.elapsed() < HOLD_USE);
+                (held.map(|(_, l)| l.clone()).unwrap_or_default(), since)
+            }
+        };
         for (pid, memory) in self.nvml.process_memory(d) {
             match list.iter_mut().find(|p| p.pid == pid) {
                 Some(p) => p.memory = Some(p.memory.unwrap_or(0).max(memory)),
@@ -155,8 +189,10 @@ struct Api {
     /// they give is missing then.
     nvmlDeviceGetProcessUtilization:
         Option<unsafe extern "C" fn(Device, *mut ProcessSample, *mut c_uint, u64) -> Ret>,
-    nvmlDeviceGetComputeRunningProcesses_v3: Option<ProcessListFn>,
-    nvmlDeviceGetGraphicsRunningProcesses_v3: Option<ProcessListFn>,
+    /// `nvmlDeviceGetComputeRunningProcesses_v3`, or `_v2` on older
+    /// drivers: both fill the same struct.
+    compute_processes: Option<ProcessListFn>,
+    graphics_processes: Option<ProcessListFn>,
     nvmlSystemGetDriverVersion: Option<unsafe extern "C" fn(*mut c_char, c_uint) -> Ret>,
     nvmlDeviceGetVbiosVersion: Option<StringFn>,
     nvmlDeviceGetEncoderUtilization: Option<UtilFn>,
@@ -215,7 +251,8 @@ struct ProcessSample {
     dec_util: c_uint,
 }
 
-/// `nvmlProcessInfo_t` (`nvmlProcessInfo_v2_t`), for the `_v3` calls.
+/// `nvmlProcessInfo_t` (`nvmlProcessInfo_v2_t`), for the `_v3` and `_v2`
+/// calls.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ProcessInfo {
@@ -275,12 +312,10 @@ impl Nvml {
                 nvmlDeviceGetEnforcedPowerLimit: sym!("nvmlDeviceGetEnforcedPowerLimit"),
                 nvmlDeviceGetFanSpeed: sym!("nvmlDeviceGetFanSpeed"),
                 nvmlDeviceGetProcessUtilization: optional!("nvmlDeviceGetProcessUtilization"),
-                nvmlDeviceGetComputeRunningProcesses_v3: optional!(
-                    "nvmlDeviceGetComputeRunningProcesses_v3"
-                ),
-                nvmlDeviceGetGraphicsRunningProcesses_v3: optional!(
-                    "nvmlDeviceGetGraphicsRunningProcesses_v3"
-                ),
+                compute_processes: optional!("nvmlDeviceGetComputeRunningProcesses_v3")
+                    .or(optional!("nvmlDeviceGetComputeRunningProcesses_v2")),
+                graphics_processes: optional!("nvmlDeviceGetGraphicsRunningProcesses_v3")
+                    .or(optional!("nvmlDeviceGetGraphicsRunningProcesses_v2")),
                 nvmlSystemGetDriverVersion: optional!("nvmlSystemGetDriverVersion"),
                 nvmlDeviceGetVbiosVersion: optional!("nvmlDeviceGetVbiosVersion"),
                 nvmlDeviceGetEncoderUtilization: optional!("nvmlDeviceGetEncoderUtilization"),
@@ -430,12 +465,6 @@ impl Nvml {
             }),
             _ => None,
         };
-        let pcie_rx_tx = api.nvmlDeviceGetPcieThroughput.and_then(|f| {
-            let rx = u32_of(&|v| unsafe { f(d, PCIE_RX, v) })?;
-            let tx = u32_of(&|v| unsafe { f(d, PCIE_TX, v) })?;
-            // KB/s.
-            Some((u64::from(rx) * 1024, u64::from(tx) * 1024))
-        });
         let energy_j = api.nvmlDeviceGetTotalEnergyConsumption.and_then(|f| {
             let mut mj = 0u64;
             (unsafe { f(d, &mut mj) } == SUCCESS).then(|| mj as f64 / 1000.0)
@@ -464,9 +493,26 @@ impl Nvml {
             perf_state: optional(api.nvmlDeviceGetPerformanceState)
                 .filter(|p| *p != PSTATE_UNKNOWN),
             pcie,
-            pcie_rx_tx,
+            // Measured apart: it takes a while ([`PcieMeter`]).
+            pcie_rx_tx: None,
             lost: false,
         }
+    }
+
+    /// Measures PCIe traffic; `None` when the driver is too old for it.
+    fn pcie_meter(&self) -> Option<PcieMeter> {
+        let get = self.api.nvmlDeviceGetPcieThroughput?;
+        Some(PcieMeter::new(move |device| {
+            let counter = |kind| {
+                let mut kb: c_uint = 0;
+                // SAFETY: a device handle from this NVML, which outlives the
+                // meter (see `Session`), and a valid out pointer. NVML may
+                // be called from any thread.
+                let ret = unsafe { get(device as Device, kind, &mut kb) };
+                (ret == SUCCESS).then_some(u64::from(kb) * 1024)
+            };
+            Some((counter(PCIE_RX)?, counter(PCIE_TX)?))
+        }))
     }
 
     fn specs(&self, d: Device) -> Specs {
@@ -552,22 +598,28 @@ impl Nvml {
     }
 
     /// How busy each process kept the card's engines since `since`, and the
-    /// newest sample's time. Empty when the driver cannot say.
-    fn process_usage(&self, device: Device, since: u64) -> (Vec<NvmlProcess>, u64) {
+    /// newest sample's time. Empty when the driver cannot say, `None` when
+    /// it has no newer samples.
+    fn process_usage(&self, device: Device, since: u64) -> Option<(Vec<NvmlProcess>, u64)> {
         let Some(get) = self.api.nvmlDeviceGetProcessUtilization else {
-            return (Vec::new(), since);
+            return Some((Vec::new(), since));
         };
         let mut count: c_uint = 0;
         // SAFETY: a null buffer with a zero count asks for the count.
         let ret = unsafe { get(device, std::ptr::null_mut(), &mut count, since) };
-        if ret != ERROR_INSUFFICIENT_SIZE || count == 0 {
-            return (Vec::new(), since);
+        if ret == ERROR_NOT_FOUND {
+            return None;
         }
+        if ret != ERROR_INSUFFICIENT_SIZE || count == 0 {
+            return Some((Vec::new(), since));
+        }
+        // Room for samples taken since the count.
+        count += 16;
         let mut samples = vec![ProcessSample::default(); count as usize];
         // SAFETY: the buffer holds `count` samples, as NVML is told.
         let ret = unsafe { get(device, samples.as_mut_ptr(), &mut count, since) };
         if ret != SUCCESS {
-            return (Vec::new(), since);
+            return None;
         }
         samples.truncate(count as usize);
         let newest = samples.iter().map(|s| s.time_stamp).max().unwrap_or(since);
@@ -591,16 +643,13 @@ impl Nvml {
                 }),
             }
         }
-        (list, newest)
+        Some((list, newest))
     }
 
     /// Video memory of every process on the card, compute and graphics.
     fn process_memory(&self, device: Device) -> Vec<(u32, u64)> {
         let mut out: Vec<(u32, u64)> = Vec::new();
-        let calls = [
-            self.api.nvmlDeviceGetComputeRunningProcesses_v3,
-            self.api.nvmlDeviceGetGraphicsRunningProcesses_v3,
-        ];
+        let calls = [self.api.compute_processes, self.api.graphics_processes];
         for get in calls.into_iter().flatten() {
             // Room for a few more than asked for, as processes come and go.
             let mut count: c_uint = 0;
@@ -646,11 +695,12 @@ fn throttle_reasons(bits: u64) -> Vec<Throttle> {
         }
     };
     add(REASON_SW_THERMAL | REASON_HW_THERMAL, Throttle::Thermal);
+    add(REASON_SW_POWER_CAP, Throttle::PowerLimit);
+    // The board's own signals, a power brake from the power supply included.
     add(
-        REASON_SW_POWER_CAP | REASON_HW_POWER_BRAKE,
-        Throttle::PowerLimit,
+        REASON_HW_SLOWDOWN | REASON_HW_POWER_BRAKE,
+        Throttle::Hardware,
     );
-    add(REASON_HW_SLOWDOWN, Throttle::Hardware);
     let known = REASON_GPU_IDLE
         | REASON_SW_THERMAL
         | REASON_HW_THERMAL
@@ -682,6 +732,10 @@ mod tests {
         assert_eq!(
             throttle_reasons(REASON_HW_THERMAL | REASON_SW_POWER_CAP),
             [Throttle::Thermal, Throttle::PowerLimit]
+        );
+        assert_eq!(
+            throttle_reasons(REASON_HW_POWER_BRAKE),
+            [Throttle::Hardware]
         );
         // Application clocks, sync boost, the display: some other policy.
         assert_eq!(throttle_reasons(0x2 | 0x100), [Throttle::Other]);

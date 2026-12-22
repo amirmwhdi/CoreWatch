@@ -1,7 +1,7 @@
 name: Release
 
-# A tag v<version> builds every package, for x86_64 and ARM, and publishes
-# a GitHub release with them. Run it by hand (Actions → Release → Run
+# A tag v<version> runs the CI workflow, builds every package, for x86_64
+# and ARM, and publishes a GitHub release with them. Run it by hand (Actions → Release → Run
 # workflow) to build the packages without publishing anything: they are
 # then kept as the run's artifacts.
 
@@ -18,6 +18,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
   source:
     name: Source tarball
     runs-on: ubuntu-latest
@@ -30,8 +34,10 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git xz-utils gcc libc6-dev
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Read the version
         id: version
         shell: bash
@@ -49,7 +55,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           scripts/vendored-tarball.sh "${{ steps.version.outputs.version }}" dist
       # Build input for the .deb and the AppImage only; never published.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: source
           path: dist/*
@@ -76,10 +82,12 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl xz-utils build-essential debhelper meson blueprint-compiler \
-            libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream
+            libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream python3
       # gtk-rs needs a newer Rust than Ubuntu ships.
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: source
       - name: Build
@@ -99,7 +107,7 @@ jobs:
         run: |
           apt-get install -y ./out/*.deb
           test -x /usr/bin/corewatch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deb-${{ matrix.arch }}
           path: out/*
@@ -120,7 +128,7 @@ jobs:
     steps:
       - name: Build tools
         run: dnf install -y --setopt=install_weak_deps=False rpm-build rpmdevtools dnf-plugins-core git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build
         run: |
           v=${{ needs.source.outputs.version }}
@@ -133,7 +141,7 @@ jobs:
           rpmbuild -bb "$spec"
           mkdir -p out
           cp ~/rpmbuild/RPMS/*/corewatch-*.rpm "out/corewatch-$v-${{ matrix.arch }}.rpm"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rpm-${{ matrix.arch }}
           path: out/*
@@ -150,7 +158,7 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel git cargo meson blueprint-compiler \
             gtk4 libadwaita appstream desktop-file-utils
           useradd -m builder
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build
         run: |
           v=${{ needs.source.outputs.version }}
@@ -162,8 +170,9 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git archive --prefix="CoreWatch-$v/" -o "$pkg/corewatch-$v.tar.gz" HEAD
           chown -R builder "$pkg"
-          # makepkg refuses to run as root.
-          su builder -c "cd $pkg && makepkg --noconfirm"
+          # makepkg refuses to run as root. The checksum in the PKGBUILD is
+          # of GitHub's tarball, not of this one.
+          su builder -c "cd $pkg && makepkg --noconfirm --skipchecksums"
           mkdir -p out
           cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-x86_64.pkg.tar.zst"
           # The same package under the .pacman name some people look for
@@ -183,7 +192,7 @@ jobs:
             pacman -R --noconfirm corewatch
             ! test -e /usr/bin/corewatch
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: arch
           path: out/*
@@ -211,8 +220,10 @@ jobs:
             ca-certificates curl xz-utils file librsvg2-bin \
             build-essential meson blueprint-compiler desktop-file-utils appstream \
             libgtk-4-dev libadwaita-1-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: source
       - name: Build into a staging tree
@@ -239,13 +250,23 @@ jobs:
           ln -s "$app.png" AppDir/.DirIcon
           printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/corewatch" "$@"\n' >AppDir/AppRun
           chmod +x AppDir/AppRun
+          # Fixed versions, checked: these run here and inside the AppImage.
+          case $arch in
+            x86_64)
+              tool=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            aarch64)
+              tool=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+          esac
           base=https://github.com/AppImage
-          curl -fL -o appimagetool "$base/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
-          curl -fL -o runtime "$base/type2-runtime/releases/download/continuous/runtime-$arch"
+          curl -fL -o appimagetool "$base/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
+          curl -fL -o runtime "$base/type2-runtime/releases/download/20251108/runtime-$arch"
+          printf '%s  %s\n' "$tool" appimagetool "$runtime" runtime | sha256sum -c -
           chmod +x appimagetool
           ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
             AppDir "out/corewatch-$v-$arch.AppImage"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: appimage-${{ matrix.arch }}
           path: out/*
@@ -265,15 +286,15 @@ jobs:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
       options: --privileged
     steps:
-      - uses: actions/checkout@v4
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
         with:
           bundle: corewatch-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
           manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json
           arch: ${{ matrix.arch }}
           cache-key: flatpak-release-${{ github.sha }}
           upload-artifact: false
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak-${{ matrix.arch }}
           path: corewatch-*.flatpak
@@ -282,12 +303,15 @@ jobs:
   publish:
     # Run by hand, it only checks the files (their names, the checksums).
     name: Publish the GitHub release
-    needs: [source, deb, rpm, arch, appimage, flatpak]
+    needs: [checks, source, deb, rpm, arch, appimage, flatpak]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the attestation: this workflow signs what it built.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
@@ -315,39 +339,49 @@ jobs:
           cd artifacts
           sha256sum * >SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      # Anyone can check that a file was built here, from this commit:
+      #   gh attestation verify <file> --repo amirmwhdi/CoreWatch
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        if: github.ref_type == 'tag'
+        with:
+          subject-path: artifacts/*
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         if: github.ref_type == 'tag'
         with:
           name: Corewatch ${{ needs.source.outputs.version }}
           files: artifacts/*
           fail_on_unmatched_files: true
           generate_release_notes: true
-          # A version with a "-" (0.7.0-beta.1) is a pre-release.
-          prerelease: ${{ contains(needs.source.outputs.version, '-') }}
 
-  flathub:
-    name: Flathub manifest
-    # The Flathub manifest builds the tag's commit, which exists only after
-    # tagging (scripts/version.sh leaves a placeholder): fill it in on main.
+  recipes:
+    name: Flathub manifest and PKGBUILD
+    # The tag's commit and the checksum of its tarball exist only after
+    # tagging (scripts/version.sh leaves placeholders): fill them in on main.
     if: github.ref_type == 'tag'
     needs: [source, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
-      - name: Fill in the commit
+      - name: Fill in the commit and the checksum
         run: |
+          v=${{ needs.source.outputs.version }}
           manifest=packaging/flathub/io.github.amirmwhdi.Corewatch.json
-          if ! grep -q '"commit": "FILL-IN-AFTER-TAGGING"' "$manifest"; then
+          pkgbuild=packaging/arch/PKGBUILD
+          sed -i "s/\"commit\": \"FILL-IN-AFTER-TAGGING\"/\"commit\": \"$GITHUB_SHA\"/" "$manifest"
+          curl -fL -o /tmp/tag.tar.gz \
+            "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v$v.tar.gz"
+          sum=$(sha256sum /tmp/tag.tar.gz | cut -d' ' -f1)
+          sed -i "s/^sha256sums=('SKIP')/sha256sums=('$sum')/" "$pkgbuild"
+          if git diff --quiet; then
             echo "Already filled in."
             exit 0
           fi
-          sed -i "s/\"commit\": \"FILL-IN-AFTER-TAGGING\"/\"commit\": \"$GITHUB_SHA\"/" "$manifest"
-          git config user.name "Amirmahdi"
-          git config user.email "amirmwhdi@users.noreply.github.com"
-          git commit -m "flathub: ${{ needs.source.outputs.version }}" "$manifest"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "packaging: the commit and checksum of $v" "$manifest" "$pkgbuild"
           git push origin main
           echo "Now update the Flathub repository: packaging/flathub/README.md"

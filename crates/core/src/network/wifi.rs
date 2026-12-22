@@ -19,9 +19,14 @@ const NLMSG_DONE: u16 = 3;
 const NL80211_CMD_GET_STATION: u8 = 17;
 const NL80211_CMD_GET_INTERFACE: u8 = 5;
 const NL80211_ATTR_IFINDEX: u16 = 3;
+const NL80211_ATTR_IFTYPE: u16 = 5;
 const NL80211_ATTR_STA_INFO: u16 = 21;
 const NL80211_ATTR_WIPHY_FREQ: u16 = 38;
 const NL80211_ATTR_SSID: u16 = 52;
+/// Interface types that are a client of one access point: a station, and
+/// the client side of Wi-Fi Direct.
+const IFTYPE_STATION: u32 = 2;
+const IFTYPE_P2P_CLIENT: u32 = 8;
 const NL80211_STA_INFO_SIGNAL: u16 = 7;
 const NL80211_STA_INFO_TX_BITRATE: u16 = 8;
 const NL80211_STA_INFO_SIGNAL_AVG: u16 = 13;
@@ -61,29 +66,59 @@ pub fn dbm_to_share(dbm: i32) -> f32 {
     ((dbm + 100) as f32 / 50.0).clamp(0.0, 1.0)
 }
 
-/// Ask the kernel about interface `ifindex`. `None` when it is not a
-/// Wi-Fi interface or nl80211 is not there.
-pub fn read(ifindex: u32) -> Option<WifiLink> {
-    let socket = Socket::open().ok()?;
-    let family = family_id(&socket).ok()?;
-    let mut link = WifiLink::default();
-    socket
-        .request(family, NL80211_CMD_GET_INTERFACE, ifindex, false, |attrs| {
-            parse_interface(attrs, &mut link);
-        })
-        .ok()?;
-    socket
-        .request(family, NL80211_CMD_GET_STATION, ifindex, true, |attrs| {
-            parse_station(attrs, &mut link);
-        })
-        .ok()?;
-    Some(link)
+/// Asks the kernel, over one socket kept open.
+#[derive(Default)]
+pub struct Reader {
+    /// The socket, and the number nl80211 has on this system.
+    open: Option<(Socket, u16)>,
 }
 
-/// The attributes of an nl80211 interface message.
-pub fn parse_interface(attrs: &[u8], link: &mut WifiLink) {
+impl Reader {
+    /// What interface `ifindex` is connected to. `None` when it is not a
+    /// Wi-Fi interface or nl80211 is not there.
+    pub fn read(&mut self, ifindex: u32) -> Option<WifiLink> {
+        if self.open.is_none() {
+            let socket = Socket::open().ok()?;
+            let family = family_id(&socket).ok()?;
+            self.open = Some((socket, family));
+        }
+        let (socket, family) = self.open.as_ref()?;
+        match ask(socket, *family, ifindex) {
+            Ok(link) => Some(link),
+            Err(_) => {
+                // A late answer must not be taken for the next one's.
+                self.open = None;
+                None
+            }
+        }
+    }
+}
+
+fn ask(socket: &Socket, family: u16, ifindex: u32) -> io::Result<WifiLink> {
+    let mut link = WifiLink::default();
+    let mut client = false;
+    socket.request(family, NL80211_CMD_GET_INTERFACE, ifindex, false, |attrs| {
+        client = parse_interface(attrs, &mut link);
+    })?;
+    // A hotspot's stations are the devices connected to it: none of their
+    // signals is this computer's.
+    if client {
+        socket.request(family, NL80211_CMD_GET_STATION, ifindex, true, |attrs| {
+            parse_station(attrs, &mut link);
+        })?;
+    }
+    Ok(link)
+}
+
+/// The attributes of an nl80211 interface message. Returns whether the
+/// interface is a client of an access point.
+pub fn parse_interface(attrs: &[u8], link: &mut WifiLink) -> bool {
+    let mut client = false;
     for (kind, value) in Attrs(attrs) {
         match kind {
+            NL80211_ATTR_IFTYPE => {
+                client = matches!(u32_of(value), Some(IFTYPE_STATION | IFTYPE_P2P_CLIENT));
+            }
             NL80211_ATTR_SSID => {
                 link.ssid = std::str::from_utf8(value)
                     .ok()
@@ -94,6 +129,7 @@ pub fn parse_interface(attrs: &[u8], link: &mut WifiLink) {
             _ => {}
         }
     }
+    client
 }
 
 /// The attributes of an nl80211 station message (the access point).
@@ -293,7 +329,10 @@ impl Socket {
                 match kind {
                     NLMSG_DONE => return Ok(()),
                     NLMSG_ERROR => {
-                        let code = i32::from_ne_bytes(rest[16..20].try_into().unwrap_or([0; 4]));
+                        let code = rest
+                            .get(16..20)
+                            .and_then(|b| b.try_into().ok())
+                            .map_or(0, i32::from_ne_bytes);
                         return if code == 0 {
                             Ok(())
                         } else {
@@ -345,7 +384,12 @@ mod tests {
         let mut iface = Vec::new();
         attr(&mut iface, NL80211_ATTR_SSID, b"Home");
         attr(&mut iface, NL80211_ATTR_WIPHY_FREQ, &5180u32.to_ne_bytes());
-        parse_interface(&iface, &mut link);
+        assert!(!parse_interface(&iface, &mut link));
+        for (kind, client) in [(IFTYPE_STATION, true), (3, false)] {
+            let mut iface = iface.clone();
+            attr(&mut iface, NL80211_ATTR_IFTYPE, &kind.to_ne_bytes());
+            assert_eq!(parse_interface(&iface, &mut link), client);
+        }
         assert_eq!(link.ssid.as_deref(), Some("Home"));
         assert_eq!(link.band(), Some("5 GHz"));
         assert_eq!(dbm_to_share(-60), 0.8);

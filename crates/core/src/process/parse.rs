@@ -75,12 +75,13 @@ pub fn parse_passwd(text: &str) -> HashMap<u32, String> {
         .collect()
 }
 
-/// The `Uid:` line of `/proc/<pid>/status`: the real uid.
+/// The `Uid:` line of `/proc/<pid>/status` (real, effective, saved, …): the
+/// effective uid, which also owns `/proc/<pid>`.
 pub fn parse_status_uid(text: &str) -> Option<u32> {
     text.lines()
         .find_map(|l| l.strip_prefix("Uid:"))?
         .split_ascii_whitespace()
-        .next()?
+        .nth(1)?
         .parse()
         .ok()
 }
@@ -182,7 +183,7 @@ mod tests {
             parse_passwd("root:x:0:0:root:/root:/bin/bash\nami:x:1000:1000::/home/ami:/bin/sh\n");
         assert_eq!(users[&1000], "ami");
         assert_eq!(
-            parse_status_uid("Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n"),
+            parse_status_uid("Name:\tsudo\nUid:\t0\t1000\t1000\t1000\n"),
             Some(1000)
         );
     }

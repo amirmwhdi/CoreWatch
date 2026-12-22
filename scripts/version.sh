@@ -16,7 +16,10 @@
 # After a bump: review `git diff`, commit as "release: <version>", tag
 # v<version> and push the tag. The Release workflow on GitHub builds and
 # publishes the packages, then fills in the commit of the Flathub manifest
-# on main.
+# and the checksum of the PKGBUILD on main.
+#
+# Versions are plain X.Y.Z: a "-beta.1" would need another spelling in each
+# of Debian's, Fedora's and Arch's versions.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -136,7 +139,8 @@ bump() {
         /^  <releases>$/ { while ((getline line < file) > 0) print line }
     ' "$metainfo" >"$tmp/f" && cat "$tmp/f" >"$metainfo"
 
-    sed -i -e "s/^pkgver=.*/pkgver=$new/" -e "s/^pkgrel=.*/pkgrel=1/" "$pkgbuild"
+    sed -i -e "s/^pkgver=.*/pkgver=$new/" -e "s/^pkgrel=.*/pkgrel=1/" \
+        -e "s/^sha256sums=.*/sha256sums=('SKIP')/" "$pkgbuild"
 
     {
         echo "corewatch ($new-1) unstable; urgency=medium"

@@ -3,10 +3,10 @@
 
 use super::{Module, ResourcePage};
 use crate::format;
-use crate::widgets::{Graph, SensorGroup};
+use crate::widgets::{set_label, set_subtitle, Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::cpu::{CoreKind, CpuCollector};
+use corewatch_core::cpu::{CoreKind, CoreSample, CpuCollector, CpuSample, Topology};
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::{Cell, RefCell};
@@ -23,7 +23,11 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
 };
+
+/// A power reading missing this many times in a row is no longer shown.
+const POWER_MISSES: u32 = 3;
 
 struct CpuPage {
     sensors: SensorGroup,
@@ -33,13 +37,78 @@ struct CpuPage {
     usage: adw::ActionRow,
     freq: adw::ActionRow,
     power: adw::ActionRow,
+    /// Readings in a row without the power a counter should give.
+    power_misses: Cell<u32>,
     pressure: adw::ActionRow,
-    info_set: Cell<bool>,
-    threads_desc: RefCell<String>,
     core_grid: gtk::FlowBox,
-    cores: RefCell<Vec<(Graph, gtk::Label)>>,
+    cores: RefCell<Vec<CoreCell>>,
     /// The kernel numbers of the cores the grid shows, in order.
     core_ids: RefCell<Vec<usize>>,
+}
+
+/// One core in the grid: its name and usage over a small graph.
+struct CoreCell {
+    name: gtk::Label,
+    usage: gtk::Label,
+    graph: Graph,
+}
+
+impl CoreCell {
+    fn new() -> (Self, gtk::Box) {
+        let label = |xalign: f32| {
+            gtk::Label::builder()
+                .xalign(xalign)
+                .css_classes(["caption", "numeric"])
+                .build()
+        };
+        // In a narrow cell the name gives way, never the number.
+        let name = label(0.0);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        name.set_hexpand(true);
+        let usage = label(1.0);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        line.append(&name);
+        line.append(&usage);
+        let graph = Graph::new(48);
+        graph.set_width_request(96);
+        let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        cell.set_width_request(96);
+        cell.append(&line);
+        cell.append(&graph);
+        (Self { name, usage, graph }, cell)
+    }
+
+    fn update(&self, core: &CoreSample) {
+        set_label(&self.usage, &format::percent(core.usage));
+        let name = match core.kind {
+            None => format!("CPU {}", core.id),
+            // On a hybrid processor: "CPU 3 · P".
+            Some(kind) => format!("CPU {} · {}", core.id, kind_letter(kind)),
+        };
+        if self.name.label() != name {
+            self.name.set_label(&name);
+            // In full, for screen readers; the graph says the usage itself.
+            let full = match core.kind {
+                None => name,
+                Some(kind) => format!("CPU {}, {}", core.id, kind_name(kind)),
+            };
+            self.graph
+                .update_property(&[gtk::accessible::Property::Label(&full)]);
+        }
+        // The kind and the clock, in the tooltip.
+        let details: Vec<String> = [
+            core.kind.map(|k| String::from(kind_name(k))),
+            core.freq_mhz.map(|mhz| format!("{} GHz", ghz(mhz))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let tooltip = details.join(" · ");
+        if self.name.tooltip_text().unwrap_or_default() != tooltip {
+            self.name
+                .set_tooltip_text((!tooltip.is_empty()).then_some(tooltip.as_str()));
+        }
+    }
 }
 
 impl CpuPage {
@@ -48,6 +117,9 @@ impl CpuPage {
     fn new() -> Self {
         let view = view::CpuView::new();
         let ui = view.imp();
+        ui.total.show_captions();
+        ui.total
+            .update_property(&[gtk::accessible::Property::Label("Processor usage")]);
         Self {
             total: ui.total.get(),
             model: ui.model.get(),
@@ -55,8 +127,7 @@ impl CpuPage {
             freq: ui.freq.get(),
             power: ui.power.get(),
             pressure: ui.pressure.get(),
-            info_set: Cell::new(false),
-            threads_desc: RefCell::default(),
+            power_misses: Cell::new(0),
             core_grid: ui.core_grid.get(),
             cores: RefCell::default(),
             core_ids: RefCell::default(),
@@ -73,24 +144,71 @@ impl CpuPage {
             self.cores.borrow_mut().clear();
             *self.core_ids.borrow_mut() = ids.to_vec();
         }
-        let n = ids.len();
         let mut cores = self.cores.borrow_mut();
-        while cores.len() < n {
-            let graph = Graph::new(48);
-            graph.set_width_request(96);
-            let label = gtk::Label::builder()
-                .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["caption", "numeric"])
-                .build();
-            let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            cell.set_width_request(96);
-            cell.append(&label);
-            cell.append(&graph);
+        while cores.len() < ids.len() {
+            let (core, cell) = CoreCell::new();
             self.core_grid.append(&cell);
-            cores.push((graph, label));
+            cores.push(core);
         }
     }
+
+    fn update_power(&self, cpu: &CpuSample) {
+        let missing = cpu.power_w.is_none() && !cpu.power_needs_root && cpu.power_counters;
+        self.power_misses.set(if missing {
+            self.power_misses.get().saturating_add(1)
+        } else {
+            0
+        });
+        let text = match (cpu.power_w, cpu.power_needs_root) {
+            // e.g. "14.2 W (whole processor)"
+            (Some(w), _) => format!("{w:.1} W (whole processor)"),
+            (None, true) => String::from(
+                "Needs administrator rights: turn on Administrator Access in Preferences",
+            ),
+            (None, false) if !cpu.power_counters => String::from(if cpu.info.virtual_machine {
+                "Not reported inside a virtual machine"
+            } else {
+                "Not reported: this processor has no energy counters Linux reads"
+            }),
+            // There is no power until two reads; after a while without one
+            // the last value is old.
+            (None, false) if self.power_misses.get() < POWER_MISSES => return,
+            (None, false) => String::from("Not available right now"),
+        };
+        set_subtitle(&self.power, &text);
+        self.power.set_visible(true);
+    }
+}
+
+/// The processor, and on ARM the board it sits on.
+fn model_text(cpu: &CpuSample) -> String {
+    match &cpu.info.board {
+        Some(board) if *board != cpu.info.model => format!("{} · {board}", cpu.info.model),
+        _ => cpu.info.model.clone(),
+    }
+}
+
+/// "8 cores, 16 threads"; the kinds of cores on a hybrid processor. The
+/// threads are the ones online now.
+fn cores_text(online: usize, physical: Option<usize>, t: &Topology) -> String {
+    let threads = format!("{online} {}", format::plural(online, "thread", "threads"));
+    match physical {
+        _ if t.prime_cores > 0 => format!(
+            "{} prime, {} performance and {} efficient cores, {threads}",
+            t.prime_cores, t.performance_cores, t.efficient_cores
+        ),
+        _ if t.is_hybrid() => format!(
+            "{} performance and {} efficient cores, {threads}",
+            t.performance_cores, t.efficient_cores
+        ),
+        Some(n) => format!("{n} {}, {threads}", format::plural(n, "core", "cores")),
+        None => threads,
+    }
+}
+
+/// "3.42".
+fn ghz(mhz: u32) -> String {
+    format!("{:.2}", f64::from(mhz) / 1000.0)
 }
 
 impl ResourcePage for CpuPage {
@@ -103,186 +221,60 @@ impl ResourcePage for CpuPage {
     }
 
     fn icon_name(&self) -> &'static str {
-        "computer-symbolic"
+        "cw-processor-symbolic"
     }
 
     fn widget(&self) -> gtk::Widget {
         self.root.clone()
     }
 
+    fn record(&self, snapshot: &Snapshot) {
+        let Some(cpu) = &snapshot.cpu else { return };
+        self.total.push(cpu.usage);
+        let ids: Vec<usize> = cpu.cores.iter().map(|c| c.id).collect();
+        self.ensure_cores(&ids);
+        for (cell, core) in self.cores.borrow().iter().zip(&cpu.cores) {
+            cell.graph.push(core.usage);
+        }
+    }
+
     fn update(&self, snapshot: &Snapshot) {
         self.sensors.update(snapshot.sensors.as_ref());
         let Some(cpu) = &snapshot.cpu else { return };
-
-        self.total.push(cpu.usage);
-        self.total
-            .update_property(&[gtk::accessible::Property::Label(&format::fmt(
-                "Processor usage: {value}",
-                &[("value", &format::percent(cpu.usage))],
-            ))]);
-
-        if !self.info_set.get() {
-            // ARM: the cores, and the board they sit on.
-            let model = match &cpu.info.board {
-                Some(board) if *board != cpu.info.model => format::fmt(
-                    "{cores} · {board}",
-                    &[("cores", &cpu.info.model), ("board", board)],
-                ),
-                _ => cpu.info.model.clone(),
-            };
-            self.model.set_subtitle(&model);
-            let logical = cpu.info.logical;
-            let threads = format::fmt(
-                format::plural(logical, "{n} thread", "{n} threads"),
-                &[("n", &logical)],
-            );
-            let topology = &cpu.topology;
-            let threads = match cpu.info.physical {
-                // e.g. "1 prime, 3 performance and 4 efficient cores, 8 threads"
-                _ if topology.prime_cores > 0 => format::fmt(
-                    "{x} prime, {p} performance and {e} efficient cores, {threads}",
-                    &[
-                        ("x", &topology.prime_cores),
-                        ("p", &topology.performance_cores),
-                        ("e", &topology.efficient_cores),
-                        ("threads", &threads),
-                    ],
-                ),
-                // e.g. "6 performance and 8 efficient cores, 20 threads"
-                _ if topology.is_hybrid() => format::fmt(
-                    "{p} performance and {e} efficient cores, {threads}",
-                    &[
-                        ("p", &topology.performance_cores),
-                        ("e", &topology.efficient_cores),
-                        ("threads", &threads),
-                    ],
-                ),
-                Some(physical) => {
-                    let cores = format::fmt(
-                        format::plural(physical, "{n} core", "{n} cores"),
-                        &[("n", &physical)],
-                    );
-                    // e.g. "8 cores, 16 threads"
-                    format::fmt(
-                        "{cores}, {threads}",
-                        &[("cores", &cores), ("threads", &threads)],
-                    )
-                }
-                None => threads,
-            };
-            *self.threads_desc.borrow_mut() = threads;
-            self.info_set.set(true);
-        }
-        let threads = self.threads_desc.borrow();
-        let usage = if cpu.steal >= 0.01 {
+        set_subtitle(&self.model, &model_text(cpu));
+        let mut usage = format::percent(cpu.usage);
+        if cpu.steal >= 0.01 {
             // a virtual machine whose host gives its time to other guests
-            format::fmt(
-                "{usage} · {steal} taken by the host",
-                &[
-                    ("usage", &format::percent(cpu.usage)),
-                    ("steal", &format::percent(cpu.steal)),
-                ],
-            )
-        } else {
-            format::percent(cpu.usage)
-        };
-        self.usage.set_subtitle(&format::fmt(
-            // e.g. "37% · 8 cores, 16 threads"
-            "{usage} · {threads}",
-            &[("usage", &usage), ("threads", &*threads)],
-        ));
-        let ghz = |mhz: u32| format!("{:.2}", f64::from(mhz) / 1000.0);
+            usage.push_str(&format!(
+                " · {} taken by the host",
+                format::percent(cpu.steal)
+            ));
+        }
+        // e.g. "37% · 8 cores, 16 threads"
+        let cores = cores_text(cpu.cores.len(), cpu.info.physical, &cpu.topology);
+        set_subtitle(&self.usage, &format!("{usage} · {cores}"));
         let range = match (cpu.info.base_mhz, cpu.info.max_mhz) {
-            // e.g. ", base 2.10 GHz, up to 4.70 GHz"
-            (Some(base), Some(max)) => format::fmt(
-                ", base {base} GHz, up to {max} GHz",
-                &[("base", &ghz(base)), ("max", &ghz(max))],
-            ),
-            (None, Some(max)) => format::fmt(", up to {max} GHz", &[("max", &ghz(max))]),
+            (Some(base), Some(max)) => {
+                format!(", base {} GHz, up to {} GHz", ghz(base), ghz(max))
+            }
+            (None, Some(max)) => format!(", up to {} GHz", ghz(max)),
             _ => String::new(),
         };
-        self.freq.set_subtitle(&match cpu.max_freq_mhz() {
-            Some(mhz) => format::fmt(
-                "{ghz} GHz (fastest core){range}",
-                &[("ghz", &ghz(mhz)), ("range", &range)],
-            ),
-            None if cpu.info.virtual_machine => {
-                String::from("Not reported inside this virtual machine")
-            }
-            None => String::from("Not reported by this processor's driver"),
-        });
-
-        match (cpu.power_w, cpu.power_needs_root) {
-            (Some(w), _) => {
-                // e.g. "14.2 W (whole processor)"
-                self.power.set_subtitle(&format::fmt(
-                    "{w} W (whole processor)",
-                    &[("w", &format!("{w:.1}"))],
-                ));
-                self.power.set_visible(true);
-            }
-            (None, true) => {
-                self.power.set_subtitle(
-                    "Needs administrator rights: turn on Administrator Access in Preferences",
-                );
-                self.power.set_visible(true);
-            }
-            (None, false) if !cpu.power_counters => {
-                let why = if cpu.info.virtual_machine {
-                    "Not reported inside a virtual machine"
-                } else {
-                    "Not reported: this processor has no energy counters Linux reads"
-                };
-                self.power.set_subtitle(why);
-                self.power.set_visible(true);
-            }
-            // The first sample: no power until two reads.
-            (None, false) => {}
-        }
-
+        set_subtitle(
+            &self.freq,
+            &match cpu.max_freq_mhz() {
+                Some(mhz) => format!("{} GHz (fastest core){range}", ghz(mhz)),
+                None if cpu.info.virtual_machine => {
+                    String::from("Not reported inside this virtual machine")
+                }
+                None => String::from("Not reported by this processor's driver"),
+            },
+        );
+        self.update_power(cpu);
         // The system-wide "full" line of the CPU is always zero: some only.
         format::set_pressure_row(&self.pressure, cpu.pressure.as_ref(), false);
-
-        let ids: Vec<usize> = cpu.cores.iter().map(|c| c.id).collect();
-        self.ensure_cores(&ids);
-        for ((graph, label), core) in self.cores.borrow().iter().zip(&cpu.cores) {
-            graph.push(core.usage);
-            let usage = format::percent(core.usage);
-            label.set_label(&match core.kind {
-                // one logical core, e.g. "CPU 3 · 12%", on a hybrid
-                // processor "CPU 3 · P · 12%"
-                None => format::fmt("CPU {id} · {usage}", &[("id", &core.id), ("usage", &usage)]),
-                Some(kind) => format::fmt(
-                    "CPU {id} · {kind} · {usage}",
-                    &[
-                        ("id", &core.id),
-                        ("kind", &kind_letter(kind)),
-                        ("usage", &usage),
-                    ],
-                ),
-            });
-            // The kind and the clock, in the tooltip and for screen readers.
-            let details: Vec<String> = [
-                core.kind.map(|k| String::from(kind_name(k))),
-                core.freq_mhz.map(|mhz| {
-                    format::fmt(
-                        "{ghz} GHz",
-                        &[("ghz", &format!("{:.2}", f64::from(mhz) / 1000.0))],
-                    )
-                }),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            let tooltip = details.join(" · ");
-            if label.tooltip_text().as_deref() != Some(tooltip.as_str()) {
-                label.set_tooltip_text((!tooltip.is_empty()).then_some(tooltip.as_str()));
-            }
-            graph.update_property(&[gtk::accessible::Property::Label(&format::fmt(
-                // e.g. "CPU 3: 12%, Performance core · 3.20 GHz"
-                "CPU {id}: {usage}, {details}",
-                &[("id", &core.id), ("usage", &usage), ("details", &tooltip)],
-            ))]);
+        for (cell, core) in self.cores.borrow().iter().zip(&cpu.cores) {
+            cell.update(core);
         }
     }
 
@@ -295,7 +287,6 @@ impl ResourcePage for CpuPage {
     }
 }
 
-/// "P" for a performance core, "E" for an efficient one.
 fn kind_name(kind: CoreKind) -> &'static str {
     match kind {
         CoreKind::Prime => "Prime core",
@@ -304,6 +295,7 @@ fn kind_name(kind: CoreKind) -> &'static str {
     }
 }
 
+/// "P" for a performance core, "E" for an efficient one, "X" for a prime one.
 fn kind_letter(kind: CoreKind) -> &'static str {
     match kind {
         CoreKind::Prime => "X",
@@ -312,67 +304,27 @@ fn kind_letter(kind: CoreKind) -> &'static str {
     }
 }
 
-/// The `CwCpuPage` template from `data/ui/stable/cpu-page.blp`.
-mod view {
-    use crate::widgets::Graph;
-    use adw::subclass::prelude::*;
-    use gtk::prelude::StaticTypeExt;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
+// The `CwCpuPage` template from `data/ui/stable/cpu-page.blp`.
+page_template!(CpuView, "CwCpuPage", "/io/github/amirmwhdi/Corewatch/ui/cpu-page.ui", {
+    sensors_group: adw::PreferencesGroup,
+    total: crate::widgets::Graph,
+    model: adw::ActionRow,
+    usage: adw::ActionRow,
+    freq: adw::ActionRow,
+    power: adw::ActionRow,
+    pressure: adw::ActionRow,
+    core_grid: gtk::FlowBox,
+});
 
-    mod imp {
-        use super::*;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/cpu-page.ui")]
-        pub struct CpuView {
-            #[template_child]
-            pub sensors_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub total: TemplateChild<Graph>,
-            #[template_child]
-            pub model: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub usage: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub freq: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub power: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub pressure: TemplateChild<adw::ActionRow>,
-            #[template_child]
-            pub core_grid: TemplateChild<gtk::FlowBox>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for CpuView {
-            const NAME: &'static str = "CwCpuPage";
-            type Type = super::CpuView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                Graph::ensure_type();
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for CpuView {}
-        impl WidgetImpl for CpuView {}
-        impl BinImpl for CpuView {}
-    }
-
-    glib::wrapper! {
-        pub struct CpuView(ObjectSubclass<imp::CpuView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl CpuView {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
+    #[test]
+    fn threads_are_the_ones_online() {
+        let alike = Topology::default();
+        assert_eq!(cores_text(8, Some(4), &alike), "4 cores, 8 threads");
+        assert_eq!(cores_text(1, Some(1), &alike), "1 core, 1 thread");
+        assert_eq!(cores_text(4, None, &alike), "4 threads");
     }
 }

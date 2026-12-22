@@ -13,13 +13,18 @@ use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Addresses change rarely; read them once every this many ticks.
+/// Addresses, and what an interface is, change rarely; read them once every
+/// this many ticks.
 pub const ADDR_EVERY: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceKind {
     Ethernet,
     WiFi,
+    /// Built on other interfaces, whose traffic it is: a bridge or bond of
+    /// network cards, a VLAN. Shown when it has an address, as on machines
+    /// that run virtual machines, where the card itself has none.
+    Stacked,
     /// Tunnels: WireGuard, OpenVPN (`tun`/`tap`), PPP.
     Vpn,
     /// Physical, but neither Ethernet nor Wi-Fi (mobile broadband, USB modems).
@@ -54,13 +59,15 @@ pub struct NetInterface {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NetworkSample {
-    /// Physical interfaces first, then tunnels; each group sorted by name.
+    /// Physical interfaces first, then those built on them, then tunnels;
+    /// each group sorted by name.
     pub interfaces: Vec<NetInterface>,
 }
 
 impl NetworkSample {
     /// Download speed of every interface together, in bytes per second.
-    /// Tunnels are left out: their traffic also passes a physical interface.
+    /// Tunnels, bridges and the like are left out: their traffic also passes
+    /// a physical interface.
     pub fn rx_bps(&self) -> u64 {
         self.sum(|i| i.rx_bps)
     }
@@ -73,24 +80,30 @@ impl NetworkSample {
     fn sum(&self, f: impl Fn(&NetInterface) -> Option<u64>) -> u64 {
         self.interfaces
             .iter()
-            .filter(|i| i.kind != InterfaceKind::Vpn)
+            .filter(|i| !matches!(i.kind, InterfaceKind::Vpn | InterfaceKind::Stacked))
             .map(|i| f(i).unwrap_or(0))
             .fold(0, u64::saturating_add)
     }
 }
 
-/// What does not change while an interface exists.
+/// What changes rarely: read every [`ADDR_EVERY`] ticks, and when the
+/// interface connects or disconnects.
 #[derive(Debug, Clone)]
-struct StaticInfo {
-    /// `None`: an interface Corewatch does not show (bridges, veth, docker).
+struct Facts {
+    /// `None`: an interface Corewatch does not show (veth, containers'
+    /// bridges, a virtual machine's end of a cable).
     kind: Option<InterfaceKind>,
+    /// Can change: many Wi-Fi networks get an address made up for them.
     mac: Option<String>,
+    connected: bool,
+    link_mbps: Option<u32>,
 }
 
 pub struct NetworkCollector {
     prev: HashMap<String, NetCounters>,
     prev_at: Instant,
-    info: HashMap<String, StaticInfo>,
+    info: HashMap<String, Facts>,
+    wifi: wifi::Reader,
     addresses: HashMap<String, Addresses>,
     /// Ticks left until the next address refresh; 0 = refresh now.
     addr_countdown: u32,
@@ -113,6 +126,7 @@ impl NetworkCollector {
             prev,
             prev_at: now,
             info: HashMap::new(),
+            wifi: wifi::Reader::default(),
             addresses: HashMap::new(),
             addr_countdown: 0,
         })
@@ -133,6 +147,7 @@ impl NetworkCollector {
             .unwrap_or_default();
 
         if self.addr_countdown == 0 {
+            self.info.clear();
             // Only the real machine has addresses; a fake root has none.
             self.addresses = if root.is_host() {
                 read_addresses()
@@ -147,11 +162,22 @@ impl NetworkCollector {
         let mut interfaces = Vec::new();
         let mut seen = HashMap::new();
         for NetDevStat { name, counters } in stats {
+            let connected = is_connected(root, &name);
             let info = self
                 .info
-                .entry(name.clone())
-                .or_insert_with(|| read_static(root, &name));
-            if let Some(kind) = info.kind {
+                .get(&name)
+                .filter(|i| i.connected == connected)
+                .cloned()
+                .unwrap_or_else(|| read_facts(root, &name, connected));
+            self.info.insert(name.clone(), info.clone());
+            let addresses = self.addresses.get(&name).cloned().unwrap_or_default();
+            // A bridge without an address only passes the card's traffic on.
+            let shown = info.kind.filter(|kind| {
+                *kind != InterfaceKind::Stacked
+                    || !root.is_host()
+                    || addresses != Addresses::default()
+            });
+            if let Some(kind) = shown {
                 let per_sec = |now: u64, before: u64| {
                     // A counter that went down (the interface was recreated)
                     // counts as no traffic for this tick.
@@ -162,20 +188,17 @@ impl NetworkCollector {
                     .get(&name)
                     .filter(|_| secs > 0.0)
                     .map(|b| (per_sec(counters.rx, b.rx), per_sec(counters.tx, b.tx)));
-                let connected = is_connected(root, &name);
                 let wifi = (connected && kind == InterfaceKind::WiFi && root.is_host())
                     .then(|| {
                         let index = root.read_sys(&format!("class/net/{name}/ifindex")).ok()?;
-                        wifi::read(index.trim().parse().ok()?)
+                        self.wifi.read(index.trim().parse().ok()?)
                     })
                     .flatten();
                 interfaces.push(NetInterface {
                     kind,
                     mac: info.mac.clone(),
                     connected,
-                    link_mbps: (connected && kind == InterfaceKind::Ethernet)
-                        .then(|| read_link_mbps(root, &name))
-                        .flatten(),
+                    link_mbps: info.link_mbps,
                     signal: wifi
                         .as_ref()
                         .and_then(|w| w.signal_dbm)
@@ -186,15 +209,18 @@ impl NetworkCollector {
                     tx_bps: rates.map(|r| r.1),
                     rx_total: counters.rx,
                     tx_total: counters.tx,
-                    addresses: self.addresses.get(&name).cloned().unwrap_or_default(),
+                    addresses,
                     name: name.clone(),
                 });
             }
             seen.insert(name, counters);
         }
-        interfaces.sort_by(|a, b| {
-            (a.kind == InterfaceKind::Vpn, &a.name).cmp(&(b.kind == InterfaceKind::Vpn, &b.name))
-        });
+        let group = |i: &NetInterface| match i.kind {
+            InterfaceKind::Vpn => 2,
+            InterfaceKind::Stacked => 1,
+            _ => 0,
+        };
+        interfaces.sort_by(|a, b| (group(a), &a.name).cmp(&(group(b), &b.name)));
 
         // Forget removed interfaces, so a new one reusing the name is read afresh.
         self.info.retain(|name, _| seen.contains_key(name));
@@ -221,15 +247,44 @@ const ARPHRD_ETHER: u32 = 1;
 const ARPHRD_PPP: u32 = 512;
 const ARPHRD_NONE: u32 = 65534;
 
-fn read_static(root: &SysRoot, name: &str) -> StaticInfo {
+/// `IFF_TAP` in `tun_flags`: carries Ethernet frames, not IP packets.
+const IFF_TAP: u32 = 0x0002;
+
+fn is_virtual(root: &SysRoot, name: &str) -> bool {
+    root.sys_path(&format!("devices/virtual/net/{name}"))
+        .exists()
+}
+
+/// Whether an interface is built on a network card, directly or through
+/// another one (a bridge over a bond): its `lower_<name>` links say on what.
+fn on_a_card(root: &SysRoot, name: &str, depth: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.sys_path(&format!("class/net/{name}"))) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let file = e.file_name();
+        let file = file.to_string_lossy();
+        file.strip_prefix("lower_").is_some_and(|lower| {
+            !is_virtual(root, lower) || (depth > 0 && on_a_card(root, lower, depth - 1))
+        })
+    })
+}
+
+fn read_facts(root: &SysRoot, name: &str, connected: bool) -> Facts {
     let dir = format!("class/net/{name}");
     let arp_type = root
         .read_sys(&format!("{dir}/type"))
         .ok()
         .and_then(|t| t.trim().parse::<u32>().ok());
-    let virtual_ = root
-        .sys_path(&format!("devices/virtual/net/{name}"))
-        .exists();
+    let virtual_ = is_virtual(root, name);
+    let tun_flags = root
+        .read_sys(&format!("{dir}/tun_flags"))
+        .ok()
+        .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok());
+    // A virtual machine's network card is a TAP device plugged into a
+    // bridge; a VPN's stands alone.
+    let machines_card = tun_flags.is_some_and(|f| f & IFF_TAP != 0)
+        && (name.starts_with("vnet") || root.sys_path(&format!("{dir}/master")).exists());
     // TUN/TAP devices (OpenVPN, ZeroTier's zt*, Nebula, Tailscale) have
     // tun_flags, whatever their name; WireGuard and PPP go by name.
     let tunnel_name = [
@@ -244,9 +299,9 @@ fn read_static(root: &SysRoot, name: &str) -> StaticInfo {
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
-        || root.sys_path(&format!("{dir}/tun_flags")).exists();
+        || tun_flags.is_some();
 
-    let kind = if name == "lo" {
+    let kind = if name == "lo" || machines_card {
         None
     } else if !virtual_ {
         Some(
@@ -262,8 +317,10 @@ fn read_static(root: &SysRoot, name: &str) -> StaticInfo {
         )
     } else if tunnel_name || matches!(arp_type, Some(ARPHRD_NONE | ARPHRD_PPP)) {
         Some(InterfaceKind::Vpn)
+    } else if on_a_card(root, name, 3) {
+        Some(InterfaceKind::Stacked)
     } else {
-        None // bridges, veth pairs, docker0, dummy
+        None // containers' bridges (docker0), veth pairs, dummy
     };
 
     let mac = root
@@ -271,7 +328,15 @@ fn read_static(root: &SysRoot, name: &str) -> StaticInfo {
         .ok()
         .map(|a| a.trim().to_owned())
         .filter(|a| !a.is_empty() && a != "00:00:00:00:00:00" && kind != Some(InterfaceKind::Vpn));
-    StaticInfo { kind, mac }
+    Facts {
+        kind,
+        mac,
+        connected,
+        // Some USB adapters take a moment to answer.
+        link_mbps: (connected && kind == Some(InterfaceKind::Ethernet))
+            .then(|| read_link_mbps(root, name))
+            .flatten(),
+    }
 }
 
 /// `operstate` is `up` for a working link and `unknown` for most tunnels.

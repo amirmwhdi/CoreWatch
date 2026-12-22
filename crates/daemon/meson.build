@@ -44,3 +44,8 @@ install_data(
   rename: 'corewatch.conf',
   install_dir: prefix / 'lib' / 'sysusers.d',
 )
+
+meson.add_install_script(
+  find_program('../../scripts/post-install.sh'),
+  prefix / 'lib' / 'sysusers.d' / 'corewatch.conf',
+)

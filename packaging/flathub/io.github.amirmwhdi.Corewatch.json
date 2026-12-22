@@ -54,6 +54,7 @@
     {
       "name": "corewatch",
       "buildsystem": "meson",
+      "config-opts": ["-Ddaemon=false"],
       "sources": [
         {
           "type": "git",

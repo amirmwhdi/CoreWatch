@@ -3,7 +3,7 @@
 
 use super::{Module, ResourcePage};
 use crate::format;
-use crate::widgets::{Graph, SensorGroup};
+use crate::widgets::{set_label, set_subtitle, text_row, Graph, Scale, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::network::{InterfaceKind, NetInterface, NetworkCollector};
@@ -24,11 +24,16 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
 };
 
-/// The graph never zooms in further than this, so an idle link does not
-/// look busy: 16 KiB/s.
-pub const GRAPH_FLOOR: f32 = 16.0 * 1024.0;
+/// How network graphs scale: to a round speed, but no further in than
+/// 16 KiB/s, so an idle link does not look busy.
+pub const SCALE: Scale = Scale {
+    floor: 16.0 * 1024.0,
+    round: format::net_scale,
+    text: |top| format::net_speed(top as u64),
+};
 
 struct NetworkPage {
     sensors: SensorGroup,
@@ -38,8 +43,9 @@ struct NetworkPage {
     /// Widgets per interface, keyed by kernel name; kept while the interface
     /// exists so its graph keeps its history.
     blocks: RefCell<BTreeMap<String, InterfaceBlock>>,
-    /// Interface names in display order, to notice when the set changes.
-    order: RefCell<Vec<String>>,
+    /// Interface names in display order, to notice when the set changes;
+    /// `None` before the first sample.
+    order: RefCell<Option<Vec<String>>>,
 }
 
 impl NetworkPage {
@@ -63,7 +69,10 @@ impl NetworkPage {
     fn sync(&self, interfaces: &[NetInterface]) {
         let mut blocks = self.blocks.borrow_mut();
         let mut order = self.order.borrow_mut();
-        if !order.iter().eq(interfaces.iter().map(|i| &i.name)) {
+        let same = order
+            .as_ref()
+            .is_some_and(|names| names.iter().eq(interfaces.iter().map(|i| &i.name)));
+        if !same {
             blocks.retain(|name, block| {
                 let keep = interfaces.iter().any(|i| &i.name == name);
                 if !keep {
@@ -81,13 +90,8 @@ impl NetworkPage {
                 }
                 self.interfaces_box.append(&block.container);
             }
-            *order = interfaces.iter().map(|i| i.name.clone()).collect();
+            *order = Some(interfaces.iter().map(|i| i.name.clone()).collect());
             self.no_interfaces.set_visible(interfaces.is_empty());
-        }
-        for interface in interfaces {
-            if let Some(block) = blocks.get(&interface.name) {
-                block.update(interface);
-            }
         }
     }
 }
@@ -109,10 +113,29 @@ impl ResourcePage for NetworkPage {
         self.root.clone()
     }
 
+    fn record(&self, snapshot: &Snapshot) {
+        let Some(network) = &snapshot.network else {
+            return;
+        };
+        self.sync(&network.interfaces);
+        let blocks = self.blocks.borrow();
+        for i in &network.interfaces {
+            if let (Some(block), Some(rx), Some(tx)) = (blocks.get(&i.name), i.rx_bps, i.tx_bps) {
+                block.graph.push_pair(rx as f32, tx as f32);
+            }
+        }
+    }
+
     fn update(&self, snapshot: &Snapshot) {
         self.sensors.update(snapshot.sensors.as_ref());
-        if let Some(network) = &snapshot.network {
-            self.sync(&network.interfaces);
+        let Some(network) = &snapshot.network else {
+            return;
+        };
+        let blocks = self.blocks.borrow();
+        for interface in &network.interfaces {
+            if let Some(block) = blocks.get(&interface.name) {
+                block.update(interface);
+            }
         }
     }
 
@@ -140,6 +163,8 @@ struct InterfaceBlock {
     ipv4: adw::ActionRow,
     ipv6: adw::ActionRow,
     wifi: adw::ActionRow,
+    /// The hardware address, which Wi-Fi may change with each connection.
+    mac: adw::ActionRow,
 }
 
 impl InterfaceBlock {
@@ -155,18 +180,18 @@ impl InterfaceBlock {
             .css_classes(["dim-label", "caption"])
             .build();
 
-        let graph = Graph::new_autoscale(100, GRAPH_FLOOR);
+        let graph = Graph::new_autoscale(100, SCALE);
+        graph.show_captions();
         graph.update_property(&[gtk::accessible::Property::Label(&format::fmt(
             "Traffic of {name}",
             &[("name", &interface.name)],
         ))]);
 
         let row = |title: &str| {
-            adw::ActionRow::builder()
-                .title(title)
-                .subtitle("…")
-                .subtitle_selectable(true)
-                .build()
+            let row = text_row(title);
+            row.set_subtitle("…");
+            row.set_subtitle_selectable(true);
+            row
         };
         let (download, upload) = (row("Download"), row("Upload"));
         download.add_prefix(&legend_dot("primary"));
@@ -180,11 +205,8 @@ impl InterfaceBlock {
         rows.add(&wifi);
         rows.add(&ipv4);
         rows.add(&ipv6);
-        if let Some(mac) = &interface.mac {
-            let hardware = row("Hardware address");
-            hardware.set_subtitle(mac);
-            rows.add(&hardware);
-        }
+        let mac = row("Hardware address");
+        rows.add(&mac);
 
         let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
         header.append(&title);
@@ -204,28 +226,23 @@ impl InterfaceBlock {
             ipv4,
             ipv6,
             wifi,
+            mac,
         }
     }
 
     fn update(&self, interface: &NetInterface) {
         if let (Some(rx), Some(tx)) = (interface.rx_bps, interface.tx_bps) {
-            self.graph.push_pair(rx as f32, tx as f32);
+            self.graph.describe(&format!(
+                "Download {}, upload {}",
+                format::net_speed(rx),
+                format::net_speed(tx)
+            ));
         }
-        self.description.set_label(&details(interface));
-        self.download.set_subtitle(&transfer(
-            interface.rx_bps,
-            &format::fmt(
-                "{total} received",
-                &[("total", &format::size(interface.rx_total))],
-            ),
-        ));
-        self.upload.set_subtitle(&transfer(
-            interface.tx_bps,
-            &format::fmt(
-                "{total} sent",
-                &[("total", &format::size(interface.tx_total))],
-            ),
-        ));
+        set_label(&self.description, &details(interface));
+        let received = format!("{} received", format::size(interface.rx_total));
+        set_subtitle(&self.download, &transfer(interface.rx_bps, &received));
+        let sent = format!("{} sent", format::size(interface.tx_total));
+        set_subtitle(&self.upload, &transfer(interface.tx_bps, &sent));
 
         let join = |ips: Vec<String>| ips.join("\n");
         let v4 = join(
@@ -247,6 +264,7 @@ impl InterfaceBlock {
         set_optional(&self.ipv4, &v4);
         set_optional(&self.ipv6, &v6);
         set_optional(&self.wifi, &wifi_text(interface));
+        set_optional(&self.mac, interface.mac.as_deref().unwrap_or_default());
     }
 }
 
@@ -277,9 +295,7 @@ fn wifi_text(interface: &NetInterface) -> String {
 /// Set a row's text only when it changed, and hide the row when empty.
 fn set_optional(row: &adw::ActionRow, text: &str) {
     row.set_visible(!text.is_empty());
-    if row.subtitle().as_deref() != Some(text) {
-        row.set_subtitle(text);
-    }
+    set_subtitle(row, text);
 }
 
 /// "wlp2s0 · Signal 80%", "enp3s0 · 1 Gb/s", "eth0 · Disconnected".
@@ -327,6 +343,7 @@ fn kind_label(kind: InterfaceKind) -> String {
     match kind {
         InterfaceKind::Ethernet => String::from("Ethernet"),
         InterfaceKind::WiFi => String::from("Wi-Fi"),
+        InterfaceKind::Stacked => String::from("Bridge, bond or VLAN"),
         InterfaceKind::Vpn => String::from("VPN"),
         InterfaceKind::Other => String::from("Network"),
     }
@@ -342,54 +359,9 @@ pub fn legend_dot(series: &str) -> gtk::Widget {
         .upcast()
 }
 
-/// The `CwNetworkPage` template from `data/ui/stable/network-page.blp`.
-mod view {
-    use adw::subclass::prelude::*;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
-
-    mod imp {
-        use super::*;
-
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/network-page.ui")]
-        pub struct NetworkView {
-            #[template_child]
-            pub sensors_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub interfaces_box: TemplateChild<gtk::Box>,
-            #[template_child]
-            pub no_interfaces: TemplateChild<adw::StatusPage>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for NetworkView {
-            const NAME: &'static str = "CwNetworkPage";
-            type Type = super::NetworkView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for NetworkView {}
-        impl WidgetImpl for NetworkView {}
-        impl BinImpl for NetworkView {}
-    }
-
-    glib::wrapper! {
-        pub struct NetworkView(ObjectSubclass<imp::NetworkView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl NetworkView {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
-    }
-}
+// The `CwNetworkPage` template from `data/ui/stable/network-page.blp`.
+page_template!(NetworkView, "CwNetworkPage", "/io/github/amirmwhdi/Corewatch/ui/network-page.ui", {
+    sensors_group: adw::PreferencesGroup,
+    interfaces_box: gtk::Box,
+    no_interfaces: adw::StatusPage,
+});

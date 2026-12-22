@@ -6,11 +6,15 @@
 //! service now and with every boot. The collectors connect to it by
 //! themselves within a few seconds, so nothing restarts.
 
+use crate::toast;
 use adw::prelude::*;
 use corewatch_core::helper::{self, Availability};
 use gtk::{gio, glib};
 use std::ffi::OsStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a started service may take to open its socket.
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// Show the service's state in `row` and let `button` change it.
 pub fn attach(
@@ -18,77 +22,129 @@ pub fn attach(
     row: &adw::ActionRow,
     button: &gtk::Button,
 ) {
-    show(row, button, helper::availability());
-    let dialog = dialog.clone().upcast::<adw::PreferencesDialog>();
-    let row = row.clone();
-    button.connect_clicked(move |button| {
-        let before = helper::availability();
-        let verb = match before {
-            Availability::Stopped => "enable",
-            Availability::Outdated => "restart",
-            Availability::Running | Availability::Denied => "disable",
-            _ => return,
-        };
-        button.set_sensitive(false);
-        row.set_subtitle("Waiting for an administrator's password…");
-        let (dialog, row, button) = (dialog.clone(), row.clone(), button.clone());
-        glib::spawn_future_local(async move {
-            if let Err(message) = systemctl(verb).await {
-                dialog.add_toast(adw::Toast::new(&message));
-            }
-            // The service takes a moment to open its socket.
-            let mut now = helper::availability();
-            for _ in 0..15 {
-                if now != before {
-                    break;
-                }
-                glib::timeout_future(Duration::from_millis(200)).await;
-                now = helper::availability();
-            }
-            show(&row, &button, now);
-        });
-    });
+    // Until the service has answered.
+    button.set_sensitive(false);
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        row,
+        #[weak]
+        button,
+        async move { show(&row, &button, availability().await) }
+    ));
+    button.connect_clicked(glib::clone!(
+        #[weak(rename_to = dialog)]
+        dialog.upcast_ref::<adw::PreferencesDialog>(),
+        #[weak]
+        row,
+        move |button| {
+            button.set_sensitive(false);
+            glib::spawn_future_local(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak]
+                row,
+                #[weak]
+                button,
+                async move { change(&dialog, &row, &button).await }
+            ));
+        }
+    ));
+}
+
+/// The service's state. Asking it waits for its answer, up to a second when
+/// it is stuck: not on the main thread.
+async fn availability() -> Availability {
+    gio::spawn_blocking(helper::availability)
+        .await
+        .unwrap_or(Availability::NotInstalled)
+}
+
+/// Turn the service on, off, or restart it, whichever its state calls for.
+async fn change(dialog: &adw::PreferencesDialog, row: &adw::ActionRow, button: &gtk::Button) {
+    let before = availability().await;
+    let verb = match before {
+        Availability::Stopped => "enable",
+        Availability::Outdated => "restart",
+        Availability::Running | Availability::Denied => "disable",
+        other => return show(row, button, other),
+    };
+    row.set_subtitle("Waiting for an administrator's password…");
+    let outcome = systemctl(verb).await;
+    if let Outcome::Failed(message) = &outcome {
+        dialog.add_toast(toast::plain(message));
+    }
+    let mut now = availability().await;
+    if matches!(outcome, Outcome::Done) {
+        // The service takes a moment to open its socket.
+        let started = Instant::now();
+        while now == before && started.elapsed() < SETTLE {
+            glib::timeout_future(Duration::from_millis(200)).await;
+            now = availability().await;
+        }
+    }
+    show(row, button, now);
+}
+
+/// What came of asking for a change.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// The user closed the password dialog: nothing to say.
+    Cancelled,
+    /// With a message for the user.
+    Failed(String),
 }
 
 /// `pkexec systemctl <verb> --now corewatch-daemon.service` (`restart`
-/// without `--now`). `Err` with a message for the user, unless they only
-/// closed the password dialog.
-async fn systemctl(verb: &str) -> Result<(), String> {
+/// without `--now`).
+async fn systemctl(verb: &str) -> Outcome {
+    let failed = |message: &str| Outcome::Failed(message.to_owned());
     let Some(pkexec) = glib::find_program_in_path("pkexec") else {
-        return Err(String::from(
-            "pkexec was not found: install polkit to turn the service on",
-        ));
+        return failed("pkexec was not found: install polkit to turn the service on");
     };
     let Some(systemctl) = glib::find_program_in_path("systemctl") else {
-        return Err(String::from(
-            "systemctl was not found: this system does not use systemd",
-        ));
+        return failed("systemctl was not found: this system does not use systemd");
     };
     let mut argv: Vec<&OsStr> = vec![pkexec.as_os_str(), systemctl.as_os_str(), OsStr::new(verb)];
     if verb != "restart" {
         argv.push(OsStr::new("--now"));
     }
     argv.push(OsStr::new(helper::UNIT));
-    let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDERR_PIPE)
-        .map_err(|e| e.to_string())?;
-    let (_, stderr) = process
-        .communicate_utf8_future(None)
-        .await
-        .map_err(|e| e.to_string())?;
-    match process.exit_status() {
-        0 => Ok(()),
-        // The password dialog was closed, or the password was wrong
-        // three times: nothing to say.
-        126 | 127 => Ok(()),
-        code => {
-            let detail = stderr.as_deref().map(str::trim).unwrap_or_default();
-            tracing::warn!("systemctl {verb} {}: exit {code}: {detail}", helper::UNIT);
-            Err(if detail.is_empty() {
-                format!("Could not {verb} the system service")
-            } else {
-                format!("Could not {verb} the system service: {detail}")
-            })
-        }
+    let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDERR_PIPE) {
+        Ok(process) => process,
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    let stderr = match process.communicate_utf8_future(None).await {
+        Ok((_, stderr)) => stderr.map(String::from).unwrap_or_default(),
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    // A signal leaves no exit status.
+    let code = process.has_exited().then(|| process.exit_status());
+    let outcome = outcome(verb, code, stderr.trim());
+    if let Outcome::Failed(_) = outcome {
+        tracing::warn!(
+            verb,
+            ?code,
+            stderr = stderr.trim(),
+            "the service did not change"
+        );
+    }
+    outcome
+}
+
+/// What pkexec's exit status (pkexec(1)) and error text mean.
+fn outcome(verb: &str, code: Option<i32>, stderr: &str) -> Outcome {
+    match code {
+        Some(0) => Outcome::Done,
+        Some(126) => Outcome::Cancelled,
+        // Not authorized, or nobody to ask: a desktop without a polkit
+        // agent shows no password dialog at all.
+        Some(127) => Outcome::Failed(String::from(
+            "Not authorized. If no password dialog appeared, this desktop runs no polkit \
+             authentication agent",
+        )),
+        _ if stderr.is_empty() => Outcome::Failed(format!("Could not {verb} the system service")),
+        _ => Outcome::Failed(format!("Could not {verb} the system service: {stderr}")),
     }
 }
 
@@ -149,5 +205,24 @@ fn show(row: &adw::ActionRow, button: &gtk::Button, state: Availability) {
         button.add_css_class("suggested-action");
     } else {
         button.remove_css_class("suggested-action");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_closed_password_dialog_goes_without_a_word() {
+        assert_eq!(outcome("enable", Some(0), ""), Outcome::Done);
+        assert_eq!(outcome("enable", Some(126), "x"), Outcome::Cancelled);
+        let text = |code, stderr| match outcome("enable", code, stderr) {
+            Outcome::Failed(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert!(text(Some(127), "").contains("polkit"));
+        assert_eq!(text(Some(1), ""), "Could not enable the system service");
+        assert!(text(Some(5), "Unit not found").ends_with("Unit not found"));
+        assert!(!text(None, "").is_empty());
     }
 }

@@ -7,8 +7,10 @@
 //! and `dram`. Power is the energy used between two reads. The counters
 //! wrap at `max_energy_range_uj`.
 //!
-//! Since Linux 5.10 only root can read `energy_uj` (a side channel), so
-//! without root the counters come through the system service.
+//! Since Linux 5.10 only root can read `energy_uj`: read thousands of times a
+//! second, it gives away what other programs compute (CVE-2020-8694). Without
+//! root the counters come through the system service, which reads them only
+//! a few times a second, whoever asks and however often.
 
 use super::Helper;
 use crate::stamp::Stamp;
@@ -56,6 +58,14 @@ impl Zone {
             range_uj,
         })
     }
+}
+
+/// The zones as the service gives them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub zones: Vec<Zone>,
+    /// How long before the answer they were read.
+    pub age: Duration,
 }
 
 /// Every zone under `root`. [`io::ErrorKind::PermissionDenied`] when there
@@ -110,10 +120,17 @@ pub fn read_zones(root: &SysRoot) -> io::Result<Vec<Zone>> {
 /// taken as one the processor does not keep.
 const STUCK_AFTER: Duration = Duration::from_secs(20);
 
+/// Readings closer together than this give no power of their own: the time
+/// between them is not known well enough.
+const CLOSEST: Duration = Duration::from_millis(100);
+
 /// Power from energy, zone by zone.
 #[derive(Default)]
 pub struct Meter {
     last: HashMap<String, (u64, Stamp)>,
+    /// Each zone's last known power, for a reading too close to the one
+    /// before (the service gave the same one again).
+    watts: HashMap<String, f32>,
     /// Each zone's first reading and how long it has been watched since,
     /// until its counter moves: one that has not moved is not believed.
     unmoved: HashMap<String, (u64, Duration)>,
@@ -131,6 +148,18 @@ impl Meter {
     pub fn update(&mut self, zones: &[Zone], now: Stamp) -> HashMap<String, f32> {
         let mut watts = HashMap::new();
         for zone in zones {
+            // The same reading again, or nearly: the power has not changed.
+            let again = self
+                .last
+                .get(&zone.id)
+                .and_then(|(_, then)| now.since(then))
+                .is_some_and(|d| d < CLOSEST);
+            if again {
+                if let Some(w) = self.watts.get(&zone.id) {
+                    watts.insert(zone.id.clone(), *w);
+                }
+                continue;
+            }
             // A counter that has not moved since it was first read: no
             // power from it yet, and after a while none at all.
             if let Some(&(first_uj, waited)) = self.unmoved.get(&zone.id) {
@@ -173,7 +202,7 @@ impl Meter {
                 zone.range_uj.saturating_sub(then_uj) + zone.energy_uj
             };
             let w = used as f64 / 1e6 / secs;
-            if secs > 0.1 && w <= 5_000.0 {
+            if w <= 5_000.0 {
                 watts.insert(zone.id.clone(), w as f32);
             }
         }
@@ -181,6 +210,7 @@ impl Meter {
         self.unmoved
             .retain(|id, _| zones.iter().any(|z| &z.id == id));
         self.stuck.retain(|id| zones.iter().any(|z| &z.id == id));
+        self.watts.clone_from(&watts);
         watts
     }
 }
@@ -246,10 +276,8 @@ impl Power {
 impl Reader {
     /// The service is asked only for the real machine outside Flatpak.
     pub fn new(root: &SysRoot) -> Self {
-        let helper = (root.is_host()
-            && crate::process::current_uid() != 0
-            && !std::path::Path::new("/.flatpak-info").exists())
-        .then(Helper::new);
+        let helper = (root.is_host() && crate::process::current_uid() != 0 && !crate::in_flatpak())
+            .then(Helper::new);
         Self {
             meter: Meter::default(),
             helper,
@@ -287,7 +315,7 @@ impl Reader {
     }
 
     /// The zones through the service; `Err` when it is away.
-    fn zones_from_service(&mut self) -> Result<Vec<Zone>, NeedsRoot> {
+    fn zones_from_service(&mut self) -> Result<Reading, NeedsRoot> {
         self.helper.as_mut().and_then(Helper::rapl).ok_or(NeedsRoot)
     }
 
@@ -296,17 +324,22 @@ impl Reader {
         if self.none {
             return Ok(Power::default());
         }
-        let zones = match read_zones(root) {
+        let direct = |zones| Reading {
+            zones,
+            age: Duration::ZERO,
+        };
+        let reading = match read_zones(root) {
             Ok(_) if self.denied => self.zones_from_service()?,
             Ok(zones) if zones.is_empty() => {
                 self.none = true;
                 return Ok(Power::default());
             }
-            Ok(zones) => zones,
+            Ok(zones) => direct(zones),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => self.zones_from_service()?,
             Err(_) => return Ok(Power::default()),
         };
-        let watts = self.meter.update(&zones, Stamp::now());
+        let zones = reading.zones;
+        let watts = self.meter.update(&zones, Stamp::now().minus(reading.age));
         let stuck = zones
             .iter()
             .filter(|z| self.meter.stuck.contains(&z.id))
@@ -356,6 +389,21 @@ mod tests {
         meter.update(&[zone("intel-rapl:0", "package-0", 999_000_000)], t0);
         let w = meter.update(&[zone("intel-rapl:0", "package-0", 4_000_000)], t1);
         assert!((w["intel-rapl:0"] - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_same_reading_twice_keeps_the_power() {
+        let mut meter = Meter::default();
+        let t0 = Stamp::now();
+        let package = |uj| [zone("intel-rapl:0", "package-0", uj)];
+        meter.update(&package(10_000_000), t0);
+        let t1 = t0.plus(Duration::from_secs(1));
+        meter.update(&package(25_000_000), t1);
+        let w = meter.update(&package(25_000_000), t1.plus(Duration::from_millis(1)));
+        assert!((w["intel-rapl:0"] - 15.0).abs() < 0.01);
+        // The next real one is measured from the last real one.
+        let w = meter.update(&package(35_000_000), t1.plus(Duration::from_secs(1)));
+        assert!((w["intel-rapl:0"] - 10.0).abs() < 0.01);
     }
 
     #[test]

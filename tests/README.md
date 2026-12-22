@@ -1,8 +1,9 @@
 # Testing Corewatch
 
 The tests run on GitHub, in the CI workflow (`.github/workflows/ci.yml`),
-on every push and pull request. Releases are built there too, by the
-Release workflow (`.github/workflows/release.yml`; see the main README).
+on every pull request, every push to `main` and once a week. The Release
+workflow (`.github/workflows/release.yml`; see the main README) runs it too,
+and publishes nothing unless it passes.
 Testing on real hardware, with copies of real machines' files, is in
 [`HARDWARE.md`](HARDWARE.md).
 
@@ -11,6 +12,10 @@ Testing on real hardware, with copies of real machines' files, is in
 | Job | What |
 | --- | --- |
 | Ubuntu 24.04 (floor), Debian 13, Fedora, Arch | every file names the same version (`scripts/version.sh check`), `cargo fmt --check`, Clippy with warnings as errors, `cargo test` under a virtual display (so the template test builds the real window), the desktop entry and metainfo, and a release build. Ubuntu 24.04 has the oldest GTK (4.14) and libadwaita (1.5) Corewatch supports, Arch the newest |
+| Oldest Rust | everything builds with the `rust-version` in `Cargo.toml` |
+| ARM (aarch64) | the tests of the data collection and the service |
+| Dependencies | no crate has a known vulnerability or a license that does not fit (`deny.toml`), and each brings its license text for the packages |
+| Shell scripts | ShellCheck |
 | System service (systemd) | the service installed as the packages install it, on a machine booted with systemd: it runs as its own user with only its two capabilities, reads another user's process, answers every request, and refuses a user outside the administrator groups |
 | Flatpak (GNOME 49) | `packaging/flatpak/cargo-sources.json` lists exactly the crates in `Cargo.lock`, and the Flatpak builds |
 

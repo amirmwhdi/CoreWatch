@@ -65,6 +65,14 @@ template $CwMemoryPage: Adw.Bin {
             visible: false;
           }
 
+          // Only while zswap holds pages.
+          Adw.ActionRow zswap {
+            title: "Compressed before swapping (zswap)";
+            subtitle: "…";
+            subtitle-selectable: true;
+            visible: false;
+          }
+
           // Hidden on kernels without pressure information.
           Adw.ActionRow pressure {
             title: "Pressure";

@@ -1,20 +1,32 @@
 name: CI
 
-# Every push and pull request: the checks and tests on the oldest and the
-# newest GTK and libadwaita Corewatch supports, the system service under a
-# real systemd, and the Flatpak.
+# Every pull request and every push to main: the checks and tests on the
+# oldest and the newest GTK and libadwaita Corewatch supports and on the
+# oldest Rust, the system service under a real systemd, the dependencies, and
+# the Flatpak. The Release workflow runs it too and publishes nothing unless
+# it passes.
+#
+# Actions are named by commit, with the version beside it: a tag can be moved
+# to other code. Dependabot proposes the updates.
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
+  schedule:
+    # A new security advisory or GTK shows without a push.
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Every commit on main keeps its result; a pull request's old ones do not
+  # matter.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,12 +74,13 @@ jobs:
     steps:
       - name: System packages
         run: ${{ matrix.deps }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # gtk-rs needs a newer Rust than most distributions ship.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.image }}
       - name: Versions agree
@@ -86,6 +99,59 @@ jobs:
       - name: Release build
         run: cargo build --locked --workspace --release
 
+  msrv:
+    name: Oldest Rust (Cargo.toml's rust-version)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: System packages
+        run: >-
+          apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+          ca-certificates curl git build-essential pkg-config
+          libgtk-4-dev libadwaita-1-dev blueprint-compiler
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Which one
+        id: rust
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: It builds
+        run: cargo check --locked --workspace
+
+  arm:
+    name: ARM (aarch64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The part that differs by processor needs no GTK.
+      - name: Test the data collection and the service
+        run: cargo test --locked -p corewatch-core -p corewatch-daemon
+
+  dependencies:
+    name: Dependencies (advisories, licenses)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Every crate brings its license text
+        run: scripts/third-party-licenses.py Cargo.toml /tmp/THIRD-PARTY-LICENSES
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: shellcheck scripts/*.sh packaging/debian/postinst
+
   service:
     name: System service (systemd)
     # The runner itself boots with systemd: the service is installed as the
@@ -93,11 +159,13 @@ jobs:
     # whom it answers.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build the service
-        run: cargo build -p corewatch-daemon
+        run: cargo build --locked -p corewatch-daemon
       - name: Install it
         run: |
           sudo cp target/debug/corewatch-daemon /usr/libexec/corewatch-daemon
@@ -142,7 +210,7 @@ jobs:
           assert any(l.startswith("X /") for l in lines), lines
           assert any(l.startswith("I ") for l in lines), lines
           # Memory modules and containers' traffic: answered, never refused.
-          for request in ("d", "n", "r", "f"):
+          for request in ("d", "n", "r", "f", "g 1", "o 1"):
               lines = ask(request)
               assert not any(l.startswith("X ") for l in lines), (request, lines)
           EOF
@@ -159,19 +227,21 @@ jobs:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
       options: --privileged
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: cargo-sources.json matches Cargo.lock
         run: |
           pip install --quiet aiohttp tomlkit 2>/dev/null ||
             pip install --quiet --break-system-packages aiohttp tomlkit
+          # One commit of it, not whatever is there today.
+          commit=9d86d336a39b9af38b86f114b6ce5820fe260f91
           curl -sSfL -o /tmp/fcg.py \
-            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$commit/cargo/flatpak-cargo-generator.py"
           python3 /tmp/fcg.py Cargo.lock -o /tmp/cargo-sources.json
           if ! diff -u packaging/flatpak/cargo-sources.json /tmp/cargo-sources.json; then
             echo "::error::cargo-sources.json is out of date: regenerate it (packaging/flatpak/README.md)"
             exit 1
           fi
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
         with:
           bundle: corewatch.flatpak
           manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json

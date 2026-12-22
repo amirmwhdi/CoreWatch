@@ -6,9 +6,11 @@
 //!    `OUT_DIR/corewatch.gresource`, which `main.rs` embeds with
 //!    `gio::resources_register_include!`.
 //!
-//! 3. The last commit (hash, subject, body) goes to `OUT_DIR/commit.txt` for
-//!    the "What's New" section of the About dialog: from `git` in a checkout,
-//!    otherwise from `data/commit.txt`, which `git archive` fills in.
+//! 3. The last commit's hash goes to `OUT_DIR/commit.txt` for the About
+//!    dialog: from `git` in a checkout, otherwise from `data/commit.txt`,
+//!    which `git archive` fills in.
+//! 4. The newest release in the metainfo goes to `OUT_DIR/release-*.txt` for
+//!    the About dialog's "What's New".
 //!
 //! The binary therefore needs no data files at run time, and a plain
 //! `cargo build` produces a complete program.
@@ -43,6 +45,10 @@ fn main() {
     compile_blueprints(&out.join("ui"), &stable, &blueprints);
 
     write_commit(&manifest.join("../.."), &data, &out);
+    write_release(
+        &data.join("io.github.amirmwhdi.Corewatch.metainfo.xml"),
+        &out,
+    );
 
     glib_build_tools::compile_resources(
         &[out.as_path(), data.as_path()],
@@ -53,8 +59,36 @@ fn main() {
     );
 }
 
-/// Write `hash\nsubject\n\nbody` of the last commit, or an empty file when
-/// it is not known (a plain source copy without `.git`).
+/// Write the version and the notes of the newest release in the metainfo:
+/// the text between `<description>` and `</description>` of the first
+/// `<release>`, whose markup (`<p>`, `<ul>`, `<li>`) is what the About dialog
+/// takes too.
+fn write_release(metainfo: &Path, out: &Path) {
+    println!("cargo:rerun-if-changed={}", metainfo.display());
+    let text = std::fs::read_to_string(metainfo)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", metainfo.display()));
+    let between = |text: &str, start: &str, end: &str| -> String {
+        text.split_once(start)
+            .and_then(|(_, rest)| rest.split_once(end))
+            .map(|(inner, _)| inner.to_owned())
+            .unwrap_or_else(|| panic!("no {start}…{end} in {}", metainfo.display()))
+    };
+    let release = between(&text, "<release ", "</release>");
+    let version = between(&release, "version=\"", "\"");
+    let notes: String = between(&release, "<description>", "</description>")
+        .lines()
+        .map(str::trim)
+        .collect();
+    for (file, text) in [
+        ("release-version.txt", version),
+        ("release-notes.txt", notes),
+    ] {
+        std::fs::write(out.join(file), text).unwrap_or_else(|e| panic!("cannot write {file}: {e}"));
+    }
+}
+
+/// Write the hash of the last commit, or an empty file when it is not
+/// known (a plain source copy without `.git`).
 fn write_commit(repo: &Path, data: &Path, out: &Path) {
     // Rebuild after every commit; a missing path would rerun every build.
     for file in [".git/HEAD", ".git/logs/HEAD"] {
@@ -74,7 +108,7 @@ fn write_commit(repo: &Path, data: &Path, out: &Path) {
         Command::new("git")
             .arg("-C")
             .arg(repo)
-            .args(["log", "-1", "--format=%H%n%s%n%n%b"])
+            .args(["log", "-1", "--format=%H"])
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -86,7 +120,9 @@ fn write_commit(repo: &Path, data: &Path, out: &Path) {
         // Not filled in: a copy that did not come from git archive.
         .filter(|t| !t.starts_with("$Format"))
         .unwrap_or_default();
-    std::fs::write(out.join("commit.txt"), text.trim_end())
+    // data/commit.txt goes on with the commit's message.
+    let hash = text.lines().next().unwrap_or_default().trim();
+    std::fs::write(out.join("commit.txt"), hash)
         .unwrap_or_else(|e| panic!("cannot write commit.txt: {e}"));
 }
 

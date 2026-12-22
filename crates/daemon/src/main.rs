@@ -1,6 +1,7 @@
 //! `corewatch-daemon`: Corewatch's system service.
 //!
-//! It runs as root under systemd (`corewatch-daemon.service`), listens on
+//! It runs under systemd (`corewatch-daemon.service`) as its own user with
+//! two capabilities, listens on
 //! `/run/corewatch/daemon.sock` and answers Corewatch's read-only requests
 //! for what only root may read: other users' GPU use, disk reads and
 //! writes and sockets, and the processor's energy counters. The protocol
@@ -11,16 +12,23 @@
 
 use corewatch_core::helper::{self, server};
 use corewatch_core::SysRoot;
+use std::collections::HashMap;
 use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-/// The most clients served at once. Corewatch opens three or four.
-const MAX_CLIENTS: usize = 32;
+/// The most clients served at once, and of one user. Corewatch opens three
+/// or four; no user can keep the others out.
+const MAX_CLIENTS: usize = 64;
+const MAX_PER_USER: usize = 12;
+
+/// The same thing about the same user is logged at most this often: anyone
+/// may connect, and must not be able to fill the journal.
+const LOG_EVERY: Duration = Duration::from_secs(60);
 
 fn main() {
     let mut socket = PathBuf::from(helper::SOCKET);
@@ -59,39 +67,32 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
     eprintln!("corewatch-daemon: listening on {}", socket.display());
 
-    let clients = Arc::new(AtomicUsize::new(0));
-    let root = SysRoot::host();
+    let service = Arc::new(server::Service::new(SysRoot::host()));
+    let clients = Clients::default();
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
             Err(e) => {
                 eprintln!("corewatch-daemon: accept: {e}");
+                // Out of descriptors or memory: it fails again at once.
+                std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
         };
-        if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
-            continue; // dropped: closed at once
-        }
-        let peer = peer(&stream);
-        // Who used it, in the journal.
-        match peer {
-            Some((uid, gid)) if helper::allowed(uid, gid) => {
-                eprintln!("corewatch-daemon: uid {uid} connected");
-            }
-            Some((uid, _)) => {
-                eprintln!("corewatch-daemon: uid {uid} refused: not an administrator")
-            }
-            None => eprintln!("corewatch-daemon: a client without credentials refused"),
-        }
-        clients.fetch_add(1, Ordering::Relaxed);
-        let clients = Arc::clone(&clients);
-        let root = root.clone();
+        let Some((uid, gid)) = peer(&stream) else {
+            continue; // no credentials, no answer: closed at once
+        };
+        let Some(slot) = clients.enter(uid) else {
+            continue;
+        };
+        let service = Arc::clone(&service);
+        // Who may ask is found out on the client's own thread: a user
+        // database on the network can take its time.
         let spawned = std::thread::Builder::new()
             .name(String::from("client"))
             .spawn(move || {
-                let allowed = move || peer.is_some_and(|(uid, gid)| helper::allowed(uid, gid));
-                serve(&root, &allowed, stream);
-                clients.fetch_sub(1, Ordering::Relaxed);
+                let allowed = || helper::allowed(uid, gid);
+                serve(&service, &slot, &allowed, stream);
             });
         if let Err(e) = spawned {
             eprintln!("corewatch-daemon: {e}");
@@ -100,7 +101,86 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn serve(root: &SysRoot, allowed: &dyn Fn() -> bool, stream: UnixStream) {
+/// Who is connected, and what was logged about them.
+#[derive(Clone, Default)]
+struct Clients(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    connected: HashMap<u32, usize>,
+    logged: HashMap<(u32, bool), Instant>,
+}
+
+/// One client's place, given back when it is dropped, however its thread
+/// ends.
+struct Slot {
+    clients: Clients,
+    uid: u32,
+}
+
+impl Clients {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A place for one more client of `uid`; `None` when there is none.
+    fn enter(&self, uid: u32) -> Option<Slot> {
+        let mut state = self.state();
+        let all: usize = state.connected.values().sum();
+        let own = state.connected.entry(uid).or_default();
+        if all >= MAX_CLIENTS || *own >= MAX_PER_USER {
+            return None;
+        }
+        *own += 1;
+        Some(Slot {
+            clients: self.clone(),
+            uid,
+        })
+    }
+}
+
+impl Slot {
+    /// Whether to log now that this user was let in or refused.
+    fn logs(&self, allowed: bool) -> bool {
+        let mut state = self.clients.state();
+        state.logged.retain(|_, at| at.elapsed() < LOG_EVERY);
+        let new = !state.logged.contains_key(&(self.uid, allowed));
+        if new {
+            state.logged.insert((self.uid, allowed), Instant::now());
+        }
+        new
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut state = self.clients.state();
+        if let Some(n) = state.connected.get_mut(&self.uid) {
+            *n -= 1;
+            if *n == 0 {
+                state.connected.remove(&self.uid);
+            }
+        }
+    }
+}
+
+fn serve(service: &server::Service, slot: &Slot, allowed: &dyn Fn() -> bool, stream: UnixStream) {
+    // The last answer: only a change of it is news.
+    let last_answer = std::cell::Cell::new(None);
+    let allowed = || {
+        let now = allowed();
+        if last_answer.replace(Some(now)) != Some(now) && slot.logs(now) {
+            if now {
+                eprintln!("corewatch-daemon: uid {} connected", slot.uid);
+            } else {
+                eprintln!(
+                    "corewatch-daemon: uid {} refused: not an administrator",
+                    slot.uid
+                );
+            }
+        }
+        now
+    };
     let Ok(reader) = stream.try_clone() else {
         return;
     };
@@ -108,7 +188,7 @@ fn serve(root: &SysRoot, allowed: &dyn Fn() -> bool, stream: UnixStream) {
     // reconnects by itself.
     let _ = reader.set_read_timeout(Some(std::time::Duration::from_secs(3600)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
-    let _ = server::serve(root, allowed, BufReader::new(reader), stream);
+    let _ = server::serve(service, &allowed, BufReader::new(reader), stream);
 }
 
 /// The uid and primary gid of the process at the other end, from the
@@ -131,4 +211,39 @@ fn peer(stream: &UnixStream) -> Option<(u32, u32)> {
         )
     };
     (rc == 0).then_some((cred.uid, cred.gid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_user_cannot_take_every_place() {
+        let clients = Clients::default();
+        let mut slots: Vec<Slot> = (0..MAX_PER_USER)
+            .map(|_| clients.enter(1000).unwrap())
+            .collect();
+        assert!(clients.enter(1000).is_none());
+        assert!(clients.enter(0).is_some());
+        // A place comes back when its client is gone, also after a panic.
+        let slot = slots.pop().unwrap();
+        let ended = std::thread::spawn(move || {
+            let _slot = slot;
+            panic!("a bug while serving");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert!(clients.enter(1000).is_some());
+    }
+
+    #[test]
+    fn the_journal_is_not_filled() {
+        let clients = Clients::default();
+        let slot = clients.enter(1000).unwrap();
+        assert!(slot.logs(false));
+        assert!(!slot.logs(false));
+        assert!(slot.logs(true), "something else about the same user");
+        assert!(!clients.enter(1000).unwrap().logs(false));
+        assert!(clients.enter(1001).unwrap().logs(false));
+    }
 }

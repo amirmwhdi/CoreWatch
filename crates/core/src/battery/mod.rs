@@ -270,7 +270,8 @@ impl BatteryCollector {
                 fs::read_to_string(p)
                     .ok()
                     .and_then(|s| s.trim().parse::<u8>().ok())
-                    .map(|val| val == 1)
+                    // 2: online with a voltage the charger adjusts (USB-C PPS).
+                    .map(|val| val != 0)
             })
             .collect();
         let ac_online = (!readings.is_empty()).then(|| readings.contains(&true));

@@ -20,6 +20,21 @@ dependency('libadwaita-1', version: '>= 1.5')
 find_program('blueprint-compiler')
 cargo = find_program('cargo')
 
+# The crates compiled in ask for their license texts to go along.
+custom_target(
+  'third-party-licenses',
+  output: 'THIRD-PARTY-LICENSES',
+  input: 'Cargo.lock',
+  command: [
+    find_program('scripts/third-party-licenses.py'),
+    meson.project_source_root() / 'Cargo.toml',
+    '@OUTPUT@',
+    cargo,
+  ],
+  install: true,
+  install_dir: datadir / 'doc' / 'corewatch',
+)
+
 subdir('data')
 subdir('crates/app')
 if get_option('daemon')

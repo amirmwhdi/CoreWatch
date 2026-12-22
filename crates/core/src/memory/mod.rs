@@ -17,13 +17,13 @@ use crate::{CollectError, Collector, Snapshot, SysRoot};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// RAM and swap in one sample. All sizes in bytes.
-/// zram devices: how much was swapped to them and what that takes in RAM.
+/// Compressed swap: how much was swapped out and what that takes in RAM.
+/// In bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Zram {
     /// The data as it was before compression.
     pub original: u64,
-    /// The RAM the devices use for it, overhead included.
+    /// The RAM used for it, overhead included.
     pub in_ram: u64,
 }
 
@@ -34,6 +34,7 @@ impl Zram {
     }
 }
 
+/// RAM and swap in one sample. All sizes in bytes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemorySample {
     pub total: u64,
@@ -48,6 +49,9 @@ pub struct MemorySample {
     pub zfs_cache: Option<u64>,
     /// Compressed swap in RAM (zram), all devices together.
     pub zram: Option<Zram>,
+    /// Pages kept compressed in RAM in front of a swap device (zswap, Linux
+    /// 5.19 and newer); `None` while it holds none.
+    pub zswap: Option<Zram>,
     /// How much of the time tasks waited for memory (reclaim, swap-in);
     /// `None` without PSI.
     pub pressure: Option<Pressure>,
@@ -117,10 +121,7 @@ impl MemoryCollector {
         if !self.started {
             self.started = true;
             // The service only for the real machine, outside Flatpak.
-            if root.is_host()
-                && crate::process::current_uid() != 0
-                && !std::path::Path::new("/.flatpak-info").exists()
-            {
+            if root.is_host() && crate::process::current_uid() != 0 && !crate::in_flatpak() {
                 self.helper = Some(Helper::new());
             }
         }
@@ -171,13 +172,23 @@ pub fn reclaimable_arc(arcstats: &str) -> Option<u64> {
     Some(size.saturating_sub(field("c_min").unwrap_or(0)))
 }
 
-/// All zram devices' `mm_stat`: orig_data_size, compr_data_size,
-/// mem_used_total, …
+/// The `mm_stat` of the zram devices swap is on (one can hold a filesystem
+/// just as well): orig_data_size, compr_data_size, mem_used_total, …
 fn read_zram(root: &SysRoot) -> Option<Zram> {
     let entries = std::fs::read_dir(root.sys_path("block")).ok()?;
+    let swaps = root.read_proc("swaps").ok();
     let mut total: Option<Zram> = None;
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("zram") {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_swap = swaps.as_ref().is_none_or(|text| {
+            text.lines().any(|l| {
+                l.split_ascii_whitespace()
+                    .next()
+                    .and_then(|device| device.rsplit('/').next())
+                    == Some(name.as_str())
+            })
+        });
+        if !name.starts_with("zram") || !is_swap {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(entry.path().join("mm_stat")) else {
@@ -189,8 +200,8 @@ fn read_zram(root: &SysRoot) -> Option<Zram> {
             .collect();
         if let (Some(&original), Some(&in_ram)) = (nums.first(), nums.get(2)) {
             let z = total.get_or_insert_with(Zram::default);
-            z.original += original;
-            z.in_ram += in_ram;
+            z.original = z.original.saturating_add(original);
+            z.in_ram = z.in_ram.saturating_add(in_ram);
         }
     }
     total

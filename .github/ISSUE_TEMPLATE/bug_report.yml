@@ -1,0 +1,46 @@
+name: Something does not work
+description: A crash, a freeze, or something that behaves wrongly
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From `corewatch --version`, or the About dialog.
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: How is it installed?
+      options:
+        - Flatpak
+        - .deb
+        - .rpm
+        - Arch package
+        - AppImage
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution and desktop
+      placeholder: Fedora 43, GNOME 49, Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        Attach today's file from `~/.local/state/corewatch/logs/`. Issues are
+        public: read it first and take out anything private.

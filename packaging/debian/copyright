@@ -9,6 +9,9 @@ License: GPL-3.0-or-later
 Files: vendor/*
 Copyright: The authors of each crate, see vendor/*/Cargo.toml
 License: MIT or Apache-2.0 or other licenses listed in each crate
+Comment: The full texts are in
+ /usr/share/doc/corewatch/THIRD-PARTY-LICENSES, written at build time by
+ scripts/third-party-licenses.py.
 
 License: GPL-3.0-or-later
  On Debian systems, the full text of the GNU General Public License

@@ -19,7 +19,9 @@ pub struct CpuTimes {
 
 impl CpuTimes {
     pub fn total(&self) -> u64 {
-        self.busy + self.idle + self.steal
+        self.busy
+            .saturating_add(self.idle)
+            .saturating_add(self.steal)
     }
 
     /// Share of the time the host took away (virtual machines), 0.0..=1.0.
@@ -90,8 +92,10 @@ pub fn parse_stat(text: &str) -> Result<StatTimes, CollectError> {
             ));
         }
         let times = CpuTimes {
-            busy: values[0] + values[1] + values[2] + values[5] + values[6],
-            idle: values[3] + values[4],
+            busy: [0, 1, 2, 5, 6]
+                .iter()
+                .fold(0, |sum: u64, i| sum.saturating_add(values[*i])),
+            idle: values[3].saturating_add(values[4]),
             steal: values[7],
         };
 

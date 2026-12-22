@@ -100,10 +100,25 @@ pub struct ProcessSample {
     pub gpu_access: GpuAccess,
 }
 
+/// Scans between two looks at which app a process belongs to. A desktop moves
+/// an app into its own unit a moment after starting it, and a process can be
+/// moved later too.
+const GROUP_EVERY: u32 = 30;
+
+/// Scans a new process's group is read at every time: the time in which
+/// desktops move an app into its unit.
+const GROUP_SETTLES: u32 = 5;
+
 /// What is kept per process between scans.
 struct Known {
     start_ticks: u64,
     cpu_ticks: u64,
+    /// The kernel's name at the last scan. `exec` (a launcher script that
+    /// becomes the program) and a process that renames itself change it,
+    /// while pid and start time stay the same.
+    comm: String,
+    /// Scans since the process was first seen.
+    scans: u32,
     name: Arc<str>,
     group: Option<Arc<str>>,
 }
@@ -227,6 +242,27 @@ impl ProcessCollector {
         }
         self.io_prev = prev;
         Some(rates)
+    }
+
+    /// The app or service `stat` belongs to; see [`ProcessInfo::group`].
+    fn group_of(
+        &self,
+        root: &SysRoot,
+        stat: &ProcStat,
+        cgroup: Option<String>,
+        name: &Arc<str>,
+    ) -> Option<Arc<str>> {
+        let group = cgroup
+            .or_else(|| self.reader.cgroup(root, stat.pid))
+            .and_then(|text| cgroup::group(&text));
+        match group {
+            // Desktops that start apps without a scope of their own (XFCE,
+            // i3, many Wayland compositors) leave them in the login
+            // session's scope, and a terminal has a scope per tab: group
+            // those by program name instead of as one "session".
+            Some(g) if cgroup::is_shared(&g) && !is_kernel(stat) => Some(Arc::clone(name)),
+            g => g.map(Arc::from),
+        }
     }
 
     /// Speeds by pid while the list is shown; `None` otherwise or when the
@@ -372,9 +408,15 @@ impl ProcessCollector {
             .map(|p| (p.stat.pid, p.stat.start_ticks))
             .collect();
         let gpu_usage = self.gpu_usage(root, &own, &direct);
-        let disk_rates = shown
-            .then(|| self.disk_rates(root, &own, &direct))
-            .flatten();
+        let disk_rates = if shown {
+            self.disk_rates(root, &own, &direct)
+        } else {
+            // Shown again later, the speeds start fresh instead of as the
+            // average over all the time the list was hidden.
+            self.io_prev.clear();
+            self.io_at = None;
+            None
+        };
         let gpu_access = match (&gpu_usage, self.reader.reads_gpu()) {
             (_, false) => GpuAccess::None,
             (None, true) => GpuAccess::Paused,
@@ -409,32 +451,33 @@ impl ProcessCollector {
                     }
                     _ => 0.0,
                 };
+                let scans = before.as_ref().map_or(0, |k| k.scans.saturating_add(1));
                 let (name, group) = match before {
-                    Some(k) => (k.name, k.group),
-                    None => {
-                        let group = raw
-                            .cgroup
-                            .clone()
-                            .or_else(|| self.reader.cgroup(root, stat.pid))
-                            .and_then(|text| cgroup::group(&text));
-                        let name = full_name(root, &self.reader, &stat);
-                        // Desktops that start apps without a scope of their
-                        // own (XFCE, i3, many Wayland compositors) leave them
-                        // in the login session's scope: group those by
-                        // program name instead of as one "session".
-                        let kernel = stat.pid == 2 || stat.ppid == 2;
-                        let group = match group {
-                            Some(g) if cgroup::is_session(&g) && !kernel => Some(Arc::clone(&name)),
-                            g => g.map(Arc::from),
+                    Some(k) if k.comm == stat.comm => {
+                        let look = scans <= GROUP_SETTLES
+                            || (scans.wrapping_add(stat.pid)).is_multiple_of(GROUP_EVERY);
+                        let group = if look {
+                            self.group_of(root, &stat, raw.cgroup, &k.name)
+                        } else {
+                            k.group
                         };
+                        (k.name, group)
+                    }
+                    // New, or another program in the same process.
+                    _ => {
+                        let name = full_name(root, &self.reader, &stat);
+                        let group = self.group_of(root, &stat, raw.cgroup, &name);
                         (name, group)
                     }
                 };
+                let kernel_thread = is_kernel(&stat);
                 known.insert(
                     stat.pid,
                     Known {
                         start_ticks: stat.start_ticks,
                         cpu_ticks: stat.cpu_ticks,
+                        comm: stat.comm,
+                        scans,
                         name: Arc::clone(&name),
                         group: group.clone(),
                     },
@@ -485,7 +528,7 @@ impl ProcessCollector {
                     gpu,
                     gpu_cards,
                     group,
-                    kernel_thread: stat.pid == 2 || stat.ppid == 2,
+                    kernel_thread,
                 }
             })
             .collect();
@@ -499,6 +542,11 @@ impl ProcessCollector {
         };
         Ok(())
     }
+}
+
+/// kthreadd (pid 2) or one of its children.
+fn is_kernel(stat: &ProcStat) -> bool {
+    stat.pid == 2 || stat.ppid == 2
 }
 
 /// The kernel cuts names at 15 bytes. For such names, outside Flatpak, the

@@ -2,7 +2,8 @@
 //!
 //! Intel's hybrid processors (12th generation and later) list their cores
 //! by type in `/sys/devices/cpu_core/cpus` (performance) and
-//! `/sys/devices/cpu_atom/cpus` (efficient). On ARM each core has a
+//! `/sys/devices/cpu_atom/cpus` (efficient), and from Arrow Lake on the
+//! low-power ones apart in `/sys/devices/cpu_lowpower/cpus`. On ARM each core has a
 //! `cpu_capacity`: with two sizes the larger are performance cores and the
 //! smaller efficient ones; with three (phones' and laptops' prime, big and
 //! LITTLE clusters) the largest are prime cores. AMD's Zen 5 + Zen 5c
@@ -36,6 +37,11 @@ pub struct Topology {
 
 /// Two clocks this far apart are two kinds of core, not a favored core.
 const CLOCK_GAP: f64 = 1.25;
+
+/// ARM cores this close in capacity are one kind: chips are sorted by how
+/// fast they came out, and two clusters of the same core can differ by a
+/// few percent (1007 and 1024 on some RK3588 boards).
+const CAPACITY_GAP: f64 = 1.1;
 
 impl Topology {
     /// Read once at start; `ids` are the logical CPUs `/proc/stat` lists.
@@ -86,16 +92,30 @@ fn intel_hybrid(root: &SysRoot) -> Option<HashMap<usize, CoreKind>> {
         .into_iter()
         .map(|cpu| (cpu, CoreKind::Performance))
         .collect();
-    kinds.extend(e.into_iter().map(|cpu| (cpu, CoreKind::Efficient)));
+    let low_power = list("cpu_lowpower").unwrap_or_default();
+    kinds.extend(
+        e.into_iter()
+            .chain(low_power)
+            .map(|cpu| (cpu, CoreKind::Efficient)),
+    );
     Some(kinds)
 }
 
-/// Kinds from one number per core: the largest value is the top tier.
-/// Two values: performance and efficient; three or more: prime,
-/// performance, then efficient for all the rest.
+/// Kinds from one number per core: the largest value is the top tier, with
+/// all within [`CAPACITY_GAP`] of it. Two tiers: performance and efficient;
+/// three or more: prime, performance, then efficient for all the rest.
 fn tiers(values: Vec<(usize, u64)>) -> Option<HashMap<usize, CoreKind>> {
     let distinct: BTreeSet<u64> = values.iter().map(|(_, v)| *v).collect();
-    let ranked: Vec<u64> = distinct.into_iter().rev().collect();
+    // The largest value of each tier, largest first.
+    let mut ranked: Vec<u64> = Vec::new();
+    for v in distinct.into_iter().rev() {
+        let same = ranked
+            .last()
+            .is_some_and(|top| *top as f64 <= v as f64 * CAPACITY_GAP);
+        if !same {
+            ranked.push(v);
+        }
+    }
     if ranked.len() < 2 {
         return None;
     }
@@ -103,7 +123,7 @@ fn tiers(values: Vec<(usize, u64)>) -> Option<HashMap<usize, CoreKind>> {
         values
             .into_iter()
             .map(|(cpu, v)| {
-                let rank = ranked.iter().position(|r| *r == v).unwrap_or(ranked.len());
+                let rank = ranked.iter().filter(|top| **top >= v).count() - 1;
                 let kind = match (ranked.len(), rank) {
                     (2, 0) => CoreKind::Performance,
                     (2, _) => CoreKind::Efficient,
@@ -237,5 +257,13 @@ mod tests {
         assert_eq!(kinds[&2], CoreKind::Performance);
         assert_eq!(kinds[&3], CoreKind::Prime);
         assert!(tiers(vec![(0, 1024), (1, 1024)]).is_none());
+    }
+
+    #[test]
+    fn two_clusters_of_the_same_core_are_one_kind() {
+        let kinds = tiers(vec![(0, 381), (1, 381), (2, 1007), (3, 1024)]).unwrap();
+        assert_eq!(kinds[&0], CoreKind::Efficient);
+        assert_eq!(kinds[&2], CoreKind::Performance);
+        assert_eq!(kinds[&3], CoreKind::Performance);
     }
 }

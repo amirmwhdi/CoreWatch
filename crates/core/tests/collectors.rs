@@ -1,16 +1,12 @@
 //! Real collectors against fake `/proc` and `/sys` trees.
 
+mod common;
+
+use common::{fixture, Tree};
 use corewatch_core::cpu::CpuCollector;
 use corewatch_core::memory::MemoryCollector;
 use corewatch_core::{Collector, Sampler, Snapshot, SysRoot};
 use std::time::Duration;
-
-fn fixture(name: &str) -> SysRoot {
-    SysRoot::at(format!(
-        "{}/tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-}
 
 #[test]
 fn hybrid_processors_have_performance_and_efficient_cores() {
@@ -673,75 +669,6 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
     );
 }
 
-/// A fake `/sys` written by a test, for links and changes the fixtures in
-/// the repository cannot hold.
-struct Tree(std::path::PathBuf);
-
-impl Tree {
-    fn new(name: &str) -> Self {
-        let base = std::env::temp_dir().join(format!("corewatch-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("sys/bus/pci/devices")).unwrap();
-        std::fs::create_dir_all(base.join("sys/class/drm")).unwrap();
-        std::fs::create_dir_all(base.join("sys/bus/drivers")).unwrap();
-        Self(base)
-    }
-
-    fn root(&self) -> SysRoot {
-        SysRoot::at(&self.0)
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        let path = self.0.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    fn link(&self, path: &str, target: &str) {
-        let path = self.0.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let target = if target.starts_with('/') {
-            std::path::PathBuf::from(target)
-        } else {
-            self.0.join(target)
-        };
-        std::os::unix::fs::symlink(target, path).unwrap();
-    }
-
-    /// A PCI device `0000:<address>` with its ids, class and driver.
-    fn pci(&self, address: &str, vendor: &str, class: &str, driver: &str) -> String {
-        let dir = format!("sys/devices/pci0000:00/{address}");
-        self.write(&format!("{dir}/vendor"), &format!("0x{vendor}\n"));
-        self.write(&format!("{dir}/device"), "0x0001\n");
-        self.write(&format!("{dir}/subsystem_vendor"), "0x0000\n");
-        self.write(&format!("{dir}/subsystem_device"), "0x0000\n");
-        self.write(&format!("{dir}/class"), &format!("0x{class}\n"));
-        self.write(&format!("{dir}/power/runtime_status"), "active\n");
-        self.link(&format!("sys/bus/pci/devices/{address}"), &dir);
-        self.link(
-            &format!("{dir}/driver"),
-            &format!("sys/bus/drivers/{driver}"),
-        );
-        dir
-    }
-
-    /// A DRM node in `/sys/class/drm` for the device folder `dir`.
-    fn node(&self, name: &str, dir: &str) {
-        self.write(&format!("{dir}/drm/{name}/dev"), "226:0\n");
-        self.link(
-            &format!("sys/class/drm/{name}"),
-            &format!("{dir}/drm/{name}"),
-        );
-        self.link(&format!("{dir}/drm/{name}/device"), dir);
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn cards_are_told_apart_by_kind() {
     use corewatch_core::gpu::{GpuCollector, GpuKind};
@@ -1365,10 +1292,10 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
 fn service(root: &SysRoot) -> corewatch_core::helper::Helper {
     use std::os::unix::net::UnixStream;
     let (client, server) = UnixStream::pair().unwrap();
-    let root = root.clone();
+    let service = corewatch_core::helper::server::Service::new(root.clone());
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let _ = corewatch_core::helper::server::serve(&root, &|| true, input, server);
+        let _ = corewatch_core::helper::server::serve(&service, &|| true, input, server);
     });
     corewatch_core::helper::Helper::with_stream(client).unwrap()
 }
@@ -1505,8 +1432,7 @@ fn the_service_reads_other_processes_files() {
     assert!(!io.contains_key(&1));
     assert_eq!(helper.process(1).unwrap(), None, "a process that is gone");
 
-    let zones = helper.rapl().unwrap();
-    assert!(zones.is_empty());
+    assert!(helper.rapl().unwrap().zones.is_empty());
 }
 
 #[test]
@@ -1515,8 +1441,8 @@ fn a_refused_client_is_told_so() {
     let (client, server) = UnixStream::pair().unwrap();
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let root = SysRoot::at("/nonexistent");
-        let _ = corewatch_core::helper::server::serve(&root, &|| false, input, server);
+        let service = corewatch_core::helper::server::Service::new(SysRoot::at("/nonexistent"));
+        let _ = corewatch_core::helper::server::serve(&service, &|| false, input, server);
     });
     let err = corewatch_core::helper::Helper::with_stream(client)
         .err()
@@ -1977,4 +1903,46 @@ fn every_kind_of_sensor_is_read() {
         .chips
         .iter()
         .any(|c| c.driver.starts_with("ucsi")));
+}
+
+/// `exec` keeps the pid and the start time, and a desktop moves an app into
+/// its own unit after it started: both are followed.
+#[test]
+fn a_process_that_becomes_another_program_is_renamed() {
+    use corewatch_core::process::{ProcessCollector, ProcessSource};
+    static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    let t = Tree::new("process-exec");
+    let basic = fixture("basic");
+    t.write("proc/stat", &basic.read_proc("stat").unwrap());
+    let become_program = |name: &str, unit: &str| {
+        t.write(
+            "proc/4242/stat",
+            &format!("4242 ({name}) S 1 4242 4242 0 -1 0 0 0 0 0 10 5 0 0 20 0 3 0 777 0 0\n"),
+        );
+        t.write("proc/4242/statm", "500 300 100 1 0 9 0\n");
+        t.write("proc/4242/cmdline", &format!("/usr/bin/{name}\0"));
+        t.write(
+            "proc/4242/cgroup",
+            &format!("0::/user.slice/user@1000.service/app.slice/{unit}\n"),
+        );
+    };
+    let root = t.root();
+    become_program("launcher", "session-2.scope");
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &SHOWN).unwrap();
+    let mut seen = || {
+        let mut snap = Snapshot::new();
+        collector.collect(&root, &mut snap).unwrap();
+        let sample = snap.processes.unwrap();
+        let p = &sample.processes[0];
+        (p.name.to_string(), p.group.as_deref().map(str::to_owned))
+    };
+    assert_eq!(seen(), ("launcher".into(), Some("launcher".into())));
+    become_program("browser", "session-2.scope");
+    assert_eq!(seen(), ("browser".into(), Some("browser".into())));
+    become_program("browser", "app-gnome-org.example.Browser-7.scope");
+    assert_eq!(
+        seen(),
+        ("browser".into(), Some("org.example.Browser".into()))
+    );
 }

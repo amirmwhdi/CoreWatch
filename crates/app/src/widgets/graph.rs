@@ -1,7 +1,14 @@
 //! `Graph`: a live history graph of values in 0.0..=1.0.
 //!
-//! Keeps the last N values and draws them as a filled line in the accent color.
-//! Every page reuses this widget; no page draws by itself.
+//! Keeps the values of the last minutes with the time each was measured, and
+//! draws them as a filled line in the accent color. Every page reuses this
+//! widget; no page draws by itself.
+//!
+//! The horizontal axis is time, whatever the update speed: a changed interval
+//! does not stretch what is already there, and where nothing was measured
+//! (the computer slept, the readings failed) the line breaks. A history with
+//! more values than pixels draws the lowest and highest of each few pixels,
+//! so spikes stay visible.
 //!
 //! A graph can also scale itself to the largest value it holds (for speeds,
 //! which have no fixed maximum) and draw a second series as a plain line in
@@ -9,140 +16,232 @@
 //!
 //! The line scrolls smoothly, as in GNOME System Monitor: the newest value
 //! enters just past the right edge and slides into view over one update
-//! interval, and a self-scaling graph eases to its new top. While on screen
-//! the graph redraws only when the line has moved by a pixel, so a slow
-//! scroll costs few frames, and a hidden graph costs nothing. "Smooth Graphs"
-//! in Preferences turns this off ([`set_smooth`]), and so does the system's
-//! power saver mode while it is on ([`follow_power_saver`]).
+//! interval, and a self-scaling graph eases to its new top. One timer serves
+//! every graph on screen and wakes only when a line has moved by a pixel, so
+//! the display's frame clock rests in between; the paths are built once per
+//! value and only moved from then on. "Smooth Graphs" in Preferences turns
+//! this off ([`set_smooth`]), and so do the system's power saver mode and its
+//! reduced motion setting while they are on ([`follow_power_saver`]).
 
+use super::series::{self, Point};
 use adw::prelude::*;
 use gio::prelude::PowerProfileMonitorExt;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk};
+use gtk::{gdk, glib, graphene, gsk, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::time::Duration;
 
 /// Assumed time between values until two have arrived.
 const DEFAULT_INTERVAL_US: i64 = 1_000_000;
-/// Bounds for the measured interval: a stalled tick must not freeze the
-/// scroll for long, a burst must not race it.
+/// Bounds for the measured interval: a stalled tick must not hold the scroll
+/// back for long.
 const MIN_INTERVAL_US: i64 = 250_000;
 const MAX_INTERVAL_US: i64 = 4_000_000;
 
 thread_local! {
-    /// Points every graph keeps: the history length from Preferences divided
-    /// by the update interval.
-    static HISTORY: Cell<u32> = const { Cell::new(60) };
+    /// How far back every graph reaches, in µs (Preferences, "Graph
+    /// History").
+    static SPAN: Cell<i64> = const { Cell::new(60_000_000) };
+    /// How often a value comes, in µs, as the sampler was last told.
+    static EXPECTED: Cell<i64> = const { Cell::new(DEFAULT_INTERVAL_US) };
     /// Whether graphs scroll between samples (Preferences, "Smooth Graphs").
     static SMOOTH: Cell<bool> = const { Cell::new(true) };
     /// The system's power saver mode is on: no scrolling, whatever SMOOTH says.
     static POWER_SAVER: Cell<bool> = const { Cell::new(false) };
+    /// The system asks for reduced motion: no scrolling either.
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
     static POWER_MONITOR: RefCell<Option<gio::PowerProfileMonitor>> = const { RefCell::new(None) };
     /// Every live graph, so a new history length reaches them all.
     static GRAPHS: RefCell<Vec<glib::WeakRef<Graph>>> = const { RefCell::new(Vec::new()) };
+    /// The timer that moves the graphs on screen is running.
+    static MOVING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Turn the continuous scroll of every graph on or off. Off, a graph moves
-/// once per value and has no per-frame work at all.
+/// once per value and has no work in between.
 pub fn set_smooth(smooth: bool) {
-    let before = scrolling();
-    SMOOTH.with(|s| s.set(smooth));
-    apply_scrolling(before);
+    change_scrolling(|| SMOOTH.with(|s| s.set(smooth)));
 }
 
 /// Stop scrolling while the system's power saver mode is on (GNOME's
-/// "Power Saver" power mode), and start again when it goes off.
+/// "Power Saver" power mode) or it asks for reduced motion, and start again
+/// when they go off.
 pub fn follow_power_saver() {
     let monitor = gio::PowerProfileMonitor::get_default();
     let update = |monitor: &gio::PowerProfileMonitor| {
-        let before = scrolling();
-        POWER_SAVER.with(|p| p.set(monitor.is_power_saver_enabled()));
-        apply_scrolling(before);
+        let on = monitor.is_power_saver_enabled();
+        change_scrolling(|| POWER_SAVER.with(|p| p.set(on)));
     };
     update(&monitor);
     monitor.connect_power_saver_enabled_notify(update);
     // Kept for the life of the app, so its notifications keep coming.
     POWER_MONITOR.with(|m| m.replace(Some(monitor)));
+
+    if let Some(settings) = gtk::Settings::default() {
+        let update = |settings: &gtk::Settings| {
+            let reduced = !settings.is_gtk_enable_animations();
+            change_scrolling(|| REDUCED_MOTION.with(|r| r.set(reduced)));
+        };
+        update(&settings);
+        settings.connect_gtk_enable_animations_notify(update);
+    }
 }
 
-/// Graphs scroll: "Smooth Graphs" is on and power saver mode is off.
+/// Graphs scroll: "Smooth Graphs" is on, and neither power saver mode nor
+/// reduced motion is.
 fn scrolling() -> bool {
-    SMOOTH.with(Cell::get) && !POWER_SAVER.with(Cell::get)
+    SMOOTH.with(Cell::get) && !POWER_SAVER.with(Cell::get) && !REDUCED_MOTION.with(Cell::get)
 }
 
-/// Start or stop every graph's scrolling after a change of [`scrolling`].
-fn apply_scrolling(before: bool) {
-    let smooth = scrolling();
-    if smooth == before {
+/// Make a `change` that may start or stop every graph's scrolling.
+fn change_scrolling(change: impl FnOnce()) {
+    let before = scrolling();
+    change();
+    if scrolling() == before {
         return;
     }
     for_each_graph(|graph| {
-        let imp = graph.imp();
-        if smooth && graph.is_mapped() {
-            imp.start_ticking();
-        } else {
-            imp.stop_ticking();
-        }
+        graph.imp().settle_top();
         graph.queue_draw();
     });
+    keep_moving();
 }
 
-fn for_each_graph(f: impl Fn(&Graph)) {
-    GRAPHS.with(|graphs| {
-        graphs.borrow_mut().retain(|weak| match weak.upgrade() {
-            Some(graph) => {
-                f(&graph);
-                true
-            }
-            None => false,
-        });
+fn for_each_graph(mut f: impl FnMut(&Graph)) {
+    let graphs: Vec<Graph> = GRAPHS.with(|graphs| {
+        let mut graphs = graphs.borrow_mut();
+        graphs.retain(|weak| weak.upgrade().is_some());
+        graphs.iter().filter_map(glib::WeakRef::upgrade).collect()
+    });
+    graphs.iter().for_each(&mut f);
+}
+
+/// Make every graph, existing and future, reach `minutes` back.
+pub fn set_span(minutes: u32) {
+    SPAN.with(|s| s.set(i64::from(minutes.max(1)) * 60_000_000));
+    for_each_graph(|graph| {
+        graph.imp().forget_old();
+        graph.imp().changed();
     });
 }
 
-/// Make every graph, existing and future, keep `points` values.
-pub fn set_history(points: usize) {
-    let points = u32::try_from(points).unwrap_or(u32::MAX).max(2);
-    HISTORY.with(|h| h.set(points));
-    for_each_graph(|graph| {
-        if !graph.imp().fixed.get() {
-            graph.imp().set_capacity(points);
+/// Values now come every `interval`: less often while Corewatch watches from
+/// the background, which is no break in the line.
+pub fn set_interval(interval: Duration) {
+    let us = i64::try_from(interval.as_micros()).unwrap_or(DEFAULT_INTERVAL_US);
+    EXPECTED.with(|e| e.set(us));
+}
+
+/// Start the timer that moves the graphs, unless it runs.
+fn keep_moving() {
+    if scrolling() && !MOVING.with(|m| m.replace(true)) {
+        move_after(Duration::from_millis(16));
+    }
+}
+
+/// Redraw the graphs whose line has moved a pixel, and come back when the
+/// next one will have. Ends when no graph is on screen or scrolling stops.
+fn move_after(wait: Duration) {
+    glib::timeout_add_local_once(wait, || {
+        let mut next: Option<f32> = None;
+        if scrolling() {
+            for_each_graph(|graph| {
+                if let Some(seconds) = graph.imp().move_line() {
+                    next = Some(next.map_or(seconds, |n| n.min(seconds)));
+                }
+            });
+        }
+        match next {
+            Some(seconds) => move_after(Duration::from_secs_f32(seconds.clamp(0.016, 1.0))),
+            None => MOVING.with(|m| m.set(false)),
         }
     });
+}
+
+/// Now, in µs, on a clock that also counts the time the computer slept
+/// (`g_get_monotonic_time` stops then). `measure`: look whether it slept
+/// since the last time; between values the answer cannot have changed.
+fn clock_us(measure: bool) -> i64 {
+    thread_local! {
+        /// When last looked, the boot clock's lead over the monotonic one
+        /// then, and how much of it was sleep.
+        static SLEPT: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
+    }
+    let now = glib::monotonic_time();
+    let known = SLEPT.with(Cell::get);
+    let slept = known.map_or(0, |(_, _, slept)| slept);
+    if !measure || known.is_some_and(|(at, ..)| now - at < 100_000) {
+        return now + slept;
+    }
+    // "12345.67 …": seconds since boot, suspend included.
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok());
+    let Some(uptime) = uptime else {
+        return now + slept;
+    };
+    let lead = (uptime * 1e6) as i64 - now;
+    let (lead, slept) = match known {
+        // The two clocks only part while the computer sleeps.
+        Some((_, before, slept)) if lead - before > 1_000_000 => (lead, slept + lead - before),
+        Some((_, before, slept)) => (before, slept),
+        None => (lead, 0),
+    };
+    SLEPT.with(|s| s.set(Some((now, lead, slept))));
+    now + slept
+}
+
+/// How a graph without a fixed maximum scales itself.
+#[derive(Clone, Copy)]
+pub struct Scale {
+    /// The graph never zooms in further than this.
+    pub floor: f32,
+    /// A round top for the largest value held.
+    pub round: fn(f32) -> f32,
+    /// The top in words: "200 KiB/s".
+    pub text: fn(f32) -> String,
+}
+
+/// The lines as built for one size and top, to be moved, not built again,
+/// as they scroll.
+struct Paths {
+    width: f32,
+    height: f32,
+    top: f32,
+    /// The time at x = 0.
+    origin: i64,
+    fill: gsk::Path,
+    line: gsk::Path,
+    second: Option<gsk::Path>,
 }
 
 mod imp {
     use super::*;
 
     pub struct Graph {
-        pub values: RefCell<VecDeque<f32>>,
-        /// Optional second series, drawn as a line without fill.
-        pub secondary: RefCell<VecDeque<f32>>,
-        /// `Some(floor)`: values are raw and the top of the graph is the
-        /// largest value held, but never less than `floor`.
-        pub autoscale: Cell<Option<f32>>,
-        /// Points kept; older ones scroll out on the left. The same for
-        /// every graph (see [`super::set_history`]).
-        pub capacity: Cell<u32>,
-        /// Whole percent last written to the accessible description, so an
-        /// unchanged value does not reach the accessibility bus every tick.
-        pub announced: Cell<Option<u8>>,
-        /// `glib::monotonic_time` of the last value, in µs.
-        pub pushed_at: Cell<i64>,
+        pub points: RefCell<VecDeque<Point>>,
+        /// There is a second series, drawn as a line without fill.
+        pub two_lines: Cell<bool>,
+        /// `Some`: values are raw and the graph finds its own top.
+        pub scale: Cell<Option<Scale>>,
+        /// Write the top and the time span into the graph.
+        pub captions: Cell<bool>,
+        /// The accessible description last set, so an unchanged value does
+        /// not reach the accessibility bus every tick.
+        pub announced: RefCell<String>,
         /// Time between values, measured and smoothed, in µs.
         pub interval: Cell<i64>,
-        /// Scroll offset and top of the last frame drawn, to skip frames
-        /// that would look the same.
-        pub drawn_shift: Cell<f32>,
-        pub drawn_top: Cell<f32>,
-        /// See [`Graph::target_top`].
-        pub peak: Cell<f32>,
-        pub tick: RefCell<Option<gtk::TickCallbackId>>,
-        /// Values pushed since the graph was made, so a long history can be
-        /// averaged in buckets that stay put while the line scrolls.
-        pub pushed: Cell<u64>,
-        /// A fixed series ([`super::Graph::set_values`]): no scrolling, and
-        /// the history setting does not apply.
-        pub fixed: Cell<bool>,
+        /// [`EXPECTED`] when the last value came.
+        pub expected: Cell<i64>,
+        /// The time at the right edge when last drawn.
+        pub drawn_at: Cell<i64>,
+        /// The value at the top edge: 1.0, or on its way to `target`.
+        pub top: Cell<f32>,
+        pub target: Cell<f32>,
+        /// Runs only while the top is on its way.
+        pub easing: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) paths: RefCell<Option<Paths>>,
         /// StyleManager is global: its handlers must go when the graph does,
         /// or every removed disk block would leave two closures behind.
         pub style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
@@ -151,111 +250,208 @@ mod imp {
     impl Default for Graph {
         fn default() -> Self {
             Self {
-                values: RefCell::default(),
-                secondary: RefCell::default(),
-                autoscale: Cell::new(None),
-                capacity: Cell::new(HISTORY.with(Cell::get)),
-                announced: Cell::new(None),
-                pushed_at: Cell::new(0),
+                points: RefCell::default(),
+                two_lines: Cell::new(false),
+                scale: Cell::new(None),
+                captions: Cell::new(false),
+                announced: RefCell::default(),
                 interval: Cell::new(DEFAULT_INTERVAL_US),
-                drawn_shift: Cell::new(0.0),
-                drawn_top: Cell::new(1.0),
-                peak: Cell::new(1.0),
-                tick: RefCell::default(),
-                pushed: Cell::new(0),
-                fixed: Cell::new(false),
+                expected: Cell::new(DEFAULT_INTERVAL_US),
+                drawn_at: Cell::new(0),
+                top: Cell::new(1.0),
+                target: Cell::new(1.0),
+                easing: RefCell::default(),
+                paths: RefCell::default(),
                 style_handlers: RefCell::default(),
             }
         }
     }
 
     impl Graph {
-        /// How far into the current interval we are, 0.0..=1.0: the share of
-        /// one step the line has scrolled left since the last value.
-        pub fn phase(&self) -> f32 {
-            if self.pushed_at.get() == 0 || !scrolling() || self.fixed.get() {
-                return 1.0;
+        /// The time at the right edge now: see [`series::right_edge`], or
+        /// the newest value's own time without scrolling.
+        fn right_edge(&self) -> i64 {
+            let newest = self.points.borrow().back().map_or(0, |p| p.t);
+            if scrolling() {
+                series::right_edge(clock_us(false), newest, self.interval.get())
+            } else {
+                newest
             }
-            let elapsed = glib::monotonic_time() - self.pushed_at.get();
-            (elapsed as f32 / self.interval.get().max(1) as f32).clamp(0.0, 1.0)
         }
 
-        /// The top the graph scales to: 1.0, or the largest value held.
-        /// Kept up to date when values change, not on every frame.
-        pub fn target_top(&self) -> f32 {
-            self.peak.get()
+        fn pixels_per_us(&self) -> f32 {
+            self.obj().width() as f32 / SPAN.with(Cell::get) as f32
         }
 
-        /// Find the largest value held again, after values changed.
-        pub fn update_peak(&self) {
-            let peak = match self.autoscale.get() {
-                Some(floor) => self
-                    .values
-                    .borrow()
-                    .iter()
-                    .chain(self.secondary.borrow().iter())
-                    .copied()
-                    .fold(floor, f32::max),
-                None => 1.0,
-            };
-            self.peak.set(peak);
+        /// Redraw if the line has moved. Returns the seconds it takes to
+        /// move by a pixel; `None` while there is nothing to move.
+        pub fn move_line(&self) -> Option<f32> {
+            let obj = self.obj();
+            if !obj.is_mapped() || obj.width() <= 0 {
+                return None;
+            }
+            // Minimized or on another workspace: look again in a second.
+            let window = obj.root().and_downcast::<gtk::Window>();
+            if window.is_some_and(|w| w.is_suspended()) {
+                return Some(1.0);
+            }
+            let scale = self.pixels_per_us();
+            let right = self.right_edge();
+            let newest = self.points.borrow().back().map_or(0, |p| p.t);
+            // Everything has left on the left: nothing moves any more.
+            let empty = newest < self.drawn_at.get() - SPAN.with(Cell::get);
+            // A little under a pixel: the timer wakes just about then.
+            if !empty && (right - self.drawn_at.get()) as f32 * scale >= 0.9 {
+                obj.queue_draw();
+            }
+            Some(1.0 / (scale * 1e6))
         }
 
-        /// Distance between two points in pixels. One point lies past each
-        /// edge, so the line always reaches both sides while it scrolls.
-        pub fn step(&self, width: f32) -> f32 {
-            width / (self.capacity.get().max(3) - 2) as f32
+        pub fn add(&self, value: f32, second: f32) {
+            let now = clock_us(true);
+            let mut points = self.points.borrow_mut();
+            let elapsed = points.back().map(|last| now - last.t);
+            // The wait for this value may have begun at the interval before.
+            let expected = EXPECTED.with(Cell::get);
+            let longest = self
+                .interval
+                .get()
+                .max(expected)
+                .max(self.expected.replace(expected));
+            let after_gap = elapsed.is_some_and(|e| series::is_gap(e, longest));
+            if let (Some(elapsed), false) = (elapsed, after_gap) {
+                let measured = elapsed.clamp(MIN_INTERVAL_US, MAX_INTERVAL_US);
+                // Smooth out timer jitter; follow a new update speed in a
+                // few values.
+                self.interval.set((self.interval.get() * 2 + measured) / 3);
+            }
+            points.push_back(Point {
+                t: now,
+                value,
+                second,
+                after_gap,
+            });
+            drop(points);
+            self.forget_old();
+            self.changed();
         }
 
-        /// Redraw on frames where the line has moved a pixel or the scale
-        /// is still easing.
-        pub fn start_ticking(&self) {
-            if self.tick.borrow().is_some() || self.fixed.get() {
+        /// Drop what has left the graph.
+        pub fn forget_old(&self) {
+            let mut points = self.points.borrow_mut();
+            if let Some(newest) = points.back().map(|p| p.t) {
+                let start = newest - SPAN.with(Cell::get) - 2 * self.interval.get();
+                series::prune(&mut points, start);
+            }
+        }
+
+        /// The values, the span or the units changed.
+        pub fn changed(&self) {
+            if let Some(scale) = self.scale.get() {
+                let peak = series::peak(&self.points.borrow(), scale.floor);
+                self.target.set((scale.round)(peak));
+            }
+            self.paths.replace(None);
+            if self.top.get() != self.target.get() {
+                if scrolling() && self.obj().is_mapped() {
+                    self.ease_top();
+                } else {
+                    self.settle_top();
+                }
+            }
+            self.obj().queue_draw();
+        }
+
+        /// Move the top to its target over a few frames.
+        fn ease_top(&self) {
+            if self.easing.borrow().is_some() {
                 return;
             }
             let id = self.obj().add_tick_callback(|graph, _| {
                 let imp = graph.imp();
-                let shift = imp.phase() * imp.step(graph.width() as f32);
-                let top = imp.target_top();
-                let moved = (shift - imp.drawn_shift.get()).abs() >= 1.0;
-                let rescaling = (top - imp.drawn_top.get()).abs() > top * 0.002;
-                if moved || rescaling {
-                    graph.queue_draw();
+                graph.queue_draw();
+                match series::ease(imp.top.get(), imp.target.get()) {
+                    Some(top) => {
+                        imp.top.set(top);
+                        glib::ControlFlow::Continue
+                    }
+                    None => {
+                        imp.top.set(imp.target.get());
+                        // Removed by the return value.
+                        imp.easing.take();
+                        glib::ControlFlow::Break
+                    }
                 }
-                glib::ControlFlow::Continue
             });
-            self.tick.replace(Some(id));
+            self.easing.replace(Some(id));
         }
 
-        pub fn stop_ticking(&self) {
-            if let Some(id) = self.tick.take() {
+        /// The top at its target at once.
+        pub fn settle_top(&self) {
+            if let Some(id) = self.easing.take() {
                 id.remove();
             }
+            self.top.set(self.target.get());
         }
 
-        /// Record a new value's time and learn the interval from it.
-        pub fn mark_push(&self) {
-            let now = glib::monotonic_time();
-            let last = self.pushed_at.replace(now);
-            if last != 0 {
-                let measured = (now - last).clamp(MIN_INTERVAL_US, MAX_INTERVAL_US);
-                // Smooth out timer jitter; follow a new update speed in a few values.
-                let smoothed = (self.interval.get() * 2 + measured) / 3;
-                self.interval.set(smoothed);
-            }
-            self.obj().queue_draw();
-        }
-
-        pub fn set_capacity(&self, capacity: u32) {
-            self.capacity.set(capacity.max(2));
-            for series in [&self.values, &self.secondary] {
-                let mut values = series.borrow_mut();
-                while values.len() > self.capacity.get() as usize {
-                    values.pop_front();
+        /// The lines at this size and top.
+        fn build(&self, width: f32, height: f32) -> Option<Paths> {
+            let points = self.points.borrow();
+            let origin = points.front()?.t;
+            let top = self.top.get().max(f32::MIN_POSITIVE);
+            let scale = self.pixels_per_us();
+            let bucket = series::bucket_us(points.len(), width, SPAN.with(Cell::get));
+            let place = |(t, v): (i64, f32)| {
+                let x = (t - origin) as f32 * scale;
+                (x, height - (v / top).clamp(0.0, 1.0) * (height - 2.0) - 1.0)
+            };
+            let draw = |value: fn(&Point) -> f32| {
+                let line = gsk::PathBuilder::new();
+                let fill = gsk::PathBuilder::new();
+                for run in series::lines(&points, bucket, value) {
+                    trace(
+                        run.into_iter().map(place),
+                        bucket == 0,
+                        height,
+                        &line,
+                        &fill,
+                    );
                 }
+                (line.to_path(), fill.to_path())
+            };
+            let (line, fill) = draw(|p| p.value);
+            Some(Paths {
+                width,
+                height,
+                top: self.top.get(),
+                origin,
+                fill,
+                line,
+                second: self.two_lines.get().then(|| draw(|p| p.second).0),
+            })
+        }
+
+        /// The top's value and the time span, small, at the left edge.
+        fn draw_captions(&self, snapshot: &gtk::Snapshot, height: f32, color: &gdk::RGBA) {
+            let top = match self.scale.get() {
+                Some(scale) => (scale.text)(self.target.get()),
+                None => String::from("100%"),
+            };
+            for (text, at_top) in [(top, true), (span_text(SPAN.with(Cell::get)), false)] {
+                let layout = self.obj().create_pango_layout(Some(&text));
+                let attrs = pango::AttrList::new();
+                attrs.insert(pango::AttrFloat::new_scale(0.8));
+                layout.set_attributes(Some(&attrs));
+                let y = if at_top {
+                    4.0
+                } else {
+                    height - layout.pixel_size().1 as f32 - 4.0
+                };
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(10.0, y));
+                snapshot.append_layout(&layout, color);
+                snapshot.restore();
             }
-            self.update_peak();
-            self.obj().queue_draw();
         }
     }
 
@@ -286,42 +482,15 @@ mod imp {
             graph.set_hexpand(true);
             graph.set_overflow(gtk::Overflow::Hidden);
             graph.add_css_class("card");
-
-            // Follow the user's accent color (libadwaita 1.6 and later) and
-            // light/dark style without a restart.
-            let style = adw::StyleManager::default();
-            let mut handlers = Vec::new();
-            if style.find_property("accent-color-rgba").is_some() {
-                handlers.push(style.connect_notify_local(
-                    Some("accent-color-rgba"),
-                    glib::clone!(
-                        #[weak]
-                        graph,
-                        move |_, _| graph.queue_draw()
-                    ),
-                ));
-            }
-            handlers.push(style.connect_dark_notify(glib::clone!(
-                #[weak]
-                graph,
-                move |_| graph.queue_draw()
-            )));
-            *self.style_handlers.borrow_mut() = handlers;
+            *self.style_handlers.borrow_mut() = redraw_with_style(&*graph);
 
             // Scroll only while on screen.
-            graph.connect_map(|graph| {
-                if scrolling() {
-                    graph.imp().start_ticking();
-                }
-            });
-            graph.connect_unmap(|graph| graph.imp().stop_ticking());
+            graph.connect_map(|_| keep_moving());
+            graph.connect_unmap(|graph| graph.imp().settle_top());
         }
 
         fn dispose(&self) {
-            let style = adw::StyleManager::default();
-            for handler in self.style_handlers.take() {
-                style.disconnect(handler);
-            }
+            forget_style(self.style_handlers.take());
         }
     }
 
@@ -335,136 +504,83 @@ mod imp {
 
             // Quiet guide lines at 25%, 50% and 75%.
             let fg = widget.color();
-            let rule = gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), 0.08);
+            let faint = |a: f32| gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), a);
             for share in [0.25_f32, 0.5, 0.75] {
                 let y = (h * share).round();
-                snapshot.append_color(&rule, &graphene::Rect::new(0.0, y, w, 1.0));
+                snapshot.append_color(&faint(0.08), &graphene::Rect::new(0.0, y, w, 1.0));
             }
 
-            let values = self.values.borrow();
-            let secondary = self.secondary.borrow();
-            if values.len() < 2 {
-                return;
+            let right = self.right_edge();
+            self.drawn_at.set(right);
+            let mut paths = self.paths.borrow_mut();
+            if !paths
+                .as_ref()
+                .is_some_and(|p| p.width == w && p.height == h && p.top == self.top.get())
+            {
+                *paths = self.build(w, h);
             }
-
-            // Fixed graphs hold 0.0..=1.0; self-scaling ones divide by the
-            // peak, easing toward a new peak instead of jumping to it.
-            let target = self.target_top();
-            let top = if self.autoscale.get().is_some() && scrolling() {
-                let shown = self.drawn_top.get();
-                if shown <= 0.0 || (target - shown).abs() <= target * 0.002 {
-                    target
-                } else {
-                    shown + (target - shown) * 0.15
+            if let Some(paths) = &*paths {
+                let accent = accent_color(&*widget);
+                // Thinner in the small graphs of single cores.
+                let stroke = gsk::Stroke::new(if h < 60.0 { 1.6 } else { 2.4 });
+                stroke.set_line_cap(gsk::LineCap::Round);
+                stroke.set_line_join(gsk::LineJoin::Round);
+                let x = w - (right - paths.origin) as f32 * self.pixels_per_us();
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(x, 0.0));
+                // A solid fill: GTK's push_clip only accepts a Rect, so a
+                // gradient cannot be cut to the line.
+                let fill = gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), 0.25);
+                snapshot.append_fill(&paths.fill, gsk::FillRule::Winding, &fill);
+                snapshot.append_stroke(&paths.line, &stroke, &accent);
+                if let Some(second) = &paths.second {
+                    snapshot.append_stroke(second, &stroke, &faint(0.55));
                 }
-            } else {
-                1.0
-            };
-            self.drawn_top.set(top);
-
-            let step = self.step(w);
-            let shift = self.phase() * step;
-            self.drawn_shift.set(shift);
-            // The newest point starts one step past the right edge and
-            // reaches it as the next value is due.
-            let newest_x = w + step - shift;
-            let y = |v: f32| h - (v / top).clamp(0.0, 1.0) * (h - 2.0) - 1.0;
-
-            let accent = accent_color(&*self.obj());
-            // Adapt visual scale to widget size (crisp rendering on 48px core boxes)
-            let stroke = gsk::Stroke::new(if h < 60.0 { 1.6 } else { 2.4 });
-            stroke.set_line_cap(gsk::LineCap::Round);
-
-            // More points than half the width in pixels: average them in
-            // buckets, so an hour of samples is not drawn one by one.
-            let max_points = ((w / 2.0) as usize).max(8);
-            let pushed = self.pushed.get();
-            let (line, area) = series_paths(&values, pushed, max_points, newest_x, step, h, y);
-            // Solid fill (append_fill instead of a gradient, because GTK4's
-            // push_clip only accepts Rect, not arbitrary paths), then the line.
-            let fill = gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), 0.25);
-            snapshot.append_fill(&area, gsk::FillRule::Winding, &fill);
-            snapshot.append_stroke(&line, &stroke, &accent);
-
-            if secondary.len() >= 2 {
-                let (line, _) = series_paths(&secondary, pushed, max_points, newest_x, step, h, y);
-                let color = gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), 0.55);
-                snapshot.append_stroke(&line, &stroke, &color);
+                snapshot.restore();
+            }
+            if self.captions.get() {
+                self.draw_captions(snapshot, h, &faint(0.7));
             }
         }
     }
 }
 
-/// `values` (the newest was the `pushed`th value) as at most about
-/// `max_points` points: each bucket of `k` values is averaged. Buckets are
-/// counted from the first value ever pushed, so they do not shift as values
-/// arrive. Returns (index into `values`, value) pairs; the index of a bucket
-/// is its middle.
-pub fn bucket(values: &VecDeque<f32>, pushed: u64, max_points: usize) -> Vec<(f32, f32)> {
-    let len = values.len();
-    let k = len.div_ceil(max_points.max(1)).max(1);
-    if k == 1 {
-        return values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (i as f32, *v))
-            .collect();
-    }
-    // Absolute index of values[0].
-    let first = pushed.saturating_sub(len as u64);
-    let mut points = Vec::with_capacity(len / k + 2);
-    let (mut bucket, mut sum, mut count, mut index_sum) = (None, 0.0, 0usize, 0.0);
-    for (i, v) in values.iter().enumerate() {
-        let id = (first + i as u64) / k as u64;
-        if bucket != Some(id) && count > 0 {
-            points.push((index_sum / count as f32, sum / count as f32));
-            (sum, count, index_sum) = (0.0, 0, 0.0);
+/// Add one unbroken stretch to a line, and to the fill below it. `smooth`:
+/// as curves through the points, for graphs that draw every value.
+fn trace(
+    mut points: impl Iterator<Item = (f32, f32)>,
+    smooth: bool,
+    bottom: f32,
+    line: &gsk::PathBuilder,
+    fill: &gsk::PathBuilder,
+) {
+    let Some(first) = points.next() else { return };
+    line.move_to(first.0, first.1);
+    fill.move_to(first.0, bottom);
+    fill.line_to(first.0, first.1);
+    let mut prev = first;
+    for (x, y) in points {
+        if smooth {
+            let half = (x - prev.0) / 2.0;
+            line.cubic_to(prev.0 + half, prev.1, x - half, y, x, y);
+            fill.cubic_to(prev.0 + half, prev.1, x - half, y, x, y);
+        } else {
+            line.line_to(x, y);
+            fill.line_to(x, y);
         }
-        bucket = Some(id);
-        sum += v;
-        count += 1;
-        index_sum += i as f32;
+        prev = (x, y);
     }
-    if count > 0 {
-        points.push((index_sum / count as f32, sum / count as f32));
+    if prev == first {
+        // A single value between two breaks: a dot.
+        line.line_to(first.0 + 0.1, first.1);
     }
-    points
+    fill.line_to(prev.0, bottom);
+    fill.close();
 }
 
-/// The line through `values` (newest at `newest_x`, older ones `step` apart
-/// to the left) as smooth cubic curves, and the same line closed down to the
-/// bottom for the fill. Long series are averaged first, see [`bucket`].
-fn series_paths(
-    values: &VecDeque<f32>,
-    pushed: u64,
-    max_points: usize,
-    newest_x: f32,
-    step: f32,
-    h: f32,
-    y: impl Fn(f32) -> f32 + Copy,
-) -> (gsk::Path, gsk::Path) {
-    let x0 = newest_x - step * (values.len() - 1) as f32;
-    let mut points = bucket(values, pushed, max_points)
-        .into_iter()
-        .map(|(i, v)| (x0 + step * i, y(v)));
-    let line = gsk::PathBuilder::new();
-    let area = gsk::PathBuilder::new();
-    if let Some(first) = points.next() {
-        line.move_to(first.0, first.1);
-        area.move_to(first.0, h);
-        area.line_to(first.0, first.1);
-        let mut prev = first;
-        for curr in points {
-            let half = (curr.0 - prev.0) / 2.0;
-            let (c1, c2) = ((prev.0 + half, prev.1), (curr.0 - half, curr.1));
-            line.cubic_to(c1.0, c1.1, c2.0, c2.1, curr.0, curr.1);
-            area.cubic_to(c1.0, c1.1, c2.0, c2.1, curr.0, curr.1);
-            prev = curr;
-        }
-        area.line_to(prev.0, h);
-        area.close();
-    }
-    (line.to_path(), area.to_path())
+/// "1 min", "5 min", "1 h".
+fn span_text(span_us: i64) -> String {
+    crate::format::duration(u64::try_from(span_us / 1_000_000).unwrap_or(0))
 }
 
 glib::wrapper! {
@@ -481,64 +597,96 @@ impl Graph {
             .build()
     }
 
-    /// A graph for values without a fixed maximum (speeds): the top of the
-    /// graph follows the largest value shown, but stays at least `floor`.
-    pub fn new_autoscale(height: i32, floor: f32) -> Self {
+    /// A graph for values without a fixed maximum (speeds): its top follows
+    /// the largest value shown.
+    pub fn new_autoscale(height: i32, scale: Scale) -> Self {
         let graph = Self::new(height);
-        graph.imp().autoscale.set(Some(floor));
-        graph.imp().update_peak();
+        graph.set_scale(scale);
         graph
     }
 
-    /// Show these values, oldest first, as they are: no scrolling, and the
-    /// graph history setting does not apply (the battery's last day).
-    pub fn set_values(&self, values: &[f32]) {
+    /// A graph next to the number it shows, which screen readers skip.
+    pub fn decorative(height: i32) -> Self {
+        glib::Object::builder()
+            .property("height-request", height)
+            .property("accessible-role", gtk::AccessibleRole::Presentation)
+            .build()
+    }
+
+    pub fn set_scale(&self, scale: Scale) {
         let imp = self.imp();
-        imp.fixed.set(true);
-        imp.stop_ticking();
-        imp.capacity
-            .set(u32::try_from(values.len()).unwrap_or(u32::MAX).max(2));
-        *imp.values.borrow_mut() = values.iter().copied().collect();
-        imp.pushed.set(values.len() as u64);
-        imp.update_peak();
+        imp.scale.set(Some(scale));
+        imp.changed();
+        imp.settle_top();
+    }
+
+    /// Write what the top edge stands for, and how far back the graph
+    /// reaches, into the graph.
+    pub fn show_captions(&self) {
+        self.imp().captions.set(true);
         self.queue_draw();
     }
 
-    /// Append a value in 0.0..=1.0 and redraw.
+    /// Append a value: 0.0..=1.0, or raw on a self-scaling graph.
     pub fn push(&self, value: f32) {
-        let imp = self.imp();
-        imp.pushed.set(imp.pushed.get() + 1);
-        push_capped(&imp.values, value, imp.capacity.get());
-        imp.update_peak();
-        imp.mark_push();
-        if imp.autoscale.get().is_some() {
-            return;
-        }
-        let percent = (value.clamp(0.0, 1.0) * 100.0).round() as u8;
-        if imp.announced.replace(Some(percent)) != Some(percent) {
-            self.update_property(&[gtk::accessible::Property::Description(&format!(
-                "{percent}%"
-            ))]);
+        self.imp().add(value, 0.0);
+        if self.imp().scale.get().is_none() {
+            self.describe(&crate::format::percent(value.clamp(0.0, 1.0)));
         }
     }
 
-    /// Append one value to each series and redraw. The accessible text is
-    /// left to the page, which knows what the numbers mean.
+    /// Append one value to each of two lines. What they mean the page says,
+    /// with [`Graph::describe`].
     pub fn push_pair(&self, primary: f32, secondary: f32) {
-        let imp = self.imp();
-        imp.pushed.set(imp.pushed.get() + 1);
-        push_capped(&imp.values, primary, imp.capacity.get());
-        push_capped(&imp.secondary, secondary, imp.capacity.get());
-        imp.update_peak();
-        imp.mark_push();
+        self.imp().two_lines.set(true);
+        self.imp().add(primary, secondary);
+    }
+
+    /// The value its top edge stands for.
+    #[cfg(test)]
+    pub fn top(&self) -> f32 {
+        self.imp().top.get()
+    }
+
+    /// The value now, in words, for screen readers.
+    pub fn describe(&self, text: &str) {
+        // Hidden graphs say it once they are shown: at their next value.
+        if !self.is_mapped() || *self.imp().announced.borrow() == text {
+            return;
+        }
+        *self.imp().announced.borrow_mut() = text.to_owned();
+        self.update_property(&[gtk::accessible::Property::Description(text)]);
     }
 }
 
-fn push_capped(series: &RefCell<VecDeque<f32>>, value: f32, capacity: u32) {
-    let mut values = series.borrow_mut();
-    values.push_back(value);
-    while values.len() > capacity as usize {
-        values.pop_front();
+/// Draw `widget` again when the accent color (libadwaita 1.6 and later) or
+/// the light or dark style changes. End it with [`forget_style`].
+pub(crate) fn redraw_with_style(widget: &impl IsA<gtk::Widget>) -> Vec<glib::SignalHandlerId> {
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    let style = adw::StyleManager::default();
+    let mut handlers = Vec::new();
+    if style.find_property("accent-color-rgba").is_some() {
+        handlers.push(style.connect_notify_local(
+            Some("accent-color-rgba"),
+            glib::clone!(
+                #[weak]
+                widget,
+                move |_, _| widget.queue_draw()
+            ),
+        ));
+    }
+    handlers.push(style.connect_dark_notify(glib::clone!(
+        #[weak]
+        widget,
+        move |_| widget.queue_draw()
+    )));
+    handlers
+}
+
+pub(crate) fn forget_style(handlers: Vec<glib::SignalHandlerId>) {
+    let style = adw::StyleManager::default();
+    for handler in handlers {
+        style.disconnect(handler);
     }
 }
 
@@ -555,34 +703,4 @@ pub(crate) fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
         .style_context()
         .lookup_color("accent_bg_color")
         .unwrap_or_else(|| gdk::RGBA::new(0.208, 0.518, 0.894, 1.0))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bucket;
-    use std::collections::VecDeque;
-
-    #[test]
-    fn short_series_are_drawn_as_they_are() {
-        let values: VecDeque<f32> = [0.1, 0.2, 0.3].into();
-        assert_eq!(
-            bucket(&values, 3, 100),
-            [(0.0, 0.1), (1.0, 0.2), (2.0, 0.3)]
-        );
-    }
-
-    #[test]
-    fn long_series_are_averaged_in_buckets_that_stay_put() {
-        let values: VecDeque<f32> = (0..100).map(|i| i as f32).collect();
-        let points = bucket(&values, 100, 10);
-        assert_eq!(points.len(), 10);
-        assert_eq!(points[0], (4.5, 4.5));
-        // One more value: the old buckets keep their values, the series
-        // only moved by one index.
-        let mut later = values.clone();
-        later.pop_front();
-        later.push_back(100.0);
-        let moved = bucket(&later, 101, 10);
-        assert_eq!(moved[1], (points[1].0 - 1.0, points[1].1));
-    }
 }

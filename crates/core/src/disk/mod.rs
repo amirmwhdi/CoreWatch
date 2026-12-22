@@ -6,7 +6,7 @@ mod mountinfo;
 mod space;
 
 pub use diskstats::{parse_diskstats, DiskStat, IoCounters, SECTOR_BYTES};
-pub use mountinfo::{local_filesystems, parse_mountinfo, MountEntry};
+pub use mountinfo::{local_filesystems, parse_mountinfo, pool, MountEntry};
 pub use space::{Space, SpaceProbe, Statvfs, SPACE_WAIT};
 
 use crate::pressure::{self, Pressure, Resource};
@@ -60,10 +60,15 @@ pub struct DiskDevice {
 /// One mounted local filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filesystem {
+    /// Where it is mounted; its device inside Flatpak, which does not see
+    /// the machine's own mount points.
     pub mount_point: PathBuf,
-    /// Device it lives on, e.g. `"/dev/nvme0n1p2"`.
+    /// Device it lives on, e.g. `"/dev/nvme0n1p2"`; the pool on ZFS.
     pub source: String,
     pub fs_type: String,
+    /// Mounted read-only: its use never changes, and it is no news that it
+    /// is full.
+    pub read_only: bool,
     pub space: Space,
 }
 
@@ -92,15 +97,20 @@ impl DiskSample {
 }
 
 pub struct DiskCollector {
-    /// `None` when its thread could not start: no filesystem list then.
-    space: Option<SpaceWorker>,
+    space: SpaceWorker,
     prev: HashMap<String, IoCounters>,
     prev_at: Instant,
     info: HashMap<String, DeviceInfo>,
+    /// What each filesystem last answered, ZFS datasets one by one.
+    known: Vec<Filesystem>,
+    /// The list shown: `known`, with ZFS datasets added up to their pools.
     filesystems: Vec<Filesystem>,
     /// Ticks left until the next filesystem refresh; 0 = refresh now.
     fs_countdown: u32,
     mountinfo_failed: bool,
+    /// Inside Flatpak the mount points are the sandbox's own (`/usr`): the
+    /// numbers are the drive's, the folder is not.
+    sandboxed: bool,
 }
 
 impl DiskCollector {
@@ -122,13 +132,15 @@ impl DiskCollector {
             .map(|s| (s.name, s.counters))
             .collect();
         Ok(Self {
-            space: SpaceWorker::spawn(probe),
+            space: SpaceWorker::new(probe),
             prev,
             prev_at: now,
             info: HashMap::new(),
+            known: Vec::new(),
             filesystems: Vec::new(),
             fs_countdown: 0,
             mountinfo_failed: false,
+            sandboxed: root.is_host() && crate::in_flatpak(),
         })
     }
 
@@ -167,10 +179,7 @@ impl DiskCollector {
                 busy: rates.map(|r| r.busy),
                 read_total: counters.sectors_read.saturating_mul(SECTOR_BYTES),
                 written_total: counters.sectors_written.saturating_mul(SECTOR_BYTES),
-                temp_c: info
-                    .temp_path
-                    .as_deref()
-                    .and_then(crate::sensors::read_drive_temp),
+                temp_c: info.temp.as_ref().and_then(devices::TempSensor::read),
                 name: name.clone(),
             });
             seen.insert(name, counters);
@@ -183,8 +192,14 @@ impl DiskCollector {
         self.prev_at = now;
 
         if self.fs_countdown == 0 {
-            self.refresh_filesystems(root);
-            self.fs_countdown = FS_EVERY.saturating_sub(1);
+            // A filesystem that just got stuck kept the ones after it from
+            // being asked: ask those on the next tick.
+            let complete = self.refresh_filesystems(root);
+            self.fs_countdown = if complete {
+                FS_EVERY.saturating_sub(1)
+            } else {
+                0
+            };
         } else {
             self.fs_countdown -= 1;
         }
@@ -198,11 +213,12 @@ impl DiskCollector {
     }
 
     /// A broken `mountinfo` keeps the last list and is logged once, so disk
-    /// activity keeps working.
-    fn refresh_filesystems(&mut self, root: &SysRoot) {
-        let entries = match root
-            .read_proc("self/mountinfo")
-            .and_then(|text| parse_mountinfo(&text))
+    /// activity keeps working. Returns whether every filesystem was asked.
+    fn refresh_filesystems(&mut self, root: &SysRoot) -> bool {
+        let path = root.proc_path("self/mountinfo");
+        let entries = match std::fs::read(&path)
+            .map_err(|source| CollectError::Io { path, source })
+            .and_then(parse_mountinfo)
         {
             Ok(entries) => entries,
             Err(error) => {
@@ -214,28 +230,82 @@ impl DiskCollector {
                     );
                     self.mountinfo_failed = true;
                 }
-                return;
+                return true;
             }
         };
         self.mountinfo_failed = false;
-        let Some(answer) = self
-            .space
-            .as_mut()
-            .and_then(|space| space.ask(local_filesystems(&entries)))
-        else {
-            return;
-        };
-        self.filesystems = answer
+        let entries = local_filesystems(&entries);
+        let answers = self.space.ask(entries.clone());
+        self.known = entries
             .into_iter()
-            .filter(|(_, space)| space.total > 0)
-            .map(|(entry, space)| Filesystem {
-                mount_point: entry.mount_point,
-                source: entry.source,
-                fs_type: entry.fs_type,
-                space,
+            .filter_map(|entry| {
+                let space = match answers.answers.iter().find(|(e, _)| *e == entry) {
+                    Some((_, space)) => (*space)?,
+                    // No answer: what it said last, if it ever did.
+                    None => {
+                        self.known
+                            .iter()
+                            .find(|f| {
+                                f.mount_point == entry.mount_point && f.source == entry.source
+                            })?
+                            .space
+                    }
+                };
+                (space.total > 0).then_some(Filesystem {
+                    mount_point: entry.mount_point,
+                    source: entry.source,
+                    fs_type: entry.fs_type,
+                    read_only: entry.read_only,
+                    space,
+                })
             })
             .collect();
+        self.filesystems = add_up_pools(&self.known);
+        if self.sandboxed {
+            for fs in &mut self.filesystems {
+                fs.mount_point = PathBuf::from(&fs.source);
+            }
+        }
+        !answers.interrupted
     }
+}
+
+/// ZFS datasets share their pool's free space, and `statvfs` gives each one
+/// only what it holds itself: one line per pool, at its shortest mount
+/// point, with everything its mounted datasets hold. (Datasets that are not
+/// mounted, and snapshots, are not counted: only `zpool` knows them.)
+fn add_up_pools(known: &[Filesystem]) -> Vec<Filesystem> {
+    let mut out: Vec<Filesystem> = Vec::with_capacity(known.len());
+    for fs in known {
+        if fs.fs_type != "zfs" {
+            out.push(fs.clone());
+            continue;
+        }
+        let name = pool(&fs.source);
+        match out
+            .iter_mut()
+            .find(|f| f.fs_type == "zfs" && f.source == name)
+        {
+            Some(whole) => {
+                if fs.mount_point.as_os_str().len() < whole.mount_point.as_os_str().len() {
+                    whole.mount_point = fs.mount_point.clone();
+                }
+                whole.read_only &= fs.read_only;
+                whole.space.used = whole.space.used.saturating_add(fs.space.used);
+                // A dataset with a quota has less left than the pool.
+                whole.space.available = whole.space.available.max(fs.space.available);
+            }
+            None => out.push(Filesystem {
+                source: name.to_owned(),
+                ..fs.clone()
+            }),
+        }
+    }
+    for fs in out.iter_mut().filter(|f| f.fs_type == "zfs") {
+        fs.space.total = fs.space.used.saturating_add(fs.space.available);
+    }
+    out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    out
 }
 
 impl Collector for DiskCollector {

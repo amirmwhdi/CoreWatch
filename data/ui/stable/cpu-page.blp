@@ -25,6 +25,8 @@ template $CwCpuPage: Adw.Bin {
         Adw.PreferencesGroup {
           Adw.ActionRow model {
             title: "Model";
+            // A model name is text, not markup.
+            use-markup: false;
             subtitle: "…";
             subtitle-selectable: true;
           }
@@ -41,7 +43,8 @@ template $CwCpuPage: Adw.Bin {
             subtitle-selectable: true;
           }
 
-          // From the energy counters; hidden on processors without them.
+          // From the energy counters, or why there are none; hidden until
+          // the first reading.
           Adw.ActionRow power {
             title: "Power";
             subtitle: "…";

@@ -1,6 +1,6 @@
 //! `/proc/meminfo` parsing.
 
-use super::MemorySample;
+use super::{MemorySample, Zram};
 use crate::CollectError;
 
 /// Parse `/proc/meminfo` into bytes.
@@ -16,6 +16,7 @@ pub fn parse_meminfo(text: &str) -> Result<MemorySample, CollectError> {
     let mut sreclaimable = 0u64;
     let mut swap_total = 0u64;
     let mut swap_free = 0u64;
+    let mut zswap = Zram::default();
 
     for line in text.lines() {
         let Some((key, rest)) = line.split_once(':') else {
@@ -38,6 +39,8 @@ pub fn parse_meminfo(text: &str) -> Result<MemorySample, CollectError> {
             "SReclaimable" => sreclaimable = bytes,
             "SwapTotal" => swap_total = bytes,
             "SwapFree" => swap_free = bytes,
+            "Zswap" => zswap.in_ram = bytes,
+            "Zswapped" => zswap.original = bytes,
             _ => {}
         }
     }
@@ -45,9 +48,13 @@ pub fn parse_meminfo(text: &str) -> Result<MemorySample, CollectError> {
     if mem_total == 0 {
         return Err(CollectError::parse("/proc/meminfo", "MemTotal missing"));
     }
-    let cached_total = cached + sreclaimable;
+    let cached_total = cached.saturating_add(sreclaimable);
     let available = mem_available
-        .unwrap_or_else(|| mem_free + buffers + cached_total)
+        .unwrap_or_else(|| {
+            mem_free
+                .saturating_add(buffers)
+                .saturating_add(cached_total)
+        })
         .min(mem_total);
 
     Ok(MemorySample {
@@ -60,6 +67,7 @@ pub fn parse_meminfo(text: &str) -> Result<MemorySample, CollectError> {
         swap_used: swap_total.saturating_sub(swap_free),
         zfs_cache: None,
         zram: None,
+        zswap: (zswap.original > 0).then_some(zswap),
         pressure: None,
         hardware: None,
     })
@@ -111,6 +119,15 @@ SwapFree:        3072000 kB
         let m = parse_meminfo("MemTotal: 1024 kB\nMemAvailable: 512 kB\n").unwrap();
         assert_eq!(m.swap_total, 0);
         assert_eq!(m.swap_fraction(), 0.0);
+    }
+
+    #[test]
+    fn pages_zswap_holds_compressed() {
+        let m = parse_meminfo("MemTotal: 1024 kB\nZswap: 100 kB\nZswapped: 300 kB\n").unwrap();
+        assert_eq!(m.zswap.unwrap().ratio(), Some(3.0));
+        // Built in, but not in use.
+        let m = parse_meminfo("MemTotal: 1024 kB\nZswap: 0 kB\nZswapped: 0 kB\n").unwrap();
+        assert_eq!(m.zswap, None);
     }
 
     #[test]

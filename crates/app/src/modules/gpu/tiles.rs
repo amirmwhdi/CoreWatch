@@ -1,9 +1,13 @@
 //! The two building blocks of a Graphics page: a tile with a big value,
 //! and a row with a value on its right.
 
+use crate::widgets::{set_label, set_subtitle, text_row};
 use adw::prelude::*;
 
-use super::show_in_flow;
+use super::view::show_in_flow;
+
+/// The longest value shown on the right of its row, in characters.
+const LONGEST_BESIDE: usize = 28;
 
 /// A row with a value on its right; hidden while there is none.
 #[derive(Clone)]
@@ -14,10 +18,8 @@ pub(super) struct ValueRow {
 
 impl ValueRow {
     pub(super) fn new(group: &adw::PreferencesGroup, title: &str) -> Self {
-        let row = adw::ActionRow::builder()
-            .title(title)
-            .visible(false)
-            .build();
+        let row = text_row(title);
+        row.set_visible(false);
         let value = gtk::Label::builder()
             .selectable(true)
             .xalign(1.0)
@@ -39,10 +41,13 @@ impl ValueRow {
 
     pub(super) fn set(&self, text: Option<String>) {
         self.row.set_visible(text.is_some());
-        if let Some(text) = text {
-            if self.value.label() != text.as_str() {
-                self.value.set_label(&text);
-            }
+        let Some(text) = text else { return };
+        // A sentence does not fit beside the title: under it.
+        let long = text.chars().count() > LONGEST_BESIDE;
+        self.value.set_visible(!long);
+        set_subtitle(&self.row, if long { &text } else { "" });
+        if !long {
+            set_label(&self.value, &text);
         }
     }
 }
@@ -93,12 +98,8 @@ impl Tile {
 
     pub(super) fn set(&self, value: &str, detail: &str) {
         self.show(true);
-        if self.value.label() != value {
-            self.value.set_label(value);
-        }
-        if self.detail.label() != detail {
-            self.detail.set_label(detail);
-        }
+        set_label(&self.value, value);
+        set_label(&self.detail, detail);
         self.detail.set_visible(!detail.is_empty());
     }
 }

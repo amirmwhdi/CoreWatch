@@ -87,13 +87,29 @@ impl Session {
     }
 }
 
+/// UPower's D-Bus object for battery `name`. It replaces the characters a
+/// path may not hold (`macsmc-battery`) the same way. Asking for a path that
+/// is not valid would never be answered at all.
+fn device_path(name: &str) -> Result<String, String> {
+    let name = name
+        .replace(['-', '@'], "_")
+        .replace('.', "x")
+        .replace(':', "o");
+    let path = format!("/org/freedesktop/UPower/devices/battery_{name}");
+    if glib::Variant::is_object_path(&path) {
+        Ok(path)
+    } else {
+        Err(format!("UPower has no path for a battery named {name:?}"))
+    }
+}
+
 /// The history of battery `name` (the kernel's `BAT0`) over `span`, oldest
 /// first. An error says why there is none (UPower missing or refusing).
 pub async fn history(name: &str, span: Duration) -> Result<Vec<Sample>, String> {
     let bus = gio::bus_get_future(gio::BusType::System)
         .await
         .map_err(|e| e.to_string())?;
-    let path = format!("/org/freedesktop/UPower/devices/battery_{name}");
+    let path = device_path(name)?;
     // UPower thins the record to about this many points over the span.
     let points = 1500u32;
     let reply = bus
@@ -202,6 +218,19 @@ pub fn sessions(samples: &[Sample]) -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_names_become_upowers_paths() {
+        assert_eq!(
+            device_path("BAT0").as_deref(),
+            Ok("/org/freedesktop/UPower/devices/battery_BAT0")
+        );
+        assert_eq!(
+            device_path("macsmc-battery").as_deref(),
+            Ok("/org/freedesktop/UPower/devices/battery_macsmc_battery")
+        );
+        assert!(device_path("my battery").is_err());
+    }
 
     #[test]
     fn upower_points_become_samples() {

@@ -95,6 +95,7 @@ fn iio(root: &SysRoot) -> Vec<ChipPlan> {
             path: dir,
             driver: name,
             kind: ChipKind::Ambient,
+            every: super::slow::AMBIENT,
             model: None,
             temps,
             fans: Vec::new(),
@@ -134,6 +135,7 @@ fn acpi_fans(root: &SysRoot) -> Vec<ChipPlan> {
         path: root.sys_path("class/thermal"),
         driver: String::from("acpi_fan"),
         kind: ChipKind::Cooling,
+        every: std::time::Duration::ZERO,
         model: None,
         temps: Vec::new(),
         fans: Vec::new(),
@@ -154,6 +156,7 @@ fn batteries(root: &SysRoot) -> Vec<ChipPlan> {
                 path: dir.clone(),
                 driver: name,
                 kind: ChipKind::Battery,
+                every: super::slow::BATTERY,
                 model: None,
                 temps: vec![Input {
                     label: None,
