@@ -1,0 +1,414 @@
+name: Packages
+
+# Builds and installs every package, for x86_64 and ARM. The CI workflow runs
+# it for every pull request, so that a recipe that broke shows there and not
+# on the day of a release; the Release workflow publishes what it built.
+
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: The version of the packages
+        value: ${{ jobs.source.outputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Any failing part of a pipe fails its step (plain `sh -e` looks only at the
+# last one).
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    name: Source tarball
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: ubuntu:24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils gcc libc6-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Read the version
+        id: version
+        run: |
+          # Every file names the same version (Cargo, Meson, metainfo, packaging).
+          version=$(scripts/version.sh check)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tarball with every crate vendored
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          scripts/vendored-tarball.sh "$V" dist
+      # Build input for the .deb and the AppImage only; never published.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: source
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  deb:
+    name: deb (${{ matrix.arch }})
+    needs: source
+    env:
+      V: ${{ needs.source.outputs.version }}
+      FILE: ${{ matrix.file }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # arch: Debian's name for it; file: the name every package's file uses.
+          - { arch: amd64, file: x86_64, runner: ubuntu-latest }
+          - { arch: arm64, file: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # Ubuntu 24.04 is the floor: the package installs on it, on Linux Mint
+    # 22 and Pop!_OS, on Debian 13 and on everything newer.
+    container: ubuntu:24.04
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils build-essential debhelper meson blueprint-compiler \
+            libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream python3
+      # gtk-rs needs a newer Rust than Ubuntu ships.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: source
+      - name: Build
+        run: |
+          cp "tuxvitals-$V.tar.xz" "tuxvitals_$V.orig.tar.xz"
+          tar -xf "tuxvitals-$V.tar.xz"
+          cd "tuxvitals-$V"
+          cp -R packaging/debian debian
+          # -d: cargo and rustc come from rustup above, not from apt.
+          # debhelper points HOME elsewhere: say where rustup's toolchains are.
+          export RUSTUP_HOME="$HOME/.rustup"
+          dpkg-buildpackage -us -uc -b -d
+          mkdir -p ../out
+          cp ../tuxvitals_*.deb "../out/tuxvitals-$V-$FILE.deb"
+      - name: It installs, in place of the old name too
+        env:
+          OLD: https://github.com/${{ github.repository }}/releases/download/v0.7.0/corewatch-0.7.0-linux-${{ matrix.arch }}.deb
+        run: |
+          curl -fL --retry 3 -o /tmp/old.deb "$OLD"
+          apt-get install -y /tmp/old.deb
+          corewatch --version
+          apt-get install -y ./out/*.deb
+          test "$(tuxvitals --version)" = "tuxvitals $V"
+          test -f /usr/lib/systemd/system/tuxvitals-daemon.service
+          [[ $(dpkg -c ./out/*.deb) == *THIRD-PARTY-LICENSES* ]]
+          if test -e /usr/bin/corewatch; then echo "::error::the old package is still there"; exit 1; fi
+          apt-get remove -y tuxvitals
+          if test -e /usr/bin/tuxvitals; then echo "::error::it does not go away"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  rpm:
+    name: rpm (${{ matrix.arch }})
+    needs: source
+    env:
+      ARCH: ${{ matrix.arch }}
+      V: ${{ needs.source.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # Fedora's own Rust, from the spec's BuildRequires.
+    container: fedora:latest
+    steps:
+      - name: Build tools
+        run: dnf install -y --setopt=install_weak_deps=False rpm-build rpmdevtools dnf-plugins-core git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          spec=packaging/rpm/tuxvitals.spec
+          dnf builddep -y "$spec"
+          rpmdev-setuptree
+          # The same tarball GitHub serves for the tag, which the spec names.
+          git config --global --add safe.directory "$PWD"
+          git archive --prefix="TuxVitals-$V/" -o "$HOME/rpmbuild/SOURCES/TuxVitals-$V.tar.gz" HEAD
+          rpmbuild -bb "$spec"
+          mkdir -p out
+          cp ~/rpmbuild/RPMS/*/tuxvitals-*.rpm "out/tuxvitals-$V-$ARCH.rpm"
+      - name: It installs, in place of the old name too
+        env:
+          OLD: https://github.com/${{ github.repository }}/releases/download/v0.7.0/corewatch-0.7.0-linux-${{ matrix.arch }}.rpm
+        run: |
+          curl -fL --retry 3 -o /tmp/old.rpm "$OLD"
+          dnf install -y /tmp/old.rpm
+          corewatch --version
+          dnf install -y ./out/*.rpm
+          test "$(tuxvitals --version)" = "tuxvitals $V"
+          test -f /usr/lib/systemd/system/tuxvitals-daemon.service
+          if test -e /usr/bin/corewatch; then echo "::error::the old package is still there"; exit 1; fi
+          dnf remove -y tuxvitals
+          if test -e /usr/bin/tuxvitals; then echo "::error::it does not go away"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  arch:
+    name: Arch package
+    needs: source
+    env:
+      V: ${{ needs.source.outputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:latest
+    steps:
+      - name: Build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cargo meson blueprint-compiler \
+            gtk4 libadwaita appstream desktop-file-utils
+          useradd -m builder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          pkg=/home/builder/pkg
+          mkdir -p "$pkg"
+          cp packaging/arch/PKGBUILD packaging/arch/tuxvitals.install "$pkg/"
+          # This commit, under the name the PKGBUILD downloads, so makepkg
+          # uses it instead of the tag tarball on GitHub.
+          git config --global --add safe.directory "$PWD"
+          git archive --prefix="TuxVitals-$V/" -o "$pkg/tuxvitals-$V.tar.gz" HEAD
+          chown -R builder "$pkg"
+          # makepkg refuses to run as root. The checksum in the PKGBUILD is
+          # of GitHub's tarball, not of this one.
+          su builder -c "cd $pkg && makepkg --noconfirm --skipchecksums"
+          mkdir -p out
+          cp "$pkg"/tuxvitals-[0-9]*.pkg.tar.zst "out/tuxvitals-$V-x86_64.pkg.tar.zst"
+          # The same package under the .pacman name some people look for
+          # (pacman reads a package by its contents, not its name).
+          cp "out/tuxvitals-$V-x86_64.pkg.tar.zst" "out/tuxvitals-$V-x86_64.pacman"
+      - name: The package installs, under either name
+        run: |
+          for f in "out/tuxvitals-$V-x86_64.pacman" "out/tuxvitals-$V-x86_64.pkg.tar.zst"; do
+            pacman -U --noconfirm "$f"
+            test -x /usr/bin/tuxvitals
+            test -f /usr/lib/systemd/system/tuxvitals-daemon.service
+            test -f /usr/lib/sysusers.d/tuxvitals.conf
+            # pacman's systemd hook made the service's user.
+            getent passwd tuxvitals >/dev/null
+            [[ $(pacman -Q tuxvitals) == "tuxvitals $V-"* ]]
+            test "$(tuxvitals --version)" = "tuxvitals $V"
+            pacman -R --noconfirm tuxvitals
+            if test -e /usr/bin/tuxvitals; then echo "::error::it does not go away"; exit 1; fi
+          done
+      - name: It takes the place of the old name
+        env:
+          OLD: https://github.com/${{ github.repository }}/releases/download/v0.7.0/corewatch-0.7.0-linux-x86_64.pkg.tar.zst
+        run: |
+          curl -fL --retry 3 -o /tmp/old.pkg.tar.zst "$OLD"
+          pacman -U --noconfirm /tmp/old.pkg.tar.zst
+          # Asks whether to remove the old one; --ask 4 says yes.
+          pacman -U --noconfirm --ask 4 "out/tuxvitals-$V-x86_64.pkg.tar.zst"
+          if test -e /usr/bin/corewatch; then echo "::error::the old package is still there"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: arch
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  appimage:
+    name: AppImage (${{ matrix.arch }})
+    needs: source
+    env:
+      ARCH: ${{ matrix.arch }}
+      V: ${{ needs.source.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # Built against Ubuntu 24.04's glibc (2.39), the binary runs there and on
+    # every newer system. GTK and libadwaita come from the system it runs on:
+    # 4.14 / 1.5 or newer.
+    container: ubuntu:24.04
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils file librsvg2-bin \
+            build-essential meson blueprint-compiler desktop-file-utils appstream \
+            libgtk-4-dev libadwaita-1-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: source
+      - name: Build into a staging tree
+        run: |
+          tar -xf "tuxvitals-$V.tar.xz"
+          cd "tuxvitals-$V"
+          . scripts/cargo-offline.sh
+          # No system service: an AppImage cannot install one.
+          meson setup build --prefix=/usr -Ddaemon=false
+          meson compile -C build
+          DESTDIR="$GITHUB_WORKSPACE/stage" meson install -C build
+      - name: AppImage
+        run: |
+          arch=$ARCH
+          app=io.github.amirmwhdi.TuxVitals
+          mkdir -p out AppDir
+          cp -R stage/usr AppDir/usr
+          cp "AppDir/usr/share/applications/$app.desktop" AppDir/
+          # appimagetool wants a PNG for .DirIcon (it refuses an SVG one).
+          rsvg-convert -w 256 -h 256 -o "AppDir/$app.png" \
+            "AppDir/usr/share/icons/hicolor/scalable/apps/$app.svg"
+          ln -s "$app.png" AppDir/.DirIcon
+          # shellcheck disable=SC2016 # for the script written here
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/tuxvitals" "$@"\n' >AppDir/AppRun
+          chmod +x AppDir/AppRun
+          # Fixed versions, checked: these run here and inside the AppImage.
+          case $arch in
+            x86_64)
+              tool=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            aarch64)
+              tool=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+          esac
+          base=https://github.com/AppImage
+          curl -fL -o appimagetool "$base/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
+          curl -fL -o runtime "$base/type2-runtime/releases/download/20251108/runtime-$arch"
+          printf '%s  %s\n' "$tool" appimagetool "$runtime" runtime | sha256sum -c -
+          chmod +x appimagetool
+          ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
+            AppDir "out/tuxvitals-$V-$arch.AppImage"
+          test "$("./out/tuxvitals-$V-$arch.AppImage" --appimage-extract-and-run --version)" = "tuxvitals $V"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: appimage-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  flatpak:
+    name: Flatpak (${{ matrix.arch }})
+    needs: source
+    env:
+      V: ${{ needs.source.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
+        with:
+          bundle: tuxvitals-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
+          manifest-path: packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-release-${{ github.sha }}
+          upload-artifact: false
+      - name: It runs
+        run: test "$(flatpak build flatpak_app tuxvitals --version)" = "tuxvitals $V"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: tuxvitals-*.flatpak
+          if-no-files-found: error
+          retention-days: 3
+
+  files:
+    name: Release files
+    needs: [source, deb, rpm, arch, appimage, flatpak]
+    env:
+      V: ${{ needs.source.outputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Only installable packages, named by architecture
+        # GitHub lists a release's files by name. Every file is named
+        # tuxvitals-<version>-<architecture>.<format>, so each architecture's
+        # packages are listed together: aarch64's, then x86_64's.
+        run: |
+          cd artifacts
+          rm -f tuxvitals-*[0-9].tar.xz
+          for f in *; do
+            case "$f" in
+              "tuxvitals-$V-x86_64."* | "tuxvitals-$V-aarch64."*) ;;
+              *) echo "::error::$f is not named tuxvitals-$V-<x86_64|aarch64>.<format>"; exit 1 ;;
+            esac
+            case "$f" in
+              *.deb | *.rpm | *.pkg.tar.zst | *.pacman | *.AppImage | *.flatpak) ;;
+              *) echo "::error::Unexpected release file: $f"; exit 1 ;;
+            esac
+          done
+          # Every package for both architectures, or a job above lost one.
+          for f in x86_64.{deb,rpm,pkg.tar.zst,pacman,AppImage,flatpak} aarch64.{deb,rpm,AppImage,flatpak}; do
+            test -s "tuxvitals-$V-$f" || { echo "::error::tuxvitals-$V-$f is missing"; exit 1; }
+          done
+          # They are 1 to 5 MB. Much more is debug information left in.
+          find . -type f -size +10M -exec echo "::error::too big: {}" \; -exec false {} +
+          ls -l
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum -- * >SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 3

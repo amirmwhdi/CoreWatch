@@ -332,7 +332,7 @@ impl GpuSample {
         self.devices
             .iter()
             .filter_map(GpuDevice::usage)
-            .max_by(|a, b| a.total_cmp(b))
+            .max_by(f32::total_cmp)
     }
 
     /// The real GPUs, without virtual and display-only devices.

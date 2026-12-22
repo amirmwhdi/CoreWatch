@@ -1,5 +1,10 @@
 //! TuxVitals: a modern system monitor for Linux.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 mod admin;
 mod alerts;
 mod app_icons;
@@ -331,12 +336,21 @@ mod tests {
     fn templates_load() {
         super::register_resources().expect("resources");
         if gtk::init().is_err() {
+            // On CI there is always one: a check that skips itself is no check.
+            assert!(
+                std::env::var_os("TUXVITALS_NO_SKIPS").is_none(),
+                "no display to test the window on"
+            );
             eprintln!("no display: skipping template check");
             return;
         }
         let app = adw::Application::builder()
             .application_id("io.github.amirmwhdi.TuxVitals.Test")
+            .flags(super::gio::ApplicationFlags::NON_UNIQUE)
             .build();
+        // Started, as an application is before it makes its windows.
+        super::gio::prelude::ApplicationExt::register(&app, super::gio::Cancellable::NONE)
+            .expect("the application starts");
         let _window = super::window::Window::new(&app);
         let pages = [("cpu".to_owned(), "Processor".to_owned())];
         let _pref = super::preferences::PreferencesDialog::new(&pages);

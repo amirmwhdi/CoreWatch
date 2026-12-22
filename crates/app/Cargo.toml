@@ -21,3 +21,6 @@ tracing-appender.workspace = true
 
 [build-dependencies]
 glib-build-tools = "0.22"
+
+[lints]
+workspace = true

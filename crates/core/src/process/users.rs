@@ -123,6 +123,7 @@ pub(super) fn name_from_nss(uid: u32) -> Option<String> {
         // `buf.len()` long, and sets `found` to `&pwd` or null.
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: as above.
         let err = unsafe {
             libc::getpwuid_r(
                 uid,

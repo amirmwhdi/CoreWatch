@@ -435,7 +435,7 @@ mod sensors {
 
     /// A driver loaded again can take another chip's number.
     #[test]
-    fn a_chip_that_takes_anothers_number_is_not_taken_for_it() {
+    fn a_chip_with_the_number_of_another_is_not_taken_for_it() {
         let t = Tree::new("sensors-renumber");
         chip(
             &t,

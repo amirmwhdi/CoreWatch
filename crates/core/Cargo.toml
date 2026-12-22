@@ -15,3 +15,6 @@ thiserror.workspace = true
 rustix.workspace = true
 libc.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

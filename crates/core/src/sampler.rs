@@ -44,6 +44,10 @@ struct Outcome {
 /// together; the ones that take longer are logged.
 const PATIENCE: Duration = Duration::from_millis(250);
 
+/// The least time between two samples, also when one is asked for at once:
+/// speeds are differences, and mean nothing over a few milliseconds.
+const CLOSEST: Duration = Duration::from_millis(300);
+
 /// At most one slow-tick warning per collector this often.
 const SLOW_LOG_EVERY: Duration = Duration::from_secs(600);
 
@@ -277,25 +281,32 @@ impl Sampler {
             .spawn(move || {
                 let mut interval = self.interval;
                 let mut next = Instant::now();
-                loop {
+                'ticks: loop {
+                    let sampled = Instant::now();
                     if tx.force_send(workers.sample()).is_err() {
                         break; // receiver dropped: the window is gone
                     }
 
                     next += interval;
-                    let now = Instant::now();
-                    if next <= now {
-                        next = now; // fell behind: skip ticks instead of bursting
-                    }
-                    // Sleep until the next tick, but wake at once when signaled.
-                    match cmd_rx.recv_timeout(next - now) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Ok(SamplerCommand::SetInterval(new_interval)) => {
-                            interval = new_interval;
-                            next = Instant::now();
+                    // Fell behind: skip ticks instead of bursting.
+                    next = next.max(Instant::now());
+                    // Sleep until the next tick, or until shortly after this
+                    // one when signaled.
+                    loop {
+                        let left = next.saturating_duration_since(Instant::now());
+                        match cmd_rx.recv_timeout(left) {
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Ok(SamplerCommand::SetInterval(new_interval)) => {
+                                interval = new_interval;
+                                next = sampled + CLOSEST.min(interval);
+                            }
+                            Ok(SamplerCommand::SampleNow) => {
+                                next = next.min(sampled + CLOSEST);
+                            }
+                            Ok(SamplerCommand::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                                break 'ticks;
+                            }
                         }
-                        Ok(SamplerCommand::SampleNow) => next = Instant::now(),
-                        Ok(SamplerCommand::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 tracing::debug!("sampler stopped");
@@ -411,5 +422,12 @@ mod tests {
         handle.sample_now();
         rx.recv_blocking().unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
+        // Not right after the last one: a speed over no time means nothing.
+        let started = Instant::now();
+        for _ in 0..3 {
+            handle.sample_now();
+        }
+        rx.recv_blocking().unwrap();
+        assert!(started.elapsed() >= CLOSEST - Duration::from_millis(50));
     }
 }

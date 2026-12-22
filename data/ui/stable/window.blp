@@ -63,10 +63,16 @@ template $TvWindow: Adw.ApplicationWindow {
             }
           }
 
-          content: ListBox sidebar {
-            styles [
-              "navigation-sidebar",
-            ]
+          // Scrolls: with a page for every graphics card the list can be
+          // longer than the screen, and the window would not get shorter.
+          content: ScrolledWindow {
+            hscrollbar-policy: never;
+
+            child: ListBox sidebar {
+              styles [
+                "navigation-sidebar",
+              ]
+            };
           };
         };
       };

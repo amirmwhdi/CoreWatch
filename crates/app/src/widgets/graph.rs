@@ -431,8 +431,14 @@ mod imp {
             })
         }
 
-        /// The top's value and the time span, small, at the left edge.
+        /// The top's value and the time span, small, at the left edge, each
+        /// on a patch of the card's colour: the lines pass behind them.
         fn draw_captions(&self, snapshot: &gtk::Snapshot, height: f32, color: &gdk::RGBA) {
+            let patch = if adw::StyleManager::default().is_dark() {
+                gdk::RGBA::new(0.2, 0.2, 0.21, 0.8)
+            } else {
+                gdk::RGBA::new(1.0, 1.0, 1.0, 0.8)
+            };
             let top = match self.scale.get() {
                 Some(scale) => (scale.text)(self.target.get()),
                 None => String::from("100%"),
@@ -447,8 +453,13 @@ mod imp {
                 } else {
                     height - layout.pixel_size().1 as f32 - 4.0
                 };
+                let (w, h) = layout.pixel_size();
+                let around = graphene::Rect::new(-4.0, -1.0, w as f32 + 8.0, h as f32 + 2.0);
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(10.0, y));
+                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(around, 5.0));
+                snapshot.append_color(&patch, &around);
+                snapshot.pop();
                 snapshot.append_layout(&layout, color);
                 snapshot.restore();
             }
@@ -697,8 +708,7 @@ pub(crate) fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
     if style.find_property("accent-color-rgba").is_some() {
         return style.property::<gdk::RGBA>("accent-color-rgba");
     }
-    // GTK 4.14 has no other way to read a theme color.
-    #[allow(deprecated)]
+    #[allow(deprecated, reason = "GTK 4.14 has no other way to read a theme color")]
     widget
         .style_context()
         .lookup_color("accent_bg_color")

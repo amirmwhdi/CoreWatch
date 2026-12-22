@@ -172,7 +172,7 @@ impl NvmlSession for Session {
 
 type ProcessListFn = unsafe extern "C" fn(Device, *mut c_uint, *mut ProcessInfo) -> Ret;
 
-#[allow(non_snake_case)]
+#[allow(non_snake_case, reason = "the names of the library's own functions")]
 struct Api {
     nvmlShutdown: unsafe extern "C" fn() -> Ret,
     nvmlDeviceGetHandleByPciBusId_v2: unsafe extern "C" fn(*const c_char, *mut Device) -> Ret,
@@ -269,8 +269,10 @@ struct Nvml {
 }
 
 impl Nvml {
-    // Each symbol's type comes from the `Api` field it is stored in.
-    #[allow(clippy::missing_transmute_annotations)]
+    #[allow(
+        clippy::missing_transmute_annotations,
+        reason = "each symbol's type comes from the `Api` field it is stored in"
+    )]
     fn open() -> Result<Self, NvmlUnavailable> {
         // SAFETY: dlopen with a constant, NUL-terminated name.
         let lib = unsafe { libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_NOW) };
@@ -383,14 +385,18 @@ impl Nvml {
         Some(name.to_string_lossy().trim().to_owned())
     }
 
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "one comment below covers every call"
+    )]
     fn read(&self, d: Device) -> Reading {
         let api = &self.api;
         let u32_of = |f: &dyn Fn(*mut c_uint) -> Ret| {
             let mut value: c_uint = 0;
             (f(&mut value) == SUCCESS).then_some(value)
         };
-        let optional = |f: Option<U32Fn>| f.and_then(|f| u32_of(&|v| unsafe { f(d, v) }));
         // SAFETY (all calls below): a valid device handle and out pointers.
+        let optional = |f: Option<U32Fn>| f.and_then(|f| u32_of(&|v| unsafe { f(d, v) }));
         let mut util = [0 as c_uint; 2];
         let util_ret = unsafe { (api.nvmlDeviceGetUtilizationRates)(d, &mut util) };
         if util_ret == ERROR_GPU_IS_LOST || util_ret == ERROR_RESET_REQUIRED {
@@ -515,6 +521,10 @@ impl Nvml {
         }))
     }
 
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "one comment below covers every call"
+    )]
     fn specs(&self, d: Device) -> Specs {
         let api = &self.api;
         let u32_of = |f: Option<U32Fn>| {
