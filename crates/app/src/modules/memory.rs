@@ -7,7 +7,7 @@ use crate::widgets::rows::{plain_bar, set_bar};
 use crate::widgets::{set_subtitle, text_row, Graph};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::memory::{MemoryCollector, MemoryHardware, MemoryModule};
+use corewatch_core::memory::{MemoryCollector, MemoryHardware, MemoryModule, Zram};
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -35,6 +35,7 @@ struct MemoryPage {
     cached: adw::ActionRow,
     zfs: adw::ActionRow,
     zram: adw::ActionRow,
+    zswap: adw::ActionRow,
     swap: adw::ActionRow,
     swap_bar: gtk::LevelBar,
     pressure: adw::ActionRow,
@@ -64,6 +65,7 @@ impl MemoryPage {
             cached: ui.cached.get(),
             zfs: ui.zfs.get(),
             zram: ui.zram.get(),
+            zswap: ui.zswap.get(),
             swap: ui.swap.get(),
             swap_bar: ui.swap_bar.get(),
             pressure: ui.pressure.get(),
@@ -259,22 +261,8 @@ impl ResourcePage for MemoryPage {
                 ),
             );
         }
-        let zram = m.zram.filter(|z| z.original > 0);
-        self.zram.set_visible(zram.is_some());
-        if let Some(z) = zram {
-            set_subtitle(
-                &self.zram,
-                &format::fmt(
-                    // e.g. "2.1 GiB swapped, taking 700 MiB of RAM (3.0× smaller)"
-                    "{original} swapped, taking {in_ram} of RAM ({ratio}× smaller)",
-                    &[
-                        ("original", &size(z.original)),
-                        ("in_ram", &size(z.in_ram)),
-                        ("ratio", &format!("{:.1}", z.ratio().unwrap_or(1.0))),
-                    ],
-                ),
-            );
-        }
+        show_compressed(&self.zram, m.zram);
+        show_compressed(&self.zswap, m.zswap);
 
         if m.swap_total == 0 {
             set_subtitle(&self.swap, "No swap configured");
@@ -306,6 +294,26 @@ impl ResourcePage for MemoryPage {
     }
 }
 
+/// Memory kept compressed in RAM, in `row`; hidden while there is none.
+fn show_compressed(row: &adw::ActionRow, memory: Option<Zram>) {
+    let memory = memory.filter(|z| z.original > 0);
+    row.set_visible(memory.is_some());
+    if let Some(z) = memory {
+        set_subtitle(
+            row,
+            &format::fmt(
+                // e.g. "2.1 GiB swapped, taking 700 MiB of RAM (3.0× smaller)"
+                "{original} swapped, taking {in_ram} of RAM ({ratio}× smaller)",
+                &[
+                    ("original", &format::size(z.original)),
+                    ("in_ram", &format::size(z.in_ram)),
+                    ("ratio", &format!("{:.1}", z.ratio().unwrap_or(1.0))),
+                ],
+            ),
+        );
+    }
+}
+
 // The `CwMemoryPage` template from `data/ui/stable/memory-page.blp`.
 page_template!(MemoryView, "CwMemoryPage", "/io/github/amirmwhdi/Corewatch/ui/memory-page.ui", {
     graph: crate::widgets::Graph,
@@ -314,6 +322,7 @@ page_template!(MemoryView, "CwMemoryPage", "/io/github/amirmwhdi/Corewatch/ui/me
     cached: adw::ActionRow,
     zfs: adw::ActionRow,
     zram: adw::ActionRow,
+    zswap: adw::ActionRow,
     swap: adw::ActionRow,
     swap_bar: gtk::LevelBar,
     pressure: adw::ActionRow,

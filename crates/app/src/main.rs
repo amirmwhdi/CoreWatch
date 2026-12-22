@@ -180,6 +180,8 @@ fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
             );
             std::fs::write(dir.join("corewatch.txt"), about)?;
             let status = std::process::Command::new("tar")
+                // The archive names no owner either: that is the user's name.
+                .args(["--owner=0", "--group=0", "--numeric-owner"])
                 .arg("-czf")
                 .arg(&file)
                 .arg("-C")
@@ -197,8 +199,9 @@ fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
         Ok(stats) => {
             println!(
                 "Saved {} files to {}\n\
-                 It holds no processes, serial numbers or network addresses. \
-                 Attach it to an issue at https://github.com/amirmwhdi/CoreWatch/issues",
+                 Processes are left out; serial numbers, network addresses, UUIDs and \
+                 names are replaced. Issues are public: look through it before you \
+                 attach it to one at https://github.com/amirmwhdi/CoreWatch/issues",
                 stats.files,
                 file.display()
             );
@@ -231,8 +234,8 @@ Options:
                   Compare every reading with what the system's own tools
                   report (sensors, free, df, upower, iw, nvidia-smi, ...)
       --dump-hardware [FILE.tar.gz]
-                  Save the system files Corewatch reads (no processes, serial
-                  numbers or network addresses) to send with a bug report
+                  Save the system files Corewatch reads, without processes and
+                  with names and numbers replaced, to send with a bug report
   -V, --version   Print the version and exit
   -h, --help      Print this help and exit
 
