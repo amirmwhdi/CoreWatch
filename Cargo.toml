@@ -8,6 +8,8 @@ default-members = ["crates/core", "crates/app"]
 [workspace.package]
 version = "0.7.0"
 edition = "2021"
+# What the GTK bindings need; CI builds with it.
+rust-version = "1.92"
 license = "GPL-3.0-or-later"
 authors = ["Amirmahdi <https://github.com/amirmwhdi>"]
 repository = "https://github.com/amirmwhdi/corewatch"
@@ -28,8 +30,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
 [profile.release]
-# One codegen unit and full LTO make a smaller, slightly faster binary; the
-# symbols are stripped because packages ship no debug info.
+# One codegen unit and full LTO make a smaller, slightly faster binary. The
+# function names stay: without them the backtrace a crash leaves in the log
+# says nothing. Packages keep them too.
 lto = true
 codegen-units = 1
-strip = true
+strip = "debuginfo"

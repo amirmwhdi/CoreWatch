@@ -22,6 +22,10 @@ override_dh_auto_clean:
 	dh_auto_clean
 	rm -rf .cargo-home
 
+# Keep the function names, for the backtraces in the log (see Cargo.toml).
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym -Xcorewatch
+
 # vendor/*/Cargo.toml.orig are part of each crate's checksum: keep them.
 override_dh_clean:
 	dh_clean -XCargo.toml.orig

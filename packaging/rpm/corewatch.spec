@@ -2,19 +2,23 @@ Name:           corewatch
 Version:        0.7.0
 Release:        1%{?dist}
 Summary:        A modern system monitor for Linux
-License:        GPL-3.0-or-later
+# Corewatch itself, and the crates linked in (THIRD-PARTY-LICENSES).
+License:        GPL-3.0-or-later AND MIT AND Unicode-3.0
 URL:            https://github.com/amirmwhdi/CoreWatch
 # The tag tarball from GitHub. Cargo downloads the crates in %prep, so on
 # COPR enable "Internet access during builds" for this package.
 Source0:        %{url}/archive/v%{version}/CoreWatch-%{version}.tar.gz
 
-# The release profile already strips the binary.
+# The release profile keeps the function names, for the log's backtraces, and
+# nothing else to split off.
 %global debug_package %{nil}
+%global __strip /bin/true
 
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  gcc
 BuildRequires:  meson
+BuildRequires:  python3
 BuildRequires:  blueprint-compiler
 BuildRequires:  pkgconfig(gtk4) >= 4.14
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
@@ -63,6 +67,7 @@ export CARGO_NET_OFFLINE=true
 %files
 %license LICENSE
 %doc README.md
+%{_docdir}/corewatch/THIRD-PARTY-LICENSES
 %{_bindir}/corewatch
 %{_libexecdir}/corewatch-daemon
 %{_unitdir}/corewatch-daemon.service
