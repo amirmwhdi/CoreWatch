@@ -71,15 +71,18 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
             moving(2.0, 0.0),
         );
     }
-    let df = r
-        .tool("df", &["-B1", "--output=target,size,used,avail"])
-        .map(|t| tools::parse_df(&t));
+    // Only these mounts, one at a time: a dead network mount elsewhere would
+    // hang `df`, and one that fails would cost all the others.
     for fs in &d.filesystems {
         let mount = fs.mount_point.to_string_lossy().into_owned();
-        let row = df
-            .as_ref()
-            .map(|m| m.get(&mount).copied())
-            .map_err(Clone::clone);
+        let row = if fs.fs_type == "zfs" {
+            Err(String::from(
+                "df shows each dataset by itself, not what the pool holds",
+            ))
+        } else {
+            r.tool("df", &["-B1", "--output=target,size,used,avail", &mount])
+                .map(|t| tools::parse_df(&t).into_values().next())
+        };
         r.number(
             S,
             format!("{mount} size"),

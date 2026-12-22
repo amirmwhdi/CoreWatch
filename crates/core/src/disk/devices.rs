@@ -25,6 +25,14 @@ pub(crate) fn physical_size(root: &SysRoot, name: &str) -> Option<u64> {
     {
         return None;
     }
+    // One path to an NVMe drive reached over several (nvme0c1n1): the
+    // drive's own entry (nvme0n1) counts the same requests.
+    if name
+        .strip_prefix("nvme")
+        .is_some_and(|rest| rest.contains('c'))
+    {
+        return None;
+    }
     // Partitions have no /sys/block entry; virtual disks have no `device`.
     if !root.sys_path(&format!("block/{name}/device")).exists() {
         return None;

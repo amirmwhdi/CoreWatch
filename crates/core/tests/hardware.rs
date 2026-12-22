@@ -151,7 +151,7 @@ fn a_hardware_dump_holds_nothing_that_identifies_the_machine() {
     assert!(has("new_attribute"));
     let root = SysRoot::at(&copy);
     let entries = corewatch_core::disk::parse_mountinfo(
-        &std::fs::read_to_string(root.proc_path("self/mountinfo")).unwrap(),
+        std::fs::read_to_string(root.proc_path("self/mountinfo")).unwrap(),
     )
     .unwrap();
     let points: Vec<_> = entries
@@ -208,4 +208,123 @@ fn a_dump_is_put_together_where_nobody_else_can_look() {
     assert_eq!(mode & 0o777, 0o700);
     // A folder that cannot be made is an error, not a fallback.
     assert!(corewatch_core::dump::private_dir(&parent.join("nowhere")).is_err());
+}
+
+mod filesystems {
+    use super::*;
+    use corewatch_core::disk::{DiskCollector, Space, SpaceProbe};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    const GB: u64 = 1_000_000_000;
+
+    /// `statvfs` on ZFS: what the dataset holds itself, and the pool's free
+    /// space.
+    struct Zfs;
+    impl SpaceProbe for Zfs {
+        fn space(&self, mount_point: &Path) -> Option<Space> {
+            let used = match mount_point.to_str()? {
+                "/" => 20 * GB,
+                "/home" => 700 * GB,
+                _ => return None,
+            };
+            Some(Space {
+                total: used + 280 * GB,
+                used,
+                available: 280 * GB,
+            })
+        }
+    }
+
+    fn drives(name: &str, mountinfo: &str) -> Tree {
+        let t = Tree::new(name);
+        t.write("proc/diskstats", "");
+        t.write("proc/self/mountinfo", mountinfo);
+        t
+    }
+
+    #[test]
+    fn a_zfs_pool_holds_what_all_its_datasets_hold() {
+        let t = drives(
+            "zfs-pool",
+            "40 1 0:40 / / rw - zfs rpool/ROOT/ubuntu rw\n\
+             41 40 0:41 / /home rw - zfs rpool/USERDATA/home rw\n",
+        );
+        let root = t.root();
+        let mut c = DiskCollector::with_probe(&root, Box::new(Zfs), Instant::now()).unwrap();
+        let mut snap = Snapshot::new();
+        c.collect(&root, &mut snap).unwrap();
+        let fs = snap.disk.unwrap().filesystems;
+        assert_eq!(fs.len(), 1);
+        assert_eq!(fs[0].mount_point, Path::new("/"));
+        assert_eq!(fs[0].source, "rpool");
+        assert_eq!(fs[0].space.used, 720 * GB);
+        assert_eq!(fs[0].space.total, 1000 * GB);
+        assert!((fs[0].space.used_fraction() - 0.72).abs() < 1e-6);
+    }
+
+    /// `/bad` hangs until the test ends; the others count up.
+    struct OneDead(std::sync::atomic::AtomicU64);
+    impl SpaceProbe for OneDead {
+        fn space(&self, mount_point: &Path) -> Option<Space> {
+            if mount_point == Path::new("/bad") {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(Space {
+                total: 100,
+                used: n + 1,
+                available: 99 - n,
+            })
+        }
+    }
+
+    #[test]
+    fn a_dead_mount_leaves_the_others_alone() {
+        let t = drives(
+            "dead-mount",
+            "40 1 8:1 / /bad rw - ext4 /dev/sda1 rw\n\
+             41 1 8:2 / /good rw - ext4 /dev/sda2 rw\n",
+        );
+        let root = t.root();
+        let probe = Box::new(OneDead(Default::default()));
+        let mut c = DiskCollector::with_probe(&root, probe, Instant::now()).unwrap();
+        let mut used = Vec::new();
+        let started = Instant::now();
+        for _ in 0..12 {
+            let mut snap = Snapshot::new();
+            c.collect(&root, &mut snap).unwrap();
+            let fs = snap.disk.unwrap().filesystems;
+            used.push(
+                fs.iter()
+                    .find(|f| f.mount_point == Path::new("/good"))
+                    .map(|f| f.space.used),
+            );
+        }
+        // Held up once, on the first tick; there from the second on, and
+        // still refreshed after that.
+        assert!(started.elapsed() < Duration::from_millis(600));
+        assert_eq!(used[1], Some(1));
+        assert!(used[11] > used[1], "{used:?}");
+    }
+
+    #[test]
+    fn a_path_to_an_nvme_drive_is_not_a_drive() {
+        let t = drives("nvme-paths", "");
+        for name in ["nvme0n1", "nvme0c1n1"] {
+            t.write(&format!("sys/block/{name}/device/model"), "Drive\n");
+            t.write(&format!("sys/block/{name}/size"), "1000\n");
+        }
+        t.write(
+            "proc/diskstats",
+            "259 0 nvme0n1 1 0 2 0 1 0 2 0 0 0 0\n259 1 nvme0c1n1 1 0 2 0 1 0 2 0 0 0 0\n",
+        );
+        let root = t.root();
+        let mut c = DiskCollector::new(&root).unwrap();
+        let mut snap = Snapshot::new();
+        c.collect(&root, &mut snap).unwrap();
+        let disks = snap.disk.unwrap().disks;
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks[0].name, "nvme0n1");
+    }
 }
