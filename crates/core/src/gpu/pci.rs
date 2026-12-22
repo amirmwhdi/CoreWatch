@@ -84,11 +84,7 @@ pub fn model_name(pci_ids: &str, ids: &PciIds) -> Option<String> {
         }
     }
     let device_name = device_name?;
-    let bracket = device_name.rfind('[').and_then(|start| {
-        device_name[start + 1..]
-            .strip_suffix(']')
-            .map(str::to_owned)
-    });
+    let bracket = in_brackets(&device_name);
     // A subsystem name is often a laptop model ("ThinkPad T14"); take it only
     // when it names the same kind of card as the bracket ("Radeon ...").
     let family = bracket
@@ -96,7 +92,15 @@ pub fn model_name(pci_ids: &str, ids: &PciIds) -> Option<String> {
         .and_then(|b| b.split_whitespace().next())
         .map(str::to_owned);
     let subsystem = subsystem_name.filter(|s| family.as_deref().is_some_and(|f| s.contains(f)));
+    // Some boards repeat the chip: "Navi 21 [Sapphire Nitro+ Radeon …]".
+    let subsystem = subsystem.map(|s| in_brackets(&s).unwrap_or(s));
     Some(subsystem.or(bracket).unwrap_or(device_name))
+}
+
+/// The marketing name behind a chip's: `GA106 [GeForce RTX 3060]`.
+fn in_brackets(name: &str) -> Option<String> {
+    let start = name.rfind('[')?;
+    name[start + 1..].strip_suffix(']').map(str::to_owned)
 }
 
 /// A vendor's name in `pci.ids` text (`"Sapphire Technology Limited"`).
@@ -123,6 +127,8 @@ mod tests {
 \t67df  Ellesmere [Radeon RX 470/480/570/570X/580/580X/590]
 \t\t1462 3417  Radeon RX 580 Armor 4G OC
 \t\t1028 1234  Some OEM Board
+\t73a5  Navi 21 [Radeon RX 6950 XT]
+\t\t1da2 441d  Navi 21 [Sapphire Nitro+ Radeon RX 6950 XT]
 \t67ef  Baffin [Radeon RX 460/560D / Pro 450/455/460/555/555X/560/560X]
 10de  NVIDIA Corporation
 \t2504  GA106 [GeForce RTX 3060 Lite Hash Rate]
@@ -148,6 +154,11 @@ mod tests {
         assert_eq!(
             name(ids("1002", "67df", "1462", "3417")).as_deref(),
             Some("Radeon RX 580 Armor 4G OC")
+        );
+        // A board that repeats the chip's name.
+        assert_eq!(
+            name(ids("1002", "73a5", "1da2", "441d")).as_deref(),
+            Some("Sapphire Nitro+ Radeon RX 6950 XT")
         );
         // An OEM board name that is not a card name: the bracket.
         assert_eq!(

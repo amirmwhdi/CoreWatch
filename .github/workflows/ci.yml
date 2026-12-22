@@ -204,7 +204,7 @@ jobs:
           /tmp/venv/bin/pip install --quiet typos==1.53.0 actionlint-py==1.7.12.25 shellcheck-py==0.12.0.1 zizmor==1.33.1
           echo /tmp/venv/bin >>"$GITHUB_PATH"
       - name: Shell scripts
-        run: shellcheck scripts/*.sh packaging/debian/postinst
+        run: shellcheck scripts/*.sh scripts/*/*.sh packaging/debian/postinst
       - name: Workflows, and the scripts inside them
         run: actionlint
       - name: Security of the workflows

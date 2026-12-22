@@ -8,8 +8,9 @@
 </h1>
 
 <p align="center">
-  <strong>Everything your Linux system is doing, in one place.</strong><br>
-  A fast, native system monitor and task manager for the GNOME desktop, written in Rust with GTK4 and libadwaita.
+  <strong>Everything your Linux computer is doing, in one place.</strong><br>
+  A fast, native system monitor and task manager for the GNOME desktop,<br>
+  written in Rust with GTK 4 and libadwaita.
 </p>
 
 <p align="center">
@@ -30,24 +31,25 @@
 </p>
 
 <p align="center">
-  <img src="data/screenshots/light/overview.png" alt="TuxVitals, a Linux system monitor: Overview page in the light style" width="49%">
-  <img src="data/screenshots/dark/overview.png" alt="TuxVitals, a Linux system monitor: Overview page in the dark style" width="49%">
+  <img src="data/screenshots/light/overview.png" alt="TuxVitals, a Linux system monitor: the Overview page in the light style" width="49%">
+  <img src="data/screenshots/dark/overview.png" alt="TuxVitals, a Linux system monitor: the Overview page in the dark style" width="49%">
 </p>
 
----
+TuxVitals shows what your computer is doing right now: how busy the processor
+and the graphics card are, what fills the memory, which drives and networks
+are working, how warm everything is, and which apps are behind it.
 
-TuxVitals is a system monitor and task manager for Linux. It shows what your
-computer is doing right now: how busy the processor (CPU) and graphics card
-(GPU: NVIDIA, AMD or Intel) are, how much memory is in use, which drives and
-network connections are working, how warm everything is, and which apps are
-responsible. It reads everything straight from the Linux kernel, so it
-starts in an instant and stays light while it runs.
+- **See who is responsible.** Processor, memory, graphics, disk and network
+  use of every process, one by one or grouped by app.
+- **Know your graphics card.** AMD, NVIDIA and Intel: load per engine, video
+  memory, clocks, every temperature with its limit, power and fans.
+- **Catch trouble early.** Drive health, and a notification when something
+  runs hot or full.
+- **Light and private.** It reads the Linux kernel's own numbers, needs no
+  password, and never connects to the internet.
 
-It is made to feel at home on a modern Linux desktop. It follows your light
-or dark style and your accent color, fits a phone-sized window as well as a
-large monitor, and runs as a normal user, without a password. Only a few extra
-readings, such as the processor's power, need the optional
-[administrator access](#administrator-access).
+It follows your light or dark style and your accent color, and fits a
+phone-sized window as well as a large monitor.
 
 > **Status: 0.7, preview.** TuxVitals is young and changing quickly. Bug
 > reports and ideas are very welcome in
@@ -64,56 +66,74 @@ you can watch the processor while you look at your disks.
 ### Processes
 
 <p align="center">
-  <img src="data/screenshots/light/processes.png" alt="TuxVitals Processes page: Linux processes with CPU, memory and network use" width="80%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/screenshots/dark/processes.png">
+    <img src="data/screenshots/light/processes.png" alt="TuxVitals Processes page: Linux processes with CPU, memory, GPU, download and upload use" width="85%">
+  </picture>
 </p>
 
-Every running process with its app icon, CPU and memory use, and how fast it
-is downloading and uploading. Sort by any column, search by name or process ID,
-show only your own processes, and end a process (or force-stop one that does not
-listen) right from the list.
+Every process with its app's icon, its processor, memory and graphics use,
+and how fast it is downloading and uploading. Sort by any column, search by
+name, user or process ID, show whole apps instead of single processes, and
+end what is stuck.
 
 ### Processor
 
 <p align="center">
-  <img src="data/screenshots/dark/processor.png" alt="TuxVitals Processor page: total and per-core CPU usage, frequency and sensors" width="80%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/screenshots/dark/processor.png">
+    <img src="data/screenshots/light/processor.png" alt="TuxVitals Processor page: total and per-core CPU usage, frequency, power and pressure" width="85%">
+  </picture>
 </p>
 
-Total usage over the last minute, a small graph for each logical core, the
-processor's model, core and thread count and current frequency, its power
-(from its energy counters, with [administrator access](#administrator-access)),
-and its temperature sensors and fan.
+Total usage, a small graph for each logical core, the clock it really runs
+at, and its temperatures and fan. Its power needs the optional
+[administrator access](#administrator-access).
 
 ### Graphics
 
 <p align="center">
-  <img src="data/screenshots/light/graphics.png" alt="TuxVitals Graphics page: GPU load, clocks, video memory, temperature and power on Linux" width="80%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/screenshots/dark/graphics.png">
+    <img src="data/screenshots/light/graphics.png" alt="TuxVitals Graphics page: GPU load, engines, video memory, temperature and power on Linux" width="85%">
+  </picture>
 </p>
 
-A page for each graphics card, named the way you know it ("AMD Radeon
-RX 580", "GeForce RTX 3060"), whether it is discrete or integrated: its
-load and each engine (3D, compute, video), video and shared memory, core
-and memory clock, every temperature sensor with its limit, power and its
-limit, fans, voltage, PCIe link, why it is slowing down, the processes on
-it, and its driver, VBIOS and board. See
+A page for each graphics card, named the way you know it: its load and
+engines, video memory, clocks, every temperature with its limit, power, fans,
+PCIe link, why it is slowing down, and the processes on it. See
 [which cards report what](#graphics-cards).
 
 ### Disks
 
 <p align="center">
-  <img src="data/screenshots/dark/disks.png" alt="TuxVitals Disks page: activity, speed and temperature of each drive" width="80%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/screenshots/dark/disks.png">
+    <img src="data/screenshots/light/disks.png" alt="TuxVitals Disks page: activity, speed, temperature and SMART health of each drive" width="85%">
+  </picture>
 </p>
 
-How busy each drive is, its read and write speed, its temperature, and how
-full each mounted filesystem is.
+How busy each drive is, how fast it reads and writes, its temperature and its
+SMART health, and how full each filesystem is.
 
 ### Network
 
 <p align="center">
-  <img src="data/screenshots/light/network.png" alt="TuxVitals Network page: download and upload speed of each network interface" width="80%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/screenshots/dark/network.png">
+    <img src="data/screenshots/light/network.png" alt="TuxVitals Network page: download and upload speed of each network interface" width="85%">
+  </picture>
 </p>
 
 Download and upload speed of every connection, with its addresses, link speed
-and Wi-Fi signal strength.
+and Wi-Fi signal.
+
+There are pages for **memory**, down to the installed modules, for the other
+**sensors** of your computer, and for the **battery** of a laptop, with its
+charge over the last day.
+
+<sub>The pictures show a made-up computer
+([`scripts/screenshots`](scripts/screenshots)).</sub>
 
 ## Features
 
@@ -135,7 +155,8 @@ and Wi-Fi signal strength.
   generation and later, ARM big.LITTLE) which cores are performance and
   which efficient.
 - **Memory:** used, available, cache and buffers, swap, compressed memory
-  (zram and zswap), and a usage graph.
+  (zram and zswap), the installed modules (type, speed, slots, maker), and a
+  usage graph.
 - **Pressure:** how much of the time tasks waited for the processor,
   memory or disks (the kernel's pressure stall information), on the
   Overview and on each of those pages: a better answer to "why is it slow"
@@ -156,8 +177,8 @@ and Wi-Fi signal strength.
   address, and are not counted twice.
 - **Sensors:** temperatures and fan speeds appear on the page they belong to
   (the CPU temperature and the CPU fan on the Processor page, drive
-  temperatures on Disks, and so on); everything else, like motherboard sensors and case
-  fans, is on the Sensors page.
+  temperatures on Disks, and so on); everything else, like motherboard
+  sensors and case fans, is on the Sensors page.
 - **Battery:** charge level graph and the charge over the last day (from
   UPower), charging status, time remaining, health,
   power draw and charge cycles, on laptops.
@@ -298,7 +319,8 @@ with vendored crates (`scripts/vendored-tarball.sh`).
 
 TuxVitals was called Corewatch up to version 0.7. The `.deb`, `.rpm` and Arch
 packages replace the old one, and your settings are taken over at the first
-start. If you had Administrator Access on, turn it on again in Preferences:
+start. Until the first release under the new name is out, the downloads of 0.7
+still say `corewatch`. If you had Administrator Access on, turn it on again in Preferences:
 the system service has a new name too. The Flatpak and the AppImage are
 separate programs under the new name; remove the old one yourself.
 
@@ -491,7 +513,11 @@ scripts/version.sh bump 0.4.0 notes.txt     # new version, one note per line
 ```
 
 The notes become the metainfo release and the Debian and RPM changelog
-entries. Then commit `release: <version>`, tag `v<version>` and push the
+entries. When the program looks different than before, take the screenshots again:
+`scripts/screenshots/take.sh` runs it on a made-up computer, away from your
+desktop, and replaces the pictures in `data/screenshots`.
+
+Then commit `release: <version>`, tag `v<version>` and push the
 tag:
 
 ```sh
