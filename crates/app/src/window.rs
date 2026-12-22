@@ -384,7 +384,7 @@ pub fn present(app: &adw::Application) {
         }
         // Keep watching: hide the window and keep sampling. Hidden, the pages
         // draw nothing and the process list is not scanned every tick.
-        let alerts = crate::settings::AppSettings::load_cached().alerts;
+        let alerts = crate::settings::AppSettings::load().alerts;
         if alerts.enabled && alerts.background {
             window.set_visible(false);
             if !told_background.replace(true) {

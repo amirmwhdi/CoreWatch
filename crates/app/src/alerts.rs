@@ -78,7 +78,7 @@ struct State {
 /// Check one snapshot and send or withdraw notifications. Called once per
 /// tick from the window's update loop.
 pub fn check(app: &gio::Application, snapshot: &Snapshot) {
-    let settings = AppSettings::load_cached().alerts;
+    let settings = AppSettings::load().alerts;
     if !settings.enabled {
         STATE.with(|s| withdraw_all(app, &mut s.borrow_mut()));
         return;

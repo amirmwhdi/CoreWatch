@@ -797,7 +797,7 @@ fn gpu_of(
 /// A right click on any column's title opens a menu that shows or hides
 /// each column but the name; the choice is kept in the settings.
 fn column_menu(columns: &gtk::ColumnView) {
-    let hidden = crate::settings::AppSettings::load_cached().hidden_columns;
+    let hidden = crate::settings::AppSettings::load().hidden_columns;
     let group = gio::SimpleActionGroup::new();
     let menu = gio::Menu::new();
     let list = columns.columns();
