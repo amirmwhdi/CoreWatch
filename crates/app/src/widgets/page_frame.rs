@@ -67,10 +67,15 @@ impl PageFrame {
             imp.misses.get().saturating_add(1)
         };
         imp.misses.set(misses);
-        let unavailable = misses >= MISSES_BEFORE_BANNER;
+        let unavailable = self.is_unavailable();
         if imp.banner.is_revealed() != unavailable {
             imp.banner.set_revealed(unavailable);
         }
         unavailable
+    }
+
+    /// Whether the page went without data for several ticks in a row.
+    pub fn is_unavailable(&self) -> bool {
+        self.imp().misses.get() >= MISSES_BEFORE_BANNER
     }
 }

@@ -1,7 +1,8 @@
 //! `BatteryChart`: the battery's charge over the last hours or days, each
 //! stretch colored by where its power was going: green while charging, the
 //! accent color on battery, gray plugged in and full. Gaps (the computer off
-//! or asleep) are left empty. Pointing at it says the time, charge and state.
+//! or asleep) are left empty. Pointing at it says the time, charge and state;
+//! a screen reader is told the charge now and the lowest and highest shown.
 
 use crate::battery_history::{is_gap, Power, Sample, GAP};
 use adw::prelude::*;
@@ -26,6 +27,7 @@ mod imp {
         pub now: Cell<i64>,
         /// Shown instead of the chart: why there is no history.
         pub message: RefCell<Option<String>>,
+        pub style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -51,6 +53,12 @@ mod imp {
                 tooltip.set_text(Some(&text));
                 true
             });
+            obj.update_property(&[gtk::accessible::Property::Label("Battery charge history")]);
+            *self.style_handlers.borrow_mut() = super::super::graph::redraw_with_style(&*obj);
+        }
+
+        fn dispose(&self) {
+            super::super::graph::forget_style(self.style_handlers.take());
         }
     }
 
@@ -91,10 +99,13 @@ mod imp {
 
             if let Some(message) = self.message.borrow().as_deref() {
                 let layout = widget.create_pango_layout(Some(message));
-                let (tw, th) = layout.pixel_size();
+                layout.set_width(plot.width() as i32 * pango::SCALE);
+                layout.set_alignment(pango::Alignment::Center);
+                layout.set_wrap(pango::WrapMode::WordChar);
+                let th = layout.pixel_size().1;
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(
-                    plot.x() + (plot.width() - tw as f32) / 2.0,
+                    plot.x(),
                     plot.y() + (plot.height() - th as f32) / 2.0,
                 ));
                 snapshot.append_layout(&layout, &faint(0.6));
@@ -211,7 +222,7 @@ mod imp {
             }
             Some(format!(
                 "{} · {} · {}",
-                when(t),
+                crate::format::when(t),
                 crate::format::percent(s.charge),
                 s.power.label()
             ))
@@ -254,60 +265,71 @@ fn colors(widget: &impl IsA<gtk::Widget>) -> Colors {
     }
 }
 
-/// `t` as a person reads it: "Today 14:05", "Yesterday 22:40",
-/// "Mon 3 Nov 09:12".
-pub fn when(t: i64) -> String {
-    let Ok(then) = glib::DateTime::from_unix_local(t) else {
-        return String::new();
+/// Where the time labels go between `start` and `now`, and what they say:
+/// every hour, every four hours, or every midnight, depending on the span.
+fn ticks(start: i64, now: i64) -> Vec<(i64, String)> {
+    let Ok(first) = glib::DateTime::from_unix_local(start) else {
+        return Vec::new();
     };
-    let Ok(now) = glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let same_day = |a: &glib::DateTime, b: &glib::DateTime| a.ymd() == b.ymd();
-    let time = then
-        .format("%H:%M")
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    if same_day(&then, &now) {
-        crate::format::fmt("Today {time}", &[("time", &time)])
-    } else if now.add_days(-1).is_ok_and(|y| same_day(&then, &y)) {
-        crate::format::fmt("Yesterday {time}", &[("time", &time)])
-    } else {
-        then.format("%a %-d %b %H:%M")
-            .map(|s| s.to_string())
-            .unwrap_or_default()
-    }
+    ticks_from(&first, now)
 }
 
-/// Where the time labels go between `start` and `now`, and what they say:
-/// every hour, every few hours, or every midnight, depending on the span.
-fn ticks(start: i64, now: i64) -> Vec<(i64, String)> {
-    let span = now - start;
-    let step = match span {
-        s if s <= 8 * 3600 => 3600,
-        s if s <= 2 * 24 * 3600 => 4 * 3600,
-        _ => 24 * 3600,
+/// [`ticks`] in the time zone of `start`.
+fn ticks_from(start: &glib::DateTime, now: i64) -> Vec<(i64, String)> {
+    let hours = match now - start.to_unix() {
+        s if s <= 8 * 3600 => 1,
+        s if s <= 2 * 24 * 3600 => 4,
+        _ => 24,
     };
     let mut out = Vec::new();
-    let Ok(first) = glib::DateTime::from_unix_local(start) else {
-        return out;
-    };
-    // The first whole step after `start`, in local time.
-    let offset = first.utc_offset().as_seconds();
-    let local = start + offset;
-    let mut t = (local / step + 1) * step - offset;
-    while t < now {
-        if let Ok(d) = glib::DateTime::from_unix_local(t) {
-            let label = if step == 24 * 3600 {
-                d.format("%a")
-            } else {
-                d.format("%H:%M")
+    // Counted in days and hours of the calendar, not in seconds: around a
+    // clock change a day has 23 or 25 hours.
+    let (year, month, day) = start.ymd();
+    let midnight = glib::DateTime::new(&start.timezone(), year, month, day, 0, 0, 0.0)
+        .unwrap_or(start.clone());
+    for d in 0..=8 {
+        let Ok(day) = midnight.add_days(d) else { break };
+        let (year, month, date) = day.ymd();
+        for hour in (0..24).step_by(hours) {
+            let at = glib::DateTime::new(&start.timezone(), year, month, date, hour, 0, 0.0);
+            // An hour that a clock change skipped: GLib gives the next one.
+            let Some(at) = at.ok().filter(|t| t.hour() == hour) else {
+                continue;
             };
-            out.push((t, label.map(|s| s.to_string()).unwrap_or_default()));
+            let t = at.to_unix();
+            if t <= start.to_unix() {
+                continue;
+            }
+            if t >= now {
+                return out;
+            }
+            let label = if hours == 24 {
+                crate::format::weekday(&at).to_owned()
+            } else {
+                crate::format::clock(&at)
+            };
+            out.push((t, label));
         }
-        t += step;
     }
     out
+}
+
+/// What the chart shows, in words: "64% now, on battery. Between 20% and
+/// 100% in this time."
+fn in_words(samples: &[Sample]) -> String {
+    let Some(last) = samples.last() else {
+        return String::new();
+    };
+    let low = samples.iter().map(|s| s.charge).fold(1.0, f32::min);
+    let high = samples.iter().map(|s| s.charge).fold(0.0, f32::max);
+    let percent = crate::format::percent;
+    format!(
+        "{} now, {}. Between {} and {} in the time shown.",
+        percent(last.charge),
+        last.power.label().to_lowercase(),
+        percent(low),
+        percent(high)
+    )
 }
 
 glib::wrapper! {
@@ -322,6 +344,7 @@ impl BatteryChart {
         let imp = self.imp();
         imp.span.set(span);
         imp.now.set(now);
+        self.update_property(&[gtk::accessible::Property::Description(&in_words(&samples))]);
         *imp.samples.borrow_mut() = samples;
         *imp.message.borrow_mut() = None;
         self.queue_draw();
@@ -329,7 +352,55 @@ impl BatteryChart {
 
     /// Show `message` instead of a chart.
     pub fn set_message(&self, message: &str) {
+        self.update_property(&[gtk::accessible::Property::Description(message)]);
         *self.imp().message.borrow_mut() = Some(message.to_owned());
         self.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_stay_at_midnight_across_a_clock_change() {
+        // Berlin went from summer to winter time on 25 October 2026.
+        let berlin = glib::TimeZone::from_identifier(Some("Europe/Berlin"));
+        let Some(berlin) = berlin else { return };
+        let start = glib::DateTime::new(&berlin, 2026, 10, 22, 15, 0, 0.0).unwrap();
+        let now = start.add_days(7).unwrap().to_unix();
+        let ticks = ticks_from(&start, now);
+        let days: Vec<&str> = ticks.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(days, ["Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Thu"]);
+        for (t, _) in ticks {
+            let at = glib::DateTime::from_unix_utc(t).unwrap();
+            assert_eq!(at.to_timezone(&berlin).unwrap().hour(), 0);
+        }
+    }
+
+    #[test]
+    fn a_day_is_labeled_every_four_hours() {
+        let start = glib::DateTime::from_utc(2026, 11, 2, 9, 30, 0.0).unwrap();
+        let ticks = ticks_from(&start, start.to_unix() + 24 * 3600);
+        let hours: Vec<i64> = ticks.iter().map(|(t, _)| t / 3600 % 24).collect();
+        assert_eq!(hours, [12, 16, 20, 0, 4, 8]);
+    }
+
+    #[test]
+    fn the_history_in_words() {
+        let at = |time, charge, power| Sample {
+            time,
+            charge,
+            power,
+        };
+        let words = in_words(&[
+            at(0, 0.2, Power::Charging),
+            at(60, 1.0, Power::PluggedIn),
+            at(120, 0.64, Power::OnBattery),
+        ]);
+        assert_eq!(
+            words,
+            "64% now, on battery. Between 20% and 100% in the time shown."
+        );
     }
 }

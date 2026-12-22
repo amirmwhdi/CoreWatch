@@ -3,14 +3,16 @@
 
 use super::{Module, ResourcePage};
 use crate::format;
-use crate::widgets::{Graph, SensorGroup};
+use crate::widgets::rows::{set_bar, usage_bar};
+use crate::widgets::{set_label, set_subtitle, text_row, Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::disk::{DiskCollector, DiskDevice, DiskKind, Filesystem};
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 mod health;
@@ -27,23 +29,35 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
 };
 
-/// Filesystems above this share of used space get the warning colour.
-const SPACE_WARNING: f64 = 0.9;
+/// Filesystems above this share of used space are called almost full.
+const SPACE_WARNING: f32 = 0.9;
 
 struct DiskPage {
     sensors: SensorGroup,
     root: gtk::Widget,
     disks_box: gtk::Box,
     no_disks: gtk::Label,
-    /// Widgets per disk, keyed by kernel name; kept while the disk stays
-    /// plugged in so its graph keeps its history.
-    disks: RefCell<BTreeMap<String, DiskBlock>>,
+    /// Widgets per disk, by kernel name; kept while the disk stays plugged
+    /// in so its graph keeps its history.
+    disks: RefCell<HashMap<String, DiskBlock>>,
+    /// The disks shown, in order; `None` before the first sample.
+    order: RefCell<Option<Vec<DiskId>>>,
     fs_group: adw::PreferencesGroup,
     pressure_group: adw::PreferencesGroup,
     pressure: adw::ActionRow,
-    fs_rows: RefCell<Vec<(PathBuf, adw::ActionRow, gtk::LevelBar)>>,
+    /// `None` before the first sample.
+    fs_rows: RefCell<Option<Vec<(PathBuf, adw::ActionRow, gtk::LevelBar)>>>,
+}
+
+/// What tells one disk from the next that gets its name (two USB drives
+/// that are both `sdb`): the name, the model and the size.
+type DiskId = (String, String, u64);
+
+fn disk_id(d: &DiskDevice) -> DiskId {
+    (d.name.clone(), d.model.clone(), d.size)
 }
 
 impl DiskPage {
@@ -56,6 +70,7 @@ impl DiskPage {
             disks_box: ui.disks_box.get(),
             no_disks: ui.no_disks.get(),
             disks: RefCell::default(),
+            order: RefCell::default(),
             fs_group: ui.fs_group.get(),
             pressure_group: ui.pressure_group.get(),
             pressure: ui.pressure.get(),
@@ -68,77 +83,115 @@ impl DiskPage {
     /// Add blocks for new disks and drop blocks for unplugged ones; blocks of
     /// disks that stay keep their widgets.
     fn sync_disks(&self, devices: &[DiskDevice]) {
+        let mut ids: Vec<DiskId> = devices.iter().map(disk_id).collect();
+        ids.sort_by(|a, b| natural(&a.0, &b.0));
+        let mut order = self.order.borrow_mut();
+        if order.as_ref() == Some(&ids) {
+            return;
+        }
+        // The first sample's disks were there at boot, as far as is known.
+        let since_boot = order.is_none();
         let mut blocks = self.disks.borrow_mut();
-        let same =
-            blocks.len() == devices.len() && devices.iter().all(|d| blocks.contains_key(&d.name));
-        if !same {
-            blocks.retain(|name, block| {
-                let keep = devices.iter().any(|d| &d.name == name);
-                if !keep {
-                    self.disks_box.remove(&block.container);
-                }
-                keep
-            });
-            for device in devices {
-                blocks
-                    .entry(device.name.clone())
-                    .or_insert_with(|| DiskBlock::new(device));
+        for old in order.iter().flatten().filter(|id| !ids.contains(id)) {
+            if let Some(block) = blocks.remove(&old.0) {
+                self.disks_box.remove(&block.container);
             }
-            // Re-append in name order so the layout matches the sorted list.
-            for block in blocks.values() {
+            // The next disk with this name has a health of its own.
+            crate::drive_smart::forget(&old.0);
+        }
+        for device in devices {
+            blocks
+                .entry(device.name.clone())
+                .or_insert_with(|| DiskBlock::new(device, since_boot));
+        }
+        for (name, ..) in &ids {
+            if let Some(block) = blocks.get(name) {
                 if block.container.parent().is_some() {
                     self.disks_box.remove(&block.container);
                 }
                 self.disks_box.append(&block.container);
             }
-            self.no_disks.set_visible(devices.is_empty());
         }
-        for device in devices {
-            if let Some(block) = blocks.get(&device.name) {
-                block.update(device);
-            }
-        }
+        self.no_disks.set_visible(ids.is_empty());
+        *order = Some(ids);
     }
 
     /// Rebuild the rows only when the set of mount points changes; otherwise
     /// just refresh their text.
     fn sync_filesystems(&self, filesystems: &[Filesystem]) {
-        let mut rows = self.fs_rows.borrow_mut();
-        let same = rows.len() == filesystems.len()
-            && rows
-                .iter()
-                .zip(filesystems)
-                .all(|((path, _, _), fs)| path == &fs.mount_point);
+        let mut shown = self.fs_rows.borrow_mut();
+        let same = shown.as_ref().is_some_and(|rows| {
+            rows.iter()
+                .map(|(path, ..)| path)
+                .eq(filesystems.iter().map(|fs| &fs.mount_point))
+        });
         if !same {
-            for (_, row, _) in rows.drain(..) {
-                self.fs_group.remove(&row);
+            for (_, row, _) in shown.iter().flatten() {
+                self.fs_group.remove(row);
             }
-            for fs in filesystems {
-                let row = adw::ActionRow::builder()
-                    .title(fs.mount_point.to_string_lossy().as_ref())
-                    .subtitle_selectable(true)
-                    .build();
-                let bar = space_bar();
+            let rows = filesystems.iter().map(|fs| {
+                let row = text_row(&fs.mount_point.to_string_lossy());
+                row.set_subtitle_selectable(true);
+                let bar = usage_bar(120);
                 row.add_suffix(&bar);
                 self.fs_group.add(&row);
-                rows.push((fs.mount_point.clone(), row, bar));
-            }
+                (fs.mount_point.clone(), row, bar)
+            });
+            *shown = Some(rows.collect());
             self.fs_group.set_visible(!filesystems.is_empty());
         }
-        for ((_, row, bar), fs) in rows.iter().zip(filesystems) {
-            row.set_subtitle(&format::fmt(
-                // e.g. "120 GiB of 500 GiB used · ext4 · /dev/nvme0n1p2"
-                "{used} of {total} used · {type} · {device}",
-                &[
-                    ("used", &format::size(fs.space.used)),
-                    ("total", &format::size(fs.space.total)),
-                    ("type", &fs.fs_type),
-                    ("device", &fs.source),
-                ],
-            ));
-            bar.set_value(f64::from(fs.space.used_fraction()));
+        for ((_, row, bar), fs) in shown.iter().flatten().zip(filesystems) {
+            set_subtitle(row, &filesystem_text(fs));
+            let what = format!("Space used on {}", fs.mount_point.display());
+            set_bar(bar, fs.space.used_fraction(), almost_full(fs), &what);
         }
     }
+}
+
+/// Whether the filesystem is worth a warning. One mounted read-only (a DVD,
+/// an image) is always full.
+fn almost_full(fs: &Filesystem) -> bool {
+    !fs.read_only && fs.space.used_fraction() >= SPACE_WARNING
+}
+
+/// "120 GiB of 500 GiB used · ext4 · /dev/nvme0n1p2", with "Almost full" or
+/// "read-only" where it is.
+fn filesystem_text(fs: &Filesystem) -> String {
+    let mut parts = Vec::new();
+    if almost_full(fs) {
+        parts.push(String::from("Almost full"));
+    }
+    parts.push(format!(
+        "{} of {} used",
+        format::size(fs.space.used),
+        format::size(fs.space.total)
+    ));
+    if fs.read_only {
+        parts.push(String::from("read-only"));
+    }
+    parts.push(fs.fs_type.clone());
+    parts.push(fs.source.clone());
+    parts.join(" · ")
+}
+
+/// Kernel names in the order people count: `nvme2n1` before `nvme10n1`.
+fn natural(a: &str, b: &str) -> Ordering {
+    // Split into runs of digits and of everything else.
+    fn runs(s: &str) -> Vec<(Option<u64>, &str)> {
+        let mut out = Vec::new();
+        let mut rest = s;
+        while let Some(first) = rest.chars().next() {
+            let digits = first.is_ascii_digit();
+            let end = rest
+                .find(|c: char| c.is_ascii_digit() != digits)
+                .unwrap_or(rest.len());
+            let (run, tail) = rest.split_at(end);
+            out.push((run.parse().ok(), run));
+            rest = tail;
+        }
+        out
+    }
+    runs(a).cmp(&runs(b))
 }
 
 impl ResourcePage for DiskPage {
@@ -158,10 +211,26 @@ impl ResourcePage for DiskPage {
         self.root.clone()
     }
 
+    fn record(&self, snapshot: &Snapshot) {
+        let Some(disk) = &snapshot.disk else { return };
+        self.sync_disks(&disk.disks);
+        let blocks = self.disks.borrow();
+        for device in &disk.disks {
+            if let (Some(block), Some(busy)) = (blocks.get(&device.name), device.busy) {
+                block.graph.push(busy);
+            }
+        }
+    }
+
     fn update(&self, snapshot: &Snapshot) {
         self.sensors.update(snapshot.sensors.as_ref());
         let Some(disk) = &snapshot.disk else { return };
-        self.sync_disks(&disk.disks);
+        let blocks = self.disks.borrow();
+        for device in &disk.disks {
+            if let Some(block) = blocks.get(&device.name) {
+                block.update(device);
+            }
+        }
         self.sync_filesystems(&disk.filesystems);
         self.pressure_group.set_visible(disk.pressure.is_some());
         format::set_pressure_row(&self.pressure, disk.pressure.as_ref(), true);
@@ -180,9 +249,12 @@ impl ResourcePage for DiskPage {
 struct DiskBlock {
     container: gtk::Box,
     description: gtk::Label,
+    /// Since when the drive counts what it read and wrote: "since boot".
+    since: &'static str,
     /// Units the description was written in; see `format::units_generation`.
-    units: std::cell::Cell<u32>,
+    units: Cell<u32>,
     graph: Graph,
+    activity: adw::ActionRow,
     read: adw::ActionRow,
     write: adw::ActionRow,
     /// Hidden for drives without a sensor.
@@ -192,7 +264,7 @@ struct DiskBlock {
 }
 
 impl DiskBlock {
-    fn new(device: &DiskDevice) -> Self {
+    fn new(device: &DiskDevice, since_boot: bool) -> Self {
         let title = gtk::Label::builder()
             .label(device.model.as_str())
             .xalign(0.0)
@@ -207,17 +279,24 @@ impl DiskBlock {
             .build();
 
         let graph = Graph::new(100);
+        graph.show_captions();
         graph.update_property(&[gtk::accessible::Property::Label(&format::fmt(
             "Activity of {model}",
             &[("model", &device.model)],
         ))]);
 
-        let row = |title: &str| adw::ActionRow::builder().title(title).subtitle("…").build();
+        let row = |title: &str| {
+            let row = text_row(title);
+            row.set_subtitle("…");
+            row
+        };
+        let activity = row("Activity");
         let (read, write) = (row("Read"), row("Write"));
         let rows = adw::PreferencesGroup::new();
         let temp = row("Temperature");
         temp.set_visible(false);
         let health = health::HealthRow::new();
+        rows.add(&activity);
         rows.add(&read);
         rows.add(&write);
         rows.add(&temp);
@@ -235,8 +314,14 @@ impl DiskBlock {
         Self {
             container,
             description,
-            units: std::cell::Cell::new(format::units_generation()),
+            since: match device.kind {
+                DiskKind::Usb | DiskKind::Removable => "since it was connected",
+                _ if since_boot => "since boot",
+                _ => "since it was connected",
+            },
+            units: Cell::new(format::units_generation()),
             graph,
+            activity,
             read,
             write,
             temp,
@@ -245,20 +330,39 @@ impl DiskBlock {
     }
 
     fn update(&self, device: &DiskDevice) {
-        if self.units.replace(format::units_generation()) != format::units_generation() {
-            self.description.set_label(&block_description(device));
+        let units = format::units_generation();
+        if self.units.replace(units) != units {
+            set_label(&self.description, &block_description(device));
         }
-        if let Some(busy) = device.busy {
-            self.graph.push(busy);
-        }
-        self.read
-            .set_subtitle(&transfer(device.read_bps, device.read_total));
-        self.write
-            .set_subtitle(&transfer(device.write_bps, device.written_total));
+        set_subtitle(
+            &self.activity,
+            &device.busy.map_or_else(
+                || "…".to_owned(),
+                |busy| format!("Busy {} of the time", format::percent(busy)),
+            ),
+        );
+        set_subtitle(
+            &self.read,
+            &transfer(device.read_bps, device.read_total, self.since),
+        );
+        set_subtitle(
+            &self.write,
+            &transfer(device.write_bps, device.written_total, self.since),
+        );
         // The kernel's sensor when there is one, otherwise UDisks (SMART).
-        let temp_c = device
-            .temp_c
-            .or_else(|| crate::drive_smart::celsius(&device.name));
+        let smart = crate::drive_smart::temperature(&device.name);
+        let temp = match (device.temp_c, smart) {
+            (Some(now), _) => Some(format::celsius(now)),
+            // UDisks reads it every ten minutes, but not while a hard disk
+            // sleeps: say how old it is then.
+            (None, Some((then, age))) if age >= OLD_READING => Some(format!(
+                "{}, read {} ago",
+                format::celsius(then),
+                format::duration(age.as_secs())
+            )),
+            (None, Some((then, _))) => Some(format::celsius(then)),
+            (None, None) => None,
+        };
         // Drives that never report one say so; others (UDisks may still
         // be asked) show the row once a value comes.
         let never = match device.kind {
@@ -268,22 +372,17 @@ impl DiskBlock {
             DiskKind::Emmc => Some("Not reported by eMMC"),
             _ => None,
         };
-        self.temp.set_visible(temp_c.is_some() || never.is_some());
-        if let (None, Some(why)) = (temp_c, never) {
-            if self.temp.subtitle().as_deref() != Some(why) {
-                self.temp.set_subtitle(why);
-            }
-        }
-        if let Some(temp) = temp_c {
-            let text = format::celsius(temp);
-            if self.temp.subtitle().as_deref() != Some(text.as_str()) {
-                self.temp.set_subtitle(&text);
-            }
+        self.temp.set_visible(temp.is_some() || never.is_some());
+        if let Some(text) = temp.as_deref().or(never) {
+            set_subtitle(&self.temp, text);
         }
         self.health
             .update(crate::drive_smart::health(&device.name).as_ref());
     }
 }
+
+/// A temperature from UDisks older than this is shown with its age.
+const OLD_READING: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
 /// "NVMe · 512 GiB · nvme0n1"
 fn block_description(device: &DiskDevice) -> String {
@@ -299,15 +398,9 @@ fn block_description(device: &DiskDevice) -> String {
 }
 
 /// "12.3 MiB/s · 4.1 GiB since boot"; "…" while the speed is not known yet.
-fn transfer(bps: Option<u64>, total: u64) -> String {
+fn transfer(bps: Option<u64>, total: u64, since: &str) -> String {
     match bps {
-        Some(bps) => format::fmt(
-            "{speed} · {total} since boot",
-            &[
-                ("speed", &format::speed(bps)),
-                ("total", &format::size(total)),
-            ],
-        ),
+        Some(bps) => format!("{} · {} {since}", format::speed(bps), format::size(total)),
         None => "…".to_owned(),
     }
 }
@@ -323,84 +416,45 @@ fn kind_label(kind: DiskKind) -> String {
     }
 }
 
-/// A level bar that keeps the normal colour up to [`SPACE_WARNING`] and turns
-/// to the warning colour above it. GTK styles the range below the first offset
-/// with that offset's name, so "high" (normal) covers 0–90% and "low"
-/// (warning) covers the rest.
-fn space_bar() -> gtk::LevelBar {
-    let bar = gtk::LevelBar::builder()
-        .width_request(120)
-        .valign(gtk::Align::Center)
-        .build();
-    for name in [
-        gtk::LEVEL_BAR_OFFSET_LOW,
-        gtk::LEVEL_BAR_OFFSET_HIGH,
-        gtk::LEVEL_BAR_OFFSET_FULL,
-    ] {
-        bar.remove_offset_value(Some(name));
-    }
-    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, SPACE_WARNING);
-    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 1.0);
-    bar
-}
+// The `CwDiskPage` template from `data/ui/stable/disk-page.blp`.
+page_template!(DiskView, "CwDiskPage", "/io/github/amirmwhdi/Corewatch/ui/disk-page.ui", {
+    sensors_group: adw::PreferencesGroup,
+    disks_box: gtk::Box,
+    no_disks: gtk::Label,
+    fs_group: adw::PreferencesGroup,
+    pressure_group: adw::PreferencesGroup,
+    pressure: adw::ActionRow,
+});
 
-/// The `CwDiskPage` template from `data/ui/stable/disk-page.blp`.
-mod view {
-    use crate::widgets::Graph;
-    use adw::subclass::prelude::*;
-    use gtk::prelude::StaticTypeExt;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corewatch_core::disk::Space;
 
-    mod imp {
-        use super::*;
-
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/disk-page.ui")]
-        pub struct DiskView {
-            #[template_child]
-            pub sensors_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub disks_box: TemplateChild<gtk::Box>,
-            #[template_child]
-            pub no_disks: TemplateChild<gtk::Label>,
-            #[template_child]
-            pub fs_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub pressure_group: TemplateChild<adw::PreferencesGroup>,
-            #[template_child]
-            pub pressure: TemplateChild<adw::ActionRow>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for DiskView {
-            const NAME: &'static str = "CwDiskPage";
-            type Type = super::DiskView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                Graph::ensure_type();
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for DiskView {}
-        impl WidgetImpl for DiskView {}
-        impl BinImpl for DiskView {}
+    #[test]
+    fn disks_in_the_order_people_count() {
+        let mut names = ["sdb", "nvme10n1", "nvme2n1", "sda", "nvme2n2"];
+        names.sort_by(|a, b| natural(a, b));
+        assert_eq!(names, ["nvme2n1", "nvme2n2", "nvme10n1", "sda", "sdb"]);
     }
 
-    glib::wrapper! {
-        pub struct DiskView(ObjectSubclass<imp::DiskView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl DiskView {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
+    #[test]
+    fn full_filesystems_say_so_in_words() {
+        let fs = |used, read_only| Filesystem {
+            mount_point: "/mnt".into(),
+            source: "/dev/sda1".into(),
+            fs_type: "ext4".into(),
+            read_only,
+            space: Space {
+                total: 100,
+                used,
+                available: 100 - used,
+            },
+        };
+        assert!(filesystem_text(&fs(95, false)).starts_with("Almost full · "));
+        assert!(!filesystem_text(&fs(50, false)).contains("full"));
+        // A DVD is always full.
+        assert!(!almost_full(&fs(100, true)));
+        assert!(filesystem_text(&fs(100, true)).contains("read-only"));
     }
 }

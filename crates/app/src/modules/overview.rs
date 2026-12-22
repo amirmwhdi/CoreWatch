@@ -7,12 +7,16 @@
 
 use super::{battery, network, Module, ResourcePage};
 use crate::format;
-use crate::widgets::Graph;
+use crate::widgets::page_frame::MISSES_BEFORE_BANNER;
+use crate::widgets::rows::{set_bar, usage_bar};
+use crate::widgets::{set_label, set_subtitle, text_row, Graph, Scale};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
+use corewatch_core::gpu::{GpuDevice, GpuSample};
 use corewatch_core::system::SystemCollector;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::glib;
+use std::cell::Cell;
 
 fn collector(_root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(SystemCollector))
@@ -26,6 +30,14 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
+};
+
+/// How the graph of the drives' speeds scales: no further in than 1 MiB/s.
+const DISK_SCALE: Scale = Scale {
+    floor: 1024.0 * 1024.0,
+    round: format::speed_scale,
+    text: |top| format::speed(top as u64),
 };
 
 struct OverviewPage {
@@ -50,11 +62,16 @@ impl OverviewPage {
         let gpus = view.imp().gpus.get();
         let card = |page: &str, title: String, icon: &str| Card::new(&cards, page, &title, icon);
         Self {
-            cpu: card("cpu", String::from("Processor"), "computer-symbolic"),
+            cpu: card("cpu", String::from("Processor"), "cw-processor-symbolic"),
             memory: card("memory", String::from("Memory"), "drive-multidisk-symbolic"),
-            gpu: card("gpu", String::from("Graphics"), "video-display-symbolic"),
-            disk: card("disk", String::from("Disks"), "drive-harddisk-symbolic"),
-            network: Card::new_autoscale(&cards, "network", "Network", "network-wireless-symbolic"),
+            gpu: card("gpu", String::from("Graphics"), "cw-graphics-symbolic"),
+            disk: card("disk", String::from("Disks"), "drive-harddisk-symbolic").scaled(DISK_SCALE),
+            network: card(
+                "network",
+                String::from("Network"),
+                "network-wireless-symbolic",
+            )
+            .scaled(network::SCALE),
             system: card(
                 "processes",
                 String::from("System"),
@@ -94,13 +111,8 @@ impl OverviewPage {
                 self.gpus.remove(&row);
             }
             for d in devices {
-                let row = adw::ActionRow::builder()
-                    .title(d.info.name.as_str())
-                    .build();
-                let bar = gtk::LevelBar::builder()
-                    .width_request(100)
-                    .valign(gtk::Align::Center)
-                    .build();
+                let row = text_row(&d.info.name);
+                let bar = usage_bar(100);
                 let value = gtk::Label::builder()
                     .css_classes(["numeric", "dim-label"])
                     .build();
@@ -122,53 +134,113 @@ impl OverviewPage {
             if let Some(t) = d.temp_c {
                 parts.push(format::celsius(t as f32));
             }
-            row.set_subtitle(&parts.join(" · "));
+            set_subtitle(row, &parts.join(" · "));
             let gpu = d.info.kind.is_gpu();
             bar.set_visible(gpu && d.usage().is_some());
-            bar.set_value(f64::from(d.usage().unwrap_or(0.0)));
-            value.set_label(&if !gpu {
-                String::from("No monitoring data")
-            } else {
+            let what = format!("Load of {}", d.info.name);
+            set_bar(bar, d.usage().unwrap_or(0.0), false, &what);
+            let load = if gpu {
                 super::gpu::load_text(d.load)
-            });
+            } else {
+                String::from("No monitoring data")
+            };
+            set_label(value, &load);
         }
     }
 
     /// The Pressure card: the resource tasks waited for most, and the card
     /// opens that resource's page.
     fn update_pressure(&self, s: &Snapshot) {
-        let all = [
-            ("cpu", "CPU", s.cpu.as_ref().and_then(|c| c.pressure)),
-            (
-                "memory",
-                "Memory",
-                s.memory.as_ref().and_then(|m| m.pressure),
-            ),
-            ("disk", "I/O", s.disk.as_ref().and_then(|d| d.pressure)),
-        ];
-        let known: Vec<_> = all
-            .iter()
-            .filter_map(|(page, name, p)| Some((*page, *name, p.as_ref()?.some)))
-            .collect();
-        let Some(&(page, name, worst)) = known.iter().max_by(|a, b| a.2.total_cmp(&b.2)) else {
+        let known = pressures(s);
+        let Some(&(page, name, worst)) = worst(&known) else {
+            self.pressure.show(None);
             return;
         };
         let value = if worst < 0.01 {
             String::from("None")
         } else {
-            format::fmt(
-                "{resource} {share}",
-                &[("resource", &name), ("share", &format::percent(worst))],
-            )
+            format!("{name} {}", format::percent(worst))
         };
         let detail = known
             .iter()
             .map(|(_, name, share)| format!("{name} {}", format::percent(*share)))
             .collect::<Vec<_>>()
             .join(" · ");
-        self.pressure.set(Some(worst), &value, &detail);
-        self.pressure.open_page(page);
+        self.pressure.show(Some((value, detail)));
+        self.pressure.open_page(page, page_name(page));
     }
+
+    fn update_gpu(&self, s: &Snapshot) {
+        let Some(sample) = &s.gpu else {
+            self.gpu.show(None);
+            return;
+        };
+        // Every card was unplugged.
+        let Some(g) = at_work(sample) else {
+            self.gpu.hide();
+            return;
+        };
+        // Like the GPU page: usage when the driver reports it, else the clock.
+        let value = match (g.usage(), g.freq_mhz) {
+            _ if g.asleep => String::from("Asleep"),
+            (Some(usage), _) => format::percent(usage),
+            // A stopped clock: the chip is at rest.
+            (None, Some(0)) => String::from("Idle"),
+            (None, Some(mhz)) => format!("{mhz} MHz"),
+            // No load and no clock (nouveau): what it does report.
+            (None, None) => g
+                .temp_c
+                .map(|t| format::celsius(t as f32))
+                .unwrap_or_else(|| "—".to_owned()),
+        };
+        self.gpu.show(Some((value, g.info.name.clone())));
+        // The page of the card shown, not the first one's.
+        self.gpu
+            .open_page(super::gpu::page_of(sample, &g.info.id), "Graphics");
+    }
+}
+
+/// The card at work: on a hybrid laptop the discrete one sleeps most of the
+/// time while the integrated one draws the screen.
+fn at_work(gpu: &GpuSample) -> Option<&GpuDevice> {
+    gpu.gpus()
+        .find(|d| !d.asleep)
+        .or_else(|| gpu.gpus().next())
+        .or(gpu.devices.first())
+}
+
+/// How much of the time tasks waited for each resource: (its page, its
+/// name, the share).
+fn pressures(s: &Snapshot) -> Vec<(&'static str, &'static str, f32)> {
+    let cpu = s.cpu.as_ref().and_then(|c| c.pressure);
+    let memory = s.memory.as_ref().and_then(|m| m.pressure);
+    let disk = s.disk.as_ref().and_then(|d| d.pressure);
+    [
+        ("cpu", "CPU", cpu),
+        ("memory", "Memory", memory),
+        ("disk", "I/O", disk),
+    ]
+    .into_iter()
+    .filter_map(|(page, name, p)| Some((page, name, p?.some)))
+    .collect()
+}
+
+fn worst<T, U>(known: &[(T, U, f32)]) -> Option<&(T, U, f32)> {
+    known.iter().max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+fn page_name(page: &str) -> &'static str {
+    match page {
+        "memory" => "Memory",
+        "disk" => "Disks",
+        _ => "Processor",
+    }
+}
+
+/// The load average per online core: at 1.0 every core had work waiting.
+fn load_share(s: &Snapshot) -> Option<f32> {
+    let cores = s.cpu.as_ref().map_or(1, |c| c.cores.len().max(1));
+    Some((s.system.as_ref()?.load[0] / cores as f32).clamp(0.0, 1.0))
 }
 
 impl ResourcePage for OverviewPage {
@@ -188,134 +260,96 @@ impl ResourcePage for OverviewPage {
         self.root.clone()
     }
 
-    fn update(&self, s: &Snapshot) {
-        if let Some(cpu) = &s.cpu {
-            let mut details = Vec::new();
-            if let Some(mhz) = cpu.max_freq_mhz() {
-                details.push(ghz(mhz));
-            }
-            if let Some(t) = s.sensors.as_ref().and_then(|s| s.cpu_celsius()) {
-                details.push(format::celsius(t));
-            }
-            self.cpu.set(
-                Some(cpu.usage),
-                &format::percent(cpu.usage),
-                &details.join(" · "),
-            );
-        }
+    fn record(&self, s: &Snapshot) {
+        self.cpu.record(s.cpu.as_ref().map(|c| c.usage));
+        self.memory
+            .record(s.memory.as_ref().map(|m| m.used_fraction()));
+        self.gpu
+            .record(s.gpu.as_ref().and_then(at_work).map(|g| match g.asleep {
+                true => 0.0,
+                false => g.usage().or_else(|| g.freq_fraction()).unwrap_or(0.0),
+            }));
+        self.disk.record_pair(
+            s.disk
+                .as_ref()
+                .map(|d| (sum(d, |d| d.read_bps), sum(d, |d| d.write_bps))),
+        );
+        self.network
+            .record_pair(s.network.as_ref().map(|n| (n.rx_bps(), n.tx_bps())));
+        self.system.record(load_share(s));
+        self.pressure.record(worst(&pressures(s)).map(|p| p.2));
+        self.battery.record(
+            s.battery
+                .as_ref()
+                .and_then(|b| b.combined())
+                .map(|b| b.capacity),
+        );
+    }
 
-        if let Some(m) = &s.memory {
-            self.memory.set(
-                Some(m.used_fraction()),
-                &format::percent(m.used_fraction()),
-                &format::fmt(
-                    "{used} of {total}",
-                    &[
-                        ("used", &format::size(m.used)),
-                        ("total", &format::size(m.total)),
-                    ],
-                ),
-            );
-        }
+    fn update(&self, s: &Snapshot) {
+        self.cpu.show(s.cpu.as_ref().map(|cpu| {
+            let clock = cpu
+                .max_freq_mhz()
+                .map(|mhz| format!("{:.1} GHz", f64::from(mhz) / 1000.0));
+            let temperature = s
+                .sensors
+                .as_ref()
+                .and_then(|s| s.cpu_celsius())
+                .map(format::celsius);
+            let details: Vec<String> = clock.into_iter().chain(temperature).collect();
+            (format::percent(cpu.usage), details.join(" · "))
+        }));
+
+        self.memory.show(s.memory.as_ref().map(|m| {
+            (
+                format::percent(m.used_fraction()),
+                format!("{} of {}", format::size(m.used), format::size(m.total)),
+            )
+        }));
 
         self.update_gpus(s);
-        // The card at work: on a hybrid laptop the discrete one sleeps most
-        // of the time while the integrated one draws the screen.
-        if let Some(g) = s.gpu.as_ref().and_then(|g| {
-            g.gpus()
-                .find(|d| !d.asleep)
-                .or_else(|| g.gpus().next())
-                .or(g.devices.first())
-        }) {
-            // Like the GPU page: usage when the driver reports it, else the clock.
-            let value = match (g.usage(), g.freq_mhz) {
-                _ if g.asleep => String::from("Asleep"),
-                (Some(usage), _) => format::percent(usage),
-                // A stopped clock: the chip is at rest.
-                (None, Some(0)) => String::from("Idle"),
-                (None, Some(mhz)) => format::fmt("{cur} MHz", &[("cur", &mhz)]),
-                // No load and no clock (nouveau): what it does report.
-                (None, None) => g
-                    .temp_c
-                    .map(|t| format::celsius(t as f32))
-                    .unwrap_or_else(|| "—".to_owned()),
-            };
-            let share = if g.asleep {
-                Some(0.0)
-            } else {
-                g.usage().or_else(|| g.freq_fraction())
-            };
-            self.gpu.set(share, &value, &g.info.name);
-        }
+        self.update_gpu(s);
 
-        if let Some(d) = &s.disk {
-            let busiest = d.disks.iter().filter_map(|d| d.busy).fold(0.0, f32::max);
-            let sum = |f: fn(&corewatch_core::disk::DiskDevice) -> Option<u64>| {
-                d.disks.iter().filter_map(f).fold(0, u64::saturating_add)
-            };
-            self.disk.set(
-                Some(busiest),
-                &format::speed(d.total_bps()),
-                &format::fmt(
-                    "Read {read} · Write {write}",
-                    &[
-                        ("read", &format::speed(sum(|d| d.read_bps))),
-                        ("write", &format::speed(sum(|d| d.write_bps))),
-                    ],
+        self.disk.show(s.disk.as_ref().map(|d| {
+            (
+                format::speed(d.total_bps()),
+                format!(
+                    "Read {} · Write {}",
+                    format::speed(sum(d, |d| d.read_bps)),
+                    format::speed(sum(d, |d| d.write_bps))
                 ),
-            );
-        }
+            )
+        }));
 
-        if let Some(n) = &s.network {
-            self.network
-                .graph
-                .push_pair(n.rx_bps() as f32, n.tx_bps() as f32);
-            self.network.set(
-                None,
-                &format::fmt(
-                    // download speed, e.g. "↓ 1.2 MiB/s"
-                    "↓ {speed}",
-                    &[("speed", &format::net_speed(n.rx_bps()))],
-                ),
-                &format::fmt(
-                    // upload speed, e.g. "↑ 40 KiB/s"
-                    "↑ {speed}",
-                    &[("speed", &format::net_speed(n.tx_bps()))],
-                ),
-            );
-        }
+        self.network.show(s.network.as_ref().map(|n| {
+            (
+                format!("↓ {}", format::net_speed(n.rx_bps())),
+                format!("↑ {}", format::net_speed(n.tx_bps())),
+            )
+        }));
 
-        if let Some(sys) = &s.system {
-            // Load per core: 1.0 means every core had work waiting on average.
-            let cores = s.cpu.as_ref().map_or(1, |c| c.info.logical.max(1));
-            let load = sys.load[0] / cores as f32;
-            let load_text = format!("{:.2}", sys.load[0]);
-            let detail = match &s.processes {
-                Some(p) => format::fmt(
-                    format::plural(
-                        p.processes.len(),
-                        "Load {load} · {n} process",
-                        "Load {load} · {n} processes",
-                    ),
-                    &[("load", &load_text), ("n", &p.processes.len())],
-                ),
-                None => format::fmt("Load {load}", &[("load", &load_text)]),
-            };
-            self.system.set(
-                Some(load.clamp(0.0, 1.0)),
-                &uptime(sys.uptime_secs),
-                &detail,
-            );
-        }
+        // The graph is the load, so the load is the big number.
+        self.system.show(s.system.as_ref().map(|sys| {
+            let mut details = vec![format!("Up {}", format::duration(sys.uptime_secs))];
+            if let Some(p) = &s.processes {
+                let n = p.processes.len();
+                details.push(format!("{n} {}", format::plural(n, "process", "processes")));
+            }
+            (format!("Load {:.2}", sys.load[0]), details.join(" · "))
+        }));
 
         self.update_pressure(s);
 
-        if let Some(b) = s.battery.as_ref().and_then(|b| b.combined()) {
-            self.battery.set(
-                Some(b.capacity),
-                &format::percent(b.capacity),
-                &battery::state_label(b.state),
-            );
+        match &s.battery {
+            None => self.battery.show(None),
+            Some(b) => match b.combined() {
+                Some(b) => self.battery.show(Some((
+                    format::percent(b.capacity),
+                    battery::state_label(b.state),
+                ))),
+                // Taken out.
+                None => self.battery.hide(),
+            },
         }
     }
 
@@ -328,32 +362,12 @@ impl ResourcePage for OverviewPage {
     }
 }
 
-/// Time since boot: "2 days 3 h", "3 h 12 min", "12 min".
-fn uptime(secs: u64) -> String {
-    let (days, hours, minutes) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
-    if days > 0 {
-        format::fmt(
-            // uptime, e.g. "2 days 3 h"
-            format::plural(days, "{days} day {hours} h", "{days} days {hours} h"),
-            &[("days", &days), ("hours", &hours)],
-        )
-    } else if hours > 0 {
-        // uptime, e.g. "3 h 12 min"
-        format::fmt(
-            "{hours} h {minutes} min",
-            &[("hours", &hours), ("minutes", &minutes)],
-        )
-    } else {
-        // uptime, e.g. "12 min"
-        format::fmt("{minutes} min", &[("minutes", &minutes)])
-    }
-}
-
-/// "3.4 GHz"
-fn ghz(mhz: u32) -> String {
-    let value = format!("{:.1}", f64::from(mhz) / 1000.0);
-    // a processor clock, e.g. "3.4 GHz"
-    format::fmt("{value} GHz", &[("value", &value)])
+/// One speed of every drive together.
+fn sum(
+    d: &corewatch_core::disk::DiskSample,
+    f: fn(&corewatch_core::disk::DiskDevice) -> Option<u64>,
+) -> u64 {
+    d.disks.iter().filter_map(f).fold(0, u64::saturating_add)
 }
 
 /// A button showing one resource. Hidden until its data first arrives.
@@ -362,19 +376,14 @@ struct Card {
     value: gtk::Label,
     detail: gtk::Label,
     graph: Graph,
+    /// Snapshots in a row without this card's data.
+    misses: Cell<u32>,
 }
 
 impl Card {
     fn new(cards: &gtk::FlowBox, page: &str, title: &str, icon: &str) -> Self {
-        Self::with_graph(cards, page, title, icon, Graph::new(GRAPH_MAX))
-    }
-
-    fn new_autoscale(cards: &gtk::FlowBox, page: &str, title: &str, icon: &str) -> Self {
-        let graph = Graph::new_autoscale(GRAPH_MAX, network::GRAPH_FLOOR);
-        Self::with_graph(cards, page, title, icon, graph)
-    }
-
-    fn with_graph(cards: &gtk::FlowBox, page: &str, title: &str, icon: &str, graph: Graph) -> Self {
+        // The card is the button; the small graph inside is decoration.
+        let graph = Graph::decorative(GRAPH_MAX);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         heading.append(&gtk::Image::from_icon_name(icon));
         heading.append(
@@ -395,7 +404,6 @@ impl Card {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["dim-label", "caption"])
             .build();
-        // The card is the button; the small graph inside is decoration.
         graph.remove_css_class("card");
         graph.set_can_target(false);
 
@@ -410,9 +418,17 @@ impl Card {
             .css_classes(["card", "cw-card"])
             .action_name("app.show-page")
             .action_target(&page.to_variant())
-            .tooltip_text(format::fmt("Open {page}", &[("page", &title)]))
             .visible(false)
             .build();
+        // What it opens; its name is its title, and its numbers describe it.
+        button.set_tooltip_text(Some(&format!(
+            "Open {}",
+            match page {
+                "processes" => "Processes",
+                _ => title,
+            }
+        )));
+        button.update_property(&[gtk::accessible::Property::Label(title)]);
         cards.append(&button);
         // Focus the card itself, not the FlowBox cell around it.
         if let Some(cell) = button.parent() {
@@ -424,34 +440,84 @@ impl Card {
             value,
             detail,
             graph,
+            misses: Cell::new(0),
         }
     }
 
-    /// The page the card opens.
-    fn open_page(&self, page: &str) {
+    /// A card for speeds, whose graph finds its own top.
+    fn scaled(self, scale: Scale) -> Self {
+        self.graph.set_scale(scale);
+        self
+    }
+
+    /// The page the card opens, and its name.
+    fn open_page(&self, page: &str, name: &str) {
         let target = page.to_variant();
         if self.button.action_target_value().as_ref() != Some(&target) {
             self.button.set_action_target_value(Some(&target));
         }
+        let tooltip = format!("Open {name}");
+        if self.button.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+            self.button.set_tooltip_text(Some(&tooltip));
+        }
     }
 
-    /// Show the card with new numbers. `fraction` feeds the graph; `None`
-    /// leaves the graph to the caller (two-line graphs).
-    fn set(&self, fraction: Option<f32>, value: &str, detail: &str) {
-        if !self.button.is_visible() {
-            self.button.set_visible(true);
+    /// Add to the graph; `None` when this snapshot lacks the card's data,
+    /// which leaves a gap.
+    fn record(&self, value: Option<f32>) {
+        self.count(value.is_some());
+        if let Some(value) = value {
+            self.graph.push(value);
+        }
+    }
+
+    fn record_pair(&self, values: Option<(u64, u64)>) {
+        self.count(values.is_some());
+        if let Some((a, b)) = values {
+            self.graph.push_pair(a as f32, b as f32);
+        }
+    }
+
+    fn count(&self, has_data: bool) {
+        self.misses.set(if has_data {
+            0
+        } else {
+            self.misses.get().saturating_add(1)
+        });
+    }
+
+    /// Show the card with new numbers (the big one and the line under it).
+    /// Without any for several snapshots, a card on screen says so instead
+    /// of keeping its last ones.
+    fn show(&self, text: Option<(String, String)>) {
+        let (value, detail) = match text {
+            Some(text) => text,
+            None if self.misses.get() < MISSES_BEFORE_BANNER || !self.button.is_visible() => return,
+            None => (String::from("—"), String::from("Unavailable")),
+        };
+        self.set_visible(true);
+        if self.value.label() != value || self.detail.label() != detail {
+            set_label(&self.value, &value);
+            set_label(&self.detail, &detail);
+            self.button
+                .update_property(&[gtk::accessible::Property::Description(&format!(
+                    "{value}, {detail}"
+                ))]);
+        }
+    }
+
+    /// There is nothing to show any more: the battery was taken out.
+    fn hide(&self) {
+        self.set_visible(false);
+    }
+
+    fn set_visible(&self, visible: bool) {
+        if self.button.is_visible() != visible {
+            self.button.set_visible(visible);
+            // The FlowBox cell around it.
             if let Some(cell) = self.button.parent() {
-                cell.set_visible(true);
+                cell.set_visible(visible);
             }
-        }
-        if let Some(fraction) = fraction {
-            self.graph.push(fraction);
-        }
-        if self.value.label() != value {
-            self.value.set_label(value);
-        }
-        if self.detail.label() != detail {
-            self.detail.set_label(detail);
         }
     }
 }

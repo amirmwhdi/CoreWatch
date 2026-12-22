@@ -3,6 +3,8 @@
 
 use crate::drive_smart::{Health, Protocol};
 use crate::format;
+use crate::widgets::rows::{set_bar, usage_bar};
+use crate::widgets::{set_label, set_subtitle, text_row};
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::RefCell;
@@ -28,20 +30,7 @@ impl HealthRow {
             .valign(gtk::Align::Center)
             .css_classes(["numeric", "heading"])
             .build();
-        let bar = gtk::LevelBar::builder()
-            .width_request(120)
-            .valign(gtk::Align::Center)
-            .build();
-        // Warning colour below half, normal above.
-        for name in [
-            gtk::LEVEL_BAR_OFFSET_LOW,
-            gtk::LEVEL_BAR_OFFSET_HIGH,
-            gtk::LEVEL_BAR_OFFSET_FULL,
-        ] {
-            bar.remove_offset_value(Some(name));
-        }
-        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 0.5);
-        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 1.0);
+        let bar = usage_bar(120);
         row.add_suffix(&percent);
         row.add_suffix(&bar);
         Self {
@@ -78,12 +67,9 @@ impl HealthRow {
         self.bar.set_visible(health.percent.is_some());
         if let Some(p) = health.percent {
             let text = percent_text(health).unwrap_or_default();
-            if self.percent.label() != text {
-                self.percent.set_label(&text);
-            }
-            self.bar.set_value(f64::from(p) / 100.0);
-            self.bar
-                .update_property(&[gtk::accessible::Property::Label(&text)]);
+            set_label(&self.percent, &text);
+            let share = f32::from(p) / 100.0;
+            set_bar(&self.bar, share, level.is_some(), "Health of the drive");
         }
 
         let details = details(health);
@@ -95,19 +81,15 @@ impl HealthRow {
                 self.row.remove(&row);
             }
             for (title, _) in &details {
-                let row = adw::ActionRow::builder()
-                    .title(*title)
-                    .subtitle_selectable(true)
-                    .css_classes(["property"])
-                    .build();
+                let row = text_row(title);
+                row.set_subtitle_selectable(true);
+                row.add_css_class("property");
                 self.row.add_row(&row);
                 rows.push((title, row));
             }
         }
         for ((_, row), (_, value)) in rows.iter().zip(&details) {
-            if row.subtitle().as_deref() != Some(value.as_str()) {
-                row.set_subtitle(value);
-            }
+            set_subtitle(row, value);
         }
     }
 }
@@ -145,6 +127,12 @@ pub fn summary(health: &Health) -> String {
         parts.push("Good".to_owned());
     } else {
         parts.push("Warning".to_owned());
+        if health.is_worn_out() {
+            parts.push(format!(
+                "{} of its life left",
+                percent_text(health).unwrap_or_default()
+            ));
+        }
         parts.extend(health.critical_warnings.iter().map(|w| nvme_warning(w)));
         if let Some(n) = health.attributes_failing.filter(|n| *n > 0) {
             parts.push(format::fmt(
@@ -335,20 +323,7 @@ fn checked(updated: u64) -> Option<String> {
     let ago = u64::try_from(now).ok()?.checked_sub(updated)? / 60;
     Some(match ago {
         0 => "Just now".to_owned(),
-        n if n < 120 => format::fmt(
-            "{n} {minutes} ago",
-            &[
-                ("n", &n),
-                ("minutes", &format::plural(n, "minute", "minutes")),
-            ],
-        ),
-        n => format::fmt(
-            "{n} {hours} ago",
-            &[
-                ("n", &(n / 60)),
-                ("hours", &format::plural(n / 60, "hour", "hours")),
-            ],
-        ),
+        n => format!("{} ago", format::duration(n * 60)),
     })
 }
 
@@ -428,6 +403,14 @@ mod tests {
             ..Health::default()
         };
         assert_eq!(summary(&nvme), "Warning · spare capacity low");
+
+        let worn_out = Health {
+            protocol: Protocol::Nvme,
+            percent: Some(2),
+            ..Health::default()
+        };
+        assert_eq!(summary(&worn_out), "Warning · 2% of its life left");
+        assert_eq!(level(&worn_out), Some("warning"));
     }
 
     #[test]

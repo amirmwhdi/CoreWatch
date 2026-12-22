@@ -1,7 +1,7 @@
 //! Preferences dialog for Corewatch.
 //!
 //! Every row saves at once and takes effect on the next tick: units through
-//! `format::set_units`, the graph length through `widgets::graph::set_history`.
+//! `format::set_units`, the graph length through `widgets::graph::set_span`.
 
 use crate::format::{self, NetworkUnits, SizeUnits, TemperatureUnit};
 use crate::settings::{AppSettings, StartPage, ThemeMode, UpdateSpeed};
@@ -148,8 +148,8 @@ impl PreferencesDialog {
             let Some(&m) = minutes.get(row.selected() as usize) else {
                 return;
             };
-            let settings = update(|s| s.history_minutes = m);
-            crate::widgets::graph::set_history(settings.speed.history_points(m));
+            update(|s| s.history_minutes = m);
+            crate::widgets::graph::set_span(m);
         });
 
         imp.smooth_row.set_active(settings.smooth_graphs);
@@ -161,10 +161,6 @@ impl PreferencesDialog {
         imp.interval_row.set_selected(settings.speed as u32);
         imp.interval_row.connect_selected_notify(move |row| {
             let settings = update(|s| s.speed = UpdateSpeed::from_index(row.selected()));
-            // The same minute at a new interval: a different number of points.
-            crate::widgets::graph::set_history(
-                settings.speed.history_points(settings.history_minutes),
-            );
             if let Some(handle) = sampler_handle.borrow().as_ref() {
                 handle.set_interval(settings.speed.as_duration());
             }

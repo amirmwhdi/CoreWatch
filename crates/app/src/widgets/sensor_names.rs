@@ -16,8 +16,8 @@ pub fn title(chip: &Chip, m: &Measure, fan: Option<String>) -> String {
             let fan = fan.unwrap_or_else(|| format!("Fan {}", m.index));
             format!("{fan} control")
         }
-        MeasureKind::Voltage if usb_c => format!("USB-C port {} voltage", usb_c_port(&chip.driver)),
-        MeasureKind::Current if usb_c => format!("USB-C port {} current", usb_c_port(&chip.driver)),
+        MeasureKind::Voltage if usb_c => format!("{} voltage", usb_c_port(&chip.driver)),
+        MeasureKind::Current if usb_c => format!("{} current", usb_c_port(&chip.driver)),
         MeasureKind::Voltage => upper
             .as_deref()
             .and_then(voltage_name)
@@ -44,13 +44,13 @@ pub fn title(chip: &Chip, m: &Measure, fan: Option<String>) -> String {
     }
 }
 
-/// `ucsi_source_psy_USBC000:002` → `2`.
+/// `ucsi_source_psy_USBC000:002` → "USB-C port 2".
 fn usb_c_port(driver: &str) -> String {
     driver
         .rsplit(':')
         .next()
         .and_then(|n| n.parse::<u32>().ok())
-        .map_or_else(String::new, |n| n.to_string())
+        .map_or_else(|| String::from("USB-C port"), |n| format!("USB-C port {n}"))
 }
 
 /// Motherboard and processor voltage labels.
@@ -68,9 +68,11 @@ fn voltage_name(label: &str) -> Option<&'static str> {
         "3VSB" | "+3VSB" | "3.3VSB" | "VSB3V" => "3.3 V standby",
         "5VSB" | "+5VSB" => "5 V standby",
         "VBAT" | "BATTERY" | "VBATTERY" | "CMOSBATTERY" => "Motherboard battery",
-        "AVCC" | "AVSB" => "Sensor chip supply",
+        "AVCC" => "Sensor chip supply",
+        "AVSB" => "Sensor chip standby supply",
         "DRAM" | "VDDQ" | "VDIMM" | "DIMM" | "MEMORY" | "VMEM" => "Memory",
-        "VTT" | "VCCSA" | "VSA" => "Processor system agent",
+        "VTT" => "Bus termination (VTT)",
+        "VCCSA" | "VSA" => "Processor system agent",
         "VCCIO" | "VIO" => "Processor input/output",
         "VCCGT" => "Integrated graphics",
         "VDDGFX" => "Graphics core",
@@ -127,6 +129,10 @@ pub fn about(chip: &Chip, m: &Measure) -> Option<String> {
         (MeasureKind::Voltage, Some("VCORE" | "CPUCORE" | "CPUVCORE" | "VCPU" | "SVI2CORE")) => {
             "What the processor's cores run at; it rises with their clock"
         }
+        (MeasureKind::Voltage, Some("AVCC" | "AVSB")) => "The sensor chip's own supply",
+        (MeasureKind::Voltage, Some("VTT")) => {
+            "What the signal lines to the processor or memory are held at"
+        }
         (MeasureKind::Voltage, Some(l)) if l.contains("VSB") => {
             "The supply that stays on while the computer is off"
         }
@@ -137,7 +143,6 @@ pub fn about(chip: &Chip, m: &Measure) -> Option<String> {
         (MeasureKind::Voltage, Some("VBAT" | "BATTERY" | "VBATTERY" | "CMOSBATTERY")) => {
             "The coin cell that keeps the clock and settings; replace it below about 2.8 V"
         }
-        (MeasureKind::Voltage, Some("AVCC" | "AVSB")) => "The sensor chip's own supply",
         (MeasureKind::Voltage, Some("VDDGFX")) => "What the graphics core runs at",
         (MeasureKind::Voltage, Some("VDDNB")) => "What the graphics memory controller runs at",
         (MeasureKind::Voltage, None)
@@ -165,8 +170,8 @@ pub fn value(m: &Measure) -> String {
         MeasureKind::Current => format!("{v:.2} A"),
         MeasureKind::Power if v < 10.0 => format!("{v:.2} W"),
         MeasureKind::Power => format!("{v:.1} W"),
-        MeasureKind::Humidity => format!("{v:.0} %"),
-        MeasureKind::FanControl => format!("{v:.0} %"),
+        MeasureKind::Humidity => format!("{v:.0}%"),
+        MeasureKind::FanControl => format!("{v:.0}%"),
         MeasureKind::Light => format!("{v:.0} lx"),
         MeasureKind::Pressure => format!("{v:.0} hPa"),
     }
@@ -237,6 +242,19 @@ mod tests {
             title(&usb, &m(MeasureKind::Voltage, None, 0, 20.0), None),
             "USB-C port 2 voltage"
         );
+        assert_eq!(
+            title(
+                &chip("ucsi_source_psy_USBC"),
+                &m(MeasureKind::Current, None, 0, 1.0),
+                None
+            ),
+            "USB-C port current"
+        );
+        assert_eq!(
+            about(&board, &m(MeasureKind::Voltage, Some("AVSB"), 9, 3.3)).as_deref(),
+            Some("The sensor chip's own supply")
+        );
+        assert_eq!(value(&m(MeasureKind::Humidity, None, 1, 50.0)), "50%");
         let zen = chip("zenpower");
         assert_eq!(
             title(

@@ -31,6 +31,8 @@ const NVME: &str = "org.freedesktop.UDisks2.NVMe.Controller";
 pub struct DriveSmart {
     /// °C; `None` when the drive reports none.
     pub temp_c: Option<f32>,
+    /// When UDisks last read the drive, in seconds since 1970; 0 unknown.
+    pub updated: u64,
     /// `None` when SMART is unsupported, off, or not read yet.
     pub health: Option<Health>,
 }
@@ -93,10 +95,20 @@ pub struct Health {
     pub estimated: bool,
 }
 
+/// A drive with less of its life left than this, in percent, is worn out.
+const WORN_OUT: u8 = 10;
+
 impl Health {
+    /// The drive itself says little of its life is left. (Corewatch's own
+    /// estimate is made of bad sectors, which are told apart.)
+    pub fn is_worn_out(&self) -> bool {
+        !self.estimated && self.percent.is_some_and(|p| p < WORN_OUT)
+    }
+
     /// Nothing worth the user's attention.
     pub fn is_good(&self) -> bool {
         !self.failing
+            && !self.is_worn_out()
             && !self.selftest_failed
             && self.critical_warnings.is_empty()
             && self.attributes_failing.unwrap_or(0) == 0
@@ -108,11 +120,33 @@ impl Health {
 thread_local! {
     /// SMART data by kernel device name (`"sda"`).
     static DRIVES: RefCell<HashMap<String, DriveSmart>> = RefCell::default();
+    /// Asks the loop of [`start`] not to wait for its next turn.
+    static NUDGE: (async_channel::Sender<()>, async_channel::Receiver<()>) =
+        async_channel::bounded(1);
 }
 
-/// The latest UDisks temperature of `/dev/<name>`.
-pub fn celsius(name: &str) -> Option<f32> {
-    DRIVES.with(|d| d.borrow().get(name).and_then(|s| s.temp_c))
+/// The latest UDisks temperature of `/dev/<name>` in °C, and how long ago
+/// UDisks read it (a sleeping hard disk is not woken for it).
+pub fn temperature(name: &str) -> Option<(f32, Duration)> {
+    DRIVES.with(|d| {
+        let drives = d.borrow();
+        let smart = drives.get(name)?;
+        let now = u64::try_from(glib::real_time() / 1_000_000).unwrap_or(0);
+        let age = match smart.updated {
+            0 => 0,
+            updated => now.saturating_sub(updated),
+        };
+        Some((smart.temp_c?, Duration::from_secs(age)))
+    })
+}
+
+/// `/dev/<name>` is gone: another drive may get its name. Drop what is known
+/// and ask UDisks again soon.
+pub fn forget(name: &str) {
+    DRIVES.with(|d| d.borrow_mut().remove(name));
+    NUDGE.with(|(ask, _)| {
+        let _ = ask.try_send(());
+    });
 }
 
 /// The latest SMART health of `/dev/<name>`.
@@ -186,7 +220,11 @@ pub fn start() {
                     wait
                 }
             };
-            glib::timeout_future(wait).await;
+            let nudge = NUDGE.with(|(_, nudged)| nudged.clone());
+            if glib::future_with_timeout(wait, nudge.recv()).await.is_ok() {
+                // UDisks needs a moment to notice a new drive itself.
+                glib::timeout_future(Duration::from_secs(3)).await;
+            }
         }
     });
 }
@@ -278,7 +316,11 @@ fn parse_ata(props: &glib::VariantDict) -> DriveSmart {
         selftest,
         ..Health::default()
     });
-    DriveSmart { temp_c, health }
+    DriveSmart {
+        temp_c,
+        updated,
+        health,
+    }
 }
 
 /// SMART data of an NVMe drive from its `NVMe.Controller` properties. The
@@ -298,6 +340,7 @@ fn parse_nvme(props: &glib::VariantDict) -> DriveSmart {
     });
     DriveSmart {
         temp_c: None,
+        updated,
         health,
     }
 }

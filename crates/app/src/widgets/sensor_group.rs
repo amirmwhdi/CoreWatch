@@ -5,7 +5,7 @@
 //! drive temperatures. What is left stays on the Sensors page. The group is
 //! hidden while the page has no sensor.
 
-use super::sensor_names;
+use super::{sensor_names, set_label, text_row};
 use crate::format;
 use adw::prelude::*;
 use corewatch_core::sensors::{Chip, ChipKind, Home, MeasureKind, SensorSample, Temperature};
@@ -78,7 +78,14 @@ impl SensorGroup {
     }
 
     pub fn update(&self, sensors: Option<&SensorSample>) {
-        let readings = sensors.map(|s| readings(s, self.home)).unwrap_or_default();
+        self.update_from(sensors, |_| true);
+    }
+
+    /// Like [`SensorGroup::update`], from the chips `wanted` only (a page
+    /// for one of several graphics cards).
+    pub fn update_from(&self, sensors: Option<&SensorSample>, wanted: impl Fn(&Chip) -> bool) {
+        let mut readings = sensors.map(|s| readings(s, self.home)).unwrap_or_default();
+        readings.retain(|r| wanted(r.chip));
         let shape: Shape = (
             readings
                 .iter()
@@ -93,10 +100,8 @@ impl SensorGroup {
             let mut rows = Vec::with_capacity(readings.len());
             let mut values = Vec::with_capacity(readings.len());
             for r in &readings {
-                let row = adw::ActionRow::builder()
-                    .title(&r.title)
-                    .subtitle(r.subtitle())
-                    .build();
+                let row = text_row(&r.title);
+                row.set_subtitle(&r.subtitle());
                 values.push(value_label(&row));
                 self.group.add(&row);
                 rows.push(row);
@@ -107,16 +112,15 @@ impl SensorGroup {
             *self.shape.borrow_mut() = shape;
         }
         for (label, r) in self.values.borrow().iter().zip(&readings) {
-            if label.label() != r.value {
-                label.set_label(&r.value);
-            }
+            set_label(label, &r.value);
         }
     }
 }
 
 /// A name a person understands for a driver's sensor label; drivers
 /// mostly name sensors after the chip's pins and registers.
-fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
+/// `several_processors`: number the packages.
+fn friendly(driver: &str, label: Option<&str>, several_processors: bool) -> Option<String> {
     let Some(label) = label else {
         // Drivers whose one sensor has no label.
         return match driver {
@@ -144,7 +148,7 @@ fn friendly(driver: &str, label: Option<&str>) -> Option<String> {
     let upper = label.to_ascii_uppercase();
     let name = match upper.as_str() {
         // Intel processors: coretemp's package sensor
-        "PACKAGE ID 0" => "Whole chip",
+        "PACKAGE ID 0" if !several_processors => "Whole chip",
         // AMD processors
         "TCTL" => "Control value (Tctl)",
         "TDIE" => "Die (Tdie)",
@@ -238,9 +242,21 @@ fn fan_name(label: &str) -> String {
     }
 }
 
+/// Whether the machine has more than one processor package.
+fn several_processors(sensors: &SensorSample) -> bool {
+    let packages = sensors
+        .chips
+        .iter()
+        .flat_map(|c| &c.temperatures)
+        .filter_map(|t| t.label.as_deref())
+        .filter(|l| l.to_ascii_uppercase().starts_with("PACKAGE ID "));
+    packages.count() > 1
+}
+
 /// Every reading that belongs on `home`, temperatures before fans per chip.
 pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
     let mut out = Vec::new();
+    let several = several_processors(sensors);
     for chip in &sensors.chips {
         // Intel's coretemp has one sensor per core; they are shown as one
         // average, after the package temperature.
@@ -253,7 +269,7 @@ pub fn readings(sensors: &SensorSample, home: Home) -> Vec<Reading<'_>> {
                 cores.push(t);
                 continue;
             }
-            let title = friendly(&chip.driver, t.label.as_deref())
+            let title = friendly(&chip.driver, t.label.as_deref(), several)
                 .or_else(|| unlabeled(chip, t.label.as_deref()))
                 .unwrap_or_else(|| numbered("Temperature", i));
             let critical = t.critical.map(critical_at);
@@ -436,19 +452,35 @@ mod tests {
     #[test]
     fn sensor_labels_get_names_people_understand() {
         assert_eq!(
-            friendly("k10temp", Some("Tccd2")).as_deref(),
+            friendly("k10temp", Some("Tccd2"), false).as_deref(),
             Some("Core complex 2")
         );
         assert_eq!(
-            friendly("nct6798", Some("SYSTIN")).as_deref(),
+            friendly("nct6798", Some("SYSTIN"), false).as_deref(),
             Some("Motherboard")
         );
         assert_eq!(
-            friendly("nvme", Some("Composite")).as_deref(),
+            friendly("nvme", Some("Composite"), false).as_deref(),
             Some("Drive")
         );
-        assert_eq!(friendly("iwlwifi_1", None).as_deref(), Some("Wi-Fi card"));
-        assert_eq!(friendly("foo", None), None);
+        assert_eq!(
+            friendly("iwlwifi_1", None, false).as_deref(),
+            Some("Wi-Fi card")
+        );
+        assert_eq!(friendly("foo", None, false), None);
+        let package = |n, several| friendly("coretemp", Some(n), several);
+        assert_eq!(
+            package("Package id 0", false).as_deref(),
+            Some("Whole chip")
+        );
+        assert_eq!(
+            package("Package id 0", true).as_deref(),
+            Some("Processor 1 (whole chip)")
+        );
+        assert_eq!(
+            package("Package id 1", true).as_deref(),
+            Some("Processor 2 (whole chip)")
+        );
         assert_eq!(fan_name("CPU_FAN"), "Processor fan");
         assert_eq!(fan_name("Front"), "Front");
     }
