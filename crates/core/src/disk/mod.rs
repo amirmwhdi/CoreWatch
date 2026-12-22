@@ -179,10 +179,7 @@ impl DiskCollector {
                 busy: rates.map(|r| r.busy),
                 read_total: counters.sectors_read.saturating_mul(SECTOR_BYTES),
                 written_total: counters.sectors_written.saturating_mul(SECTOR_BYTES),
-                temp_c: info
-                    .temp_path
-                    .as_deref()
-                    .and_then(crate::sensors::read_drive_temp),
+                temp_c: info.temp.as_ref().and_then(devices::TempSensor::read),
                 name: name.clone(),
             });
             seen.insert(name, counters);

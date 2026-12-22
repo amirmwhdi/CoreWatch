@@ -328,3 +328,146 @@ mod filesystems {
         assert_eq!(disks[0].name, "nvme0n1");
     }
 }
+
+mod sensors {
+    use super::*;
+    use corewatch_core::sensors::{MeasureKind, SensorCollector, SensorSample};
+
+    fn read(c: &mut SensorCollector, root: &SysRoot) -> SensorSample {
+        let mut snap = Snapshot::new();
+        c.collect(root, &mut snap).unwrap();
+        snap.sensors.unwrap()
+    }
+
+    fn chip(t: &Tree, n: u32, device: &str, driver: &str, files: &[(&str, &str)]) {
+        let dir = format!("{device}/hwmon/hwmon{n}");
+        t.write(&format!("{dir}/name"), &format!("{driver}\n"));
+        for (file, text) in files {
+            t.write(&format!("{dir}/{file}"), &format!("{text}\n"));
+        }
+        t.link(&format!("{dir}/device"), device);
+        t.link(&format!("sys/class/hwmon/hwmon{n}"), &dir);
+    }
+
+    /// The graphics collector decides when a card is read; this one must
+    /// not read a card behind its back.
+    #[test]
+    fn a_graphics_card_that_may_sleep_is_left_alone() {
+        let t = Tree::new("sensors-gpu");
+        let files = [
+            ("temp1_input", "50000"),
+            ("fan1_input", "900"),
+            ("power1_average", "20000000"),
+            ("curr1_input", "1500"),
+        ];
+        let laptop = "sys/devices/pci0000:00/0000:03:00.0";
+        chip(&t, 0, laptop, "amdgpu", &files);
+        t.write(&format!("{laptop}/power/control"), "auto\n");
+        let desktop = "sys/devices/pci0000:00/0000:04:00.0";
+        chip(&t, 1, desktop, "amdgpu", &files);
+        t.write(&format!("{desktop}/power/control"), "on\n");
+        chip(
+            &t,
+            2,
+            "sys/devices/platform/cpu",
+            "k10temp",
+            &[("temp1_input", "40000")],
+        );
+        let root = t.root();
+        let s = read(&mut SensorCollector::new(&root).unwrap(), &root);
+        // Of the desktop's card only what the Graphics page does not show.
+        let cards: Vec<_> = s.chips.iter().filter(|c| c.driver == "amdgpu").collect();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].temperatures.is_empty() && cards[0].fans.is_empty());
+        let kinds: Vec<_> = cards[0].measures.iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, [MeasureKind::Current]);
+    }
+
+    #[test]
+    fn a_batterys_voltage_is_left_to_the_battery_page() {
+        let t = Tree::new("sensors-battery");
+        chip(
+            &t,
+            0,
+            "sys/devices/battery/BAT0",
+            "BAT0",
+            &[("in0_input", "12000"), ("curr1_input", "900")],
+        );
+        chip(
+            &t,
+            1,
+            "sys/devices/platform/cpu",
+            "coretemp",
+            &[("temp1_input", "40000")],
+        );
+        let root = t.root();
+        let s = read(&mut SensorCollector::new(&root).unwrap(), &root);
+        assert_eq!(s.chips.len(), 1);
+        assert_eq!(s.chips[0].driver, "coretemp");
+    }
+
+    #[test]
+    fn a_drive_is_not_asked_on_every_tick() {
+        let t = Tree::new("sensors-nvme");
+        let device = "sys/devices/pci0000:00/0000:01:00.0/nvme/nvme0";
+        chip(&t, 0, device, "nvme", &[("temp1_input", "41000")]);
+        chip(
+            &t,
+            1,
+            "sys/devices/platform/cpu",
+            "coretemp",
+            &[("temp1_input", "40000")],
+        );
+        let root = t.root();
+        let mut c = SensorCollector::new(&root).unwrap();
+        read(&mut c, &root);
+        for (n, dir) in [(0, device), (1, "sys/devices/platform/cpu")] {
+            t.write(&format!("{dir}/hwmon/hwmon{n}/temp1_input"), "55000\n");
+        }
+        let s = read(&mut c, &root);
+        let celsius = |driver: &str| {
+            let chip = s.chips.iter().find(|c| c.driver == driver).unwrap();
+            chip.temperatures[0].celsius
+        };
+        assert_eq!(celsius("nvme"), 41.0);
+        assert_eq!(celsius("coretemp"), 55.0);
+    }
+
+    /// A driver loaded again can take another chip's number.
+    #[test]
+    fn a_chip_that_takes_anothers_number_is_not_taken_for_it() {
+        let t = Tree::new("sensors-renumber");
+        chip(
+            &t,
+            0,
+            "sys/devices/platform/cpu",
+            "coretemp",
+            &[("temp1_input", "40000")],
+        );
+        chip(
+            &t,
+            1,
+            "sys/devices/platform/board",
+            "nct6798",
+            &[("temp1_input", "30000")],
+        );
+        let root = t.root();
+        let mut c = SensorCollector::new(&root).unwrap();
+        read(&mut c, &root);
+        for path in ["sys/class/hwmon/hwmon0", "sys/class/hwmon/hwmon1"] {
+            std::fs::remove_file(t.0.join(path)).unwrap();
+        }
+        std::fs::remove_dir_all(t.0.join("sys/devices/platform/cpu")).unwrap();
+        t.link(
+            "sys/class/hwmon/hwmon0",
+            "sys/devices/platform/board/hwmon/hwmon1",
+        );
+        let s = read(&mut c, &root);
+        let shown: Vec<_> = s
+            .chips
+            .iter()
+            .map(|c| (c.driver.as_str(), c.temperatures[0].celsius))
+            .collect();
+        assert_eq!(shown, [("nct6798", 30.0)]);
+    }
+}

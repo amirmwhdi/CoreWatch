@@ -3,7 +3,7 @@
 use super::read;
 use super::report::{fmt, moving, Check, Margin, Report, Verdict, EXACT};
 use super::tools;
-use crate::sensors::MeasureKind;
+use crate::sensors::{ChipKind, MeasureKind};
 use crate::Snapshot;
 
 pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
@@ -146,7 +146,9 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 "V" => crate::sensors::plausible_measure(chip_kind, MeasureKind::Voltage, *value),
                 _ => true,
             };
-            if !real {
+            // Read and shown by their own pages, and compared there.
+            let own_page = chip_kind == ChipKind::Gpu || driver.starts_with("BAT");
+            if !real || own_page {
                 continue;
             }
             let shown_elsewhere = s.chips.iter().any(|c| c.driver == driver);
