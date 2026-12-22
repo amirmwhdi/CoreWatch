@@ -15,8 +15,8 @@
 #
 # After a bump: review `git diff`, commit as "release: <version>", tag
 # v<version> and push the tag. The Release workflow on GitHub builds and
-# publishes the packages, then fills in the commit of the Flathub manifest
-# and the checksum of the PKGBUILD on main.
+# publishes the packages, then pushes a branch with the commit of the Flathub
+# manifest and the checksum of the PKGBUILD, to merge as a pull request.
 #
 # Versions are plain X.Y.Z: a "-beta.1" would need another spelling in each
 # of Debian's, Fedora's and Arch's versions.

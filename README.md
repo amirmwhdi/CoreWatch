@@ -505,9 +505,10 @@ workflow, which checks everything and builds and installs every package on
 GitHub, for x86_64 and ARM: `.deb` and AppImage on Ubuntu 24.04, `.rpm` on
 Fedora, the Arch package and the Flatpak. When all of it passed, it publishes
 them as a GitHub release with a `SHA256SUMS` and an attestation of where they
-were built, and fills in the tag's commit in the Flathub manifest and its
-checksum in the PKGBUILD on `main`; then update the Flathub repository
-(`packaging/flathub/README.md`). The packages of any other CI run are kept
+were built, and pushes a branch with the tag's commit in the Flathub manifest
+and its checksum in the PKGBUILD. Two steps are left for you, and the run's
+summary links to them: open and merge the pull request of that branch, and
+update the Flathub repository (`packaging/flathub/README.md`). The packages of any other CI run are kept
 with it for three days, to try them.
 
 ## License

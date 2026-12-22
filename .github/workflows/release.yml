@@ -59,7 +59,9 @@ jobs:
   recipes:
     name: Flathub manifest and PKGBUILD
     # The tag's commit and the checksum of its tarball exist only after
-    # tagging (scripts/version.sh leaves placeholders): fill them in on main.
+    # tagging (scripts/version.sh leaves placeholders): fill them in on a
+    # branch. main takes only what passed CI, and CI runs for a pull request
+    # that a person opens, not for one opened from here.
     needs: [checks, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -84,8 +86,13 @@ jobs:
             echo "Already filled in."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "Amirmahdi"
+          git config user.email "amirmwhdi@users.noreply.github.com"
           git commit -m "packaging: the commit and checksum of $V" "$manifest" "$pkgbuild"
-          git push origin main
-          echo "Now update the Flathub repository: packaging/flathub/README.md"
+          branch=packaging/v$V
+          git push origin "HEAD:refs/heads/$branch"
+          {
+            echo "## Two steps left"
+            echo "1. [Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) with the commit and checksum of $V, and merge it."
+            echo "2. Update the Flathub repository: \`packaging/flathub/README.md\`"
+          } >>"$GITHUB_STEP_SUMMARY"

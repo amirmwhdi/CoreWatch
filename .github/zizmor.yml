@@ -4,7 +4,7 @@ rules:
     # Fedora's and Arch's newest are what these jobs are there to test.
     ignore: [ci.yml, packages.yml]
   artipacked:
-    # Its job pushes a commit with these credentials.
+    # Its job pushes a branch with these credentials.
     ignore: [release.yml]
   self-repository:
     disable: true
