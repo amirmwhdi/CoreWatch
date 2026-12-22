@@ -697,8 +697,7 @@ pub(crate) fn accent_color(widget: &impl IsA<gtk::Widget>) -> gdk::RGBA {
     if style.find_property("accent-color-rgba").is_some() {
         return style.property::<gdk::RGBA>("accent-color-rgba");
     }
-    // GTK 4.14 has no other way to read a theme color.
-    #[allow(deprecated)]
+    #[allow(deprecated, reason = "GTK 4.14 has no other way to read a theme color")]
     widget
         .style_context()
         .lookup_color("accent_bg_color")

@@ -57,7 +57,9 @@ pub fn read_addresses() -> HashMap<String, Addresses> {
 
     for addresses in map.values_mut() {
         // Stable sort: global addresses keep their order, link-local go last.
-        addresses.ipv6.sort_by_key(|ip| ip.is_unicast_link_local());
+        addresses
+            .ipv6
+            .sort_by_key(std::net::Ipv6Addr::is_unicast_link_local);
     }
     map
 }

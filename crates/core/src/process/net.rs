@@ -722,7 +722,13 @@ mod tests {
         let sockets = match tcp_sockets() {
             Ok(s) => s,
             // Some build sandboxes have no sock_diag.
-            Err(e) => return eprintln!("no sock_diag: {e}"),
+            Err(e) => {
+                assert!(
+                    std::env::var_os("TUXVITALS_NO_SKIPS").is_none(),
+                    "no sock_diag: {e}"
+                );
+                return eprintln!("no sock_diag: {e}");
+            }
         };
         // bytes_acked counts the SYN as one byte; speeds use differences.
         assert!((5000..=5001).contains(&sockets[&inode].sent));

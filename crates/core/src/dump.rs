@@ -182,7 +182,7 @@ impl Walker<'_> {
             let _ = fs::create_dir_all(self.out.join(dest));
         }
         let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
+        entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();

@@ -1,379 +1,83 @@
 name: Release
 
-# A tag v<version> runs the CI workflow, builds every package, for x86_64
-# and ARM, and publishes a GitHub release with them. Run it by hand (Actions → Release → Run
-# workflow) to build the packages without publishing anything: they are
-# then kept as the run's artifacts.
+# A tag v<version> runs the CI workflow, which checks everything and builds
+# every package, and publishes a GitHub release with them. Nothing is
+# published unless all of it passes. (To build the packages without
+# publishing, run the CI workflow by hand: they are the run's artifacts.)
 
 on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
+# Any failing part of a pipe fails its step (plain `sh -e` looks only at the
+# last one).
+defaults:
+  run:
+    shell: bash
 
 jobs:
   checks:
     name: Checks
     uses: ./.github/workflows/ci.yml
 
-  source:
-    name: Source tarball
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - name: System packages
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git xz-utils gcc libc6-dev
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-      - name: Read the version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Every file names the same version (Cargo, Meson, metainfo, packaging).
-          version=$(scripts/version.sh check)
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Tarball with every crate vendored
-        run: |
-          git config --global --add safe.directory "$PWD"
-          scripts/vendored-tarball.sh "${{ steps.version.outputs.version }}" dist
-      # Build input for the .deb and the AppImage only; never published.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: source
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 1
-
-  deb:
-    name: deb (${{ matrix.arch }})
-    needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # arch: Debian's name for it; file: the name every package's file uses.
-          - { arch: amd64, file: x86_64, runner: ubuntu-latest }
-          - { arch: arm64, file: aarch64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    # Ubuntu 24.04 is the floor: the package installs on it, on Linux Mint
-    # 22 and Pop!_OS, on Debian 13 and on everything newer.
-    container: ubuntu:24.04
-    steps:
-      - name: Build dependencies
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl xz-utils build-essential debhelper meson blueprint-compiler \
-            libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream python3
-      # gtk-rs needs a newer Rust than Ubuntu ships.
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: source
-      - name: Build
-        run: |
-          v=${{ needs.source.outputs.version }}
-          cp "tuxvitals-$v.tar.xz" "tuxvitals_$v.orig.tar.xz"
-          tar -xf "tuxvitals-$v.tar.xz"
-          cd "tuxvitals-$v"
-          cp -r packaging/debian debian
-          # -d: cargo and rustc come from rustup above, not from apt.
-          # debhelper points HOME elsewhere: say where rustup's toolchains are.
-          export RUSTUP_HOME="$HOME/.rustup"
-          dpkg-buildpackage -us -uc -b -d
-          mkdir -p ../out
-          cp ../tuxvitals_*.deb "../out/tuxvitals-$v-${{ matrix.file }}.deb"
-      - name: The package installs
-        run: |
-          apt-get install -y ./out/*.deb
-          test -x /usr/bin/tuxvitals
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: deb-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
-
-  rpm:
-    name: rpm (${{ matrix.arch }})
-    needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, runner: ubuntu-latest }
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    # Fedora's own Rust, from the spec's BuildRequires.
-    container: fedora:latest
-    steps:
-      - name: Build tools
-        run: dnf install -y --setopt=install_weak_deps=False rpm-build rpmdevtools dnf-plugins-core git
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build
-        run: |
-          v=${{ needs.source.outputs.version }}
-          spec=packaging/rpm/tuxvitals.spec
-          dnf builddep -y "$spec"
-          rpmdev-setuptree
-          # The same tarball GitHub serves for the tag, which the spec names.
-          git config --global --add safe.directory "$PWD"
-          git archive --prefix="TuxVitals-$v/" -o ~/rpmbuild/SOURCES/TuxVitals-$v.tar.gz HEAD
-          rpmbuild -bb "$spec"
-          mkdir -p out
-          cp ~/rpmbuild/RPMS/*/tuxvitals-*.rpm "out/tuxvitals-$v-${{ matrix.arch }}.rpm"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: rpm-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
-
-  arch:
-    name: Arch package
-    needs: source
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    steps:
-      - name: Build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git cargo meson blueprint-compiler \
-            gtk4 libadwaita appstream desktop-file-utils
-          useradd -m builder
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build
-        run: |
-          v=${{ needs.source.outputs.version }}
-          pkg=/home/builder/pkg
-          mkdir -p "$pkg"
-          cp packaging/arch/PKGBUILD packaging/arch/tuxvitals.install "$pkg/"
-          # This commit, under the name the PKGBUILD downloads, so makepkg
-          # uses it instead of the tag tarball on GitHub.
-          git config --global --add safe.directory "$PWD"
-          git archive --prefix="TuxVitals-$v/" -o "$pkg/tuxvitals-$v.tar.gz" HEAD
-          chown -R builder "$pkg"
-          # makepkg refuses to run as root. The checksum in the PKGBUILD is
-          # of GitHub's tarball, not of this one.
-          su builder -c "cd $pkg && makepkg --noconfirm --skipchecksums"
-          mkdir -p out
-          cp "$pkg"/tuxvitals-[0-9]*.pkg.tar.zst "out/tuxvitals-$v-x86_64.pkg.tar.zst"
-          # The same package under the .pacman name some people look for
-          # (pacman reads a package by its contents, not its name).
-          cp "out/tuxvitals-$v-x86_64.pkg.tar.zst" "out/tuxvitals-$v-x86_64.pacman"
-      - name: The package installs, under either name
-        run: |
-          v=${{ needs.source.outputs.version }}
-          for f in "out/tuxvitals-$v-x86_64.pacman" "out/tuxvitals-$v-x86_64.pkg.tar.zst"; do
-            pacman -U --noconfirm "$f"
-            test -x /usr/bin/tuxvitals
-            test -f /usr/lib/systemd/system/tuxvitals-daemon.service
-            test -f /usr/lib/sysusers.d/tuxvitals.conf
-            # pacman's systemd hook made the service's user.
-            getent passwd tuxvitals >/dev/null
-            pacman -Qi tuxvitals | grep -q "^Version *: $v-"
-            pacman -R --noconfirm tuxvitals
-            ! test -e /usr/bin/tuxvitals
-          done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: arch
-          path: out/*
-          if-no-files-found: error
-
-  appimage:
-    name: AppImage (${{ matrix.arch }})
-    needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, runner: ubuntu-latest }
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    # Built against Ubuntu 24.04's glibc (2.39), the binary runs there and on
-    # every newer system. GTK and libadwaita come from the system it runs on:
-    # 4.14 / 1.5 or newer.
-    container: ubuntu:24.04
-    steps:
-      - name: Build dependencies
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl xz-utils file librsvg2-bin \
-            build-essential meson blueprint-compiler desktop-file-utils appstream \
-            libgtk-4-dev libadwaita-1-dev
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: source
-      - name: Build into a staging tree
-        run: |
-          v=${{ needs.source.outputs.version }}
-          tar -xf "tuxvitals-$v.tar.xz"
-          cd "tuxvitals-$v"
-          . scripts/cargo-offline.sh
-          # No system service: an AppImage cannot install one.
-          meson setup build --prefix=/usr -Ddaemon=false
-          meson compile -C build
-          DESTDIR="$GITHUB_WORKSPACE/stage" meson install -C build
-      - name: AppImage
-        run: |
-          v=${{ needs.source.outputs.version }}
-          arch=${{ matrix.arch }}
-          app=io.github.amirmwhdi.TuxVitals
-          mkdir -p out AppDir
-          cp -r stage/usr AppDir/usr
-          cp "AppDir/usr/share/applications/$app.desktop" AppDir/
-          # appimagetool wants a PNG for .DirIcon (it refuses an SVG one).
-          rsvg-convert -w 256 -h 256 -o "AppDir/$app.png" \
-            "AppDir/usr/share/icons/hicolor/scalable/apps/$app.svg"
-          ln -s "$app.png" AppDir/.DirIcon
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/tuxvitals" "$@"\n' >AppDir/AppRun
-          chmod +x AppDir/AppRun
-          # Fixed versions, checked: these run here and inside the AppImage.
-          case $arch in
-            x86_64)
-              tool=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-              runtime=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-            aarch64)
-              tool=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-              runtime=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
-          esac
-          base=https://github.com/AppImage
-          curl -fL -o appimagetool "$base/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
-          curl -fL -o runtime "$base/type2-runtime/releases/download/20251108/runtime-$arch"
-          printf '%s  %s\n' "$tool" appimagetool "$runtime" runtime | sha256sum -c -
-          chmod +x appimagetool
-          ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
-            AppDir "out/tuxvitals-$v-$arch.AppImage"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: appimage-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
-
-  flatpak:
-    name: Flatpak (${{ matrix.arch }})
-    needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, runner: ubuntu-latest }
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
-      options: --privileged
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
-        with:
-          bundle: tuxvitals-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
-          manifest-path: packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
-          arch: ${{ matrix.arch }}
-          cache-key: flatpak-release-${{ github.sha }}
-          upload-artifact: false
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: flatpak-${{ matrix.arch }}
-          path: tuxvitals-*.flatpak
-          if-no-files-found: error
-
   publish:
-    # Run by hand, it only checks the files (their names, the checksums).
     name: Publish the GitHub release
-    needs: [checks, source, deb, rpm, arch, appimage, flatpak]
+    needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       # For the attestation: this workflow signs what it built.
       id-token: write
       attestations: write
+    env:
+      V: ${{ needs.checks.outputs.version }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          name: release-files
           path: artifacts
-          merge-multiple: true
-      - name: Only installable packages, named by architecture
-        # GitHub lists a release's files by name. Every file is named
-        # tuxvitals-<version>-<architecture>.<format>, so each architecture's
-        # packages are listed together: aarch64's, then x86_64's.
-        run: |
-          v=${{ needs.source.outputs.version }}
-          cd artifacts
-          rm -f tuxvitals-*[0-9].tar.xz
-          for f in *; do
-            case "$f" in
-              "tuxvitals-$v-x86_64."* | "tuxvitals-$v-aarch64."*) ;;
-              *) echo "::error::$f is not named tuxvitals-$v-<x86_64|aarch64>.<format>"; exit 1 ;;
-            esac
-            case "$f" in
-              *.deb | *.rpm | *.pkg.tar.zst | *.pacman | *.AppImage | *.flatpak) ;;
-              *) echo "::error::Unexpected release file: $f"; exit 1 ;;
-            esac
-          done
-          ls -1
-      - name: Checksums
-        run: |
-          cd artifacts
-          sha256sum * >SHA256SUMS
-          cat SHA256SUMS
+      - name: The checksums are right
+        run: cd artifacts && sha256sum --strict -c SHA256SUMS
       # Anyone can check that a file was built here, from this commit:
       #   gh attestation verify <file> --repo amirmwhdi/TuxVitals
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
-        if: github.ref_type == 'tag'
         with:
           subject-path: artifacts/*
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: github.ref_type == 'tag'
-        with:
-          name: TuxVitals ${{ needs.source.outputs.version }}
-          files: artifacts/*
-          fail_on_unmatched_files: true
-          generate_release_notes: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" artifacts/*
+          --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          --title "TuxVitals $V"
 
   recipes:
     name: Flathub manifest and PKGBUILD
     # The tag's commit and the checksum of its tarball exist only after
     # tagging (scripts/version.sh leaves placeholders): fill them in on main.
-    if: github.ref_type == 'tag'
-    needs: [source, publish]
+    needs: [checks, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      V: ${{ needs.checks.outputs.version }}
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
       - name: Fill in the commit and the checksum
         run: |
-          v=${{ needs.source.outputs.version }}
           manifest=packaging/flathub/io.github.amirmwhdi.TuxVitals.json
           pkgbuild=packaging/arch/PKGBUILD
           sed -i "s/\"commit\": \"FILL-IN-AFTER-TAGGING\"/\"commit\": \"$GITHUB_SHA\"/" "$manifest"
           curl -fL -o /tmp/tag.tar.gz \
-            "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v$v.tar.gz"
+            "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v$V.tar.gz"
           sum=$(sha256sum /tmp/tag.tar.gz | cut -d' ' -f1)
           sed -i "s/^sha256sums=('SKIP')/sha256sums=('$sum')/" "$pkgbuild"
           if git diff --quiet; then
@@ -382,6 +86,6 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "packaging: the commit and checksum of $v" "$manifest" "$pkgbuild"
+          git commit -m "packaging: the commit and checksum of $V" "$manifest" "$pkgbuild"
           git push origin main
           echo "Now update the Flathub repository: packaging/flathub/README.md"

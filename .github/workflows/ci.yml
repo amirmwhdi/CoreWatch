@@ -14,6 +14,10 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    outputs:
+      version:
+        description: The version of the packages built
+        value: ${{ jobs.packages.outputs.version }}
   workflow_dispatch:
   schedule:
     # A new security advisory or GTK shows without a push.
@@ -30,11 +34,22 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The compiler's warnings fail every build and test, not only the lint.
+  RUSTFLAGS: -D warnings
+  # A test that skips itself for want of something fails instead.
+  TUXVITALS_NO_SKIPS: 1
+
+# Any failing part of a pipe fails its step (plain `sh -e` looks only at the
+# last one).
+defaults:
+  run:
+    shell: bash
 
 jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
@@ -48,33 +63,35 @@ jobs:
               apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
               ca-certificates curl git build-essential pkg-config
               libgtk-4-dev libadwaita-1-dev blueprint-compiler
-              meson desktop-file-utils appstream xvfb xauth
+              desktop-file-utils appstream xvfb xauth dbus libglib2.0-bin adwaita-icon-theme
           - name: Debian 13
             image: debian:trixie
             deps: >-
               apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
               ca-certificates curl git build-essential pkg-config
               libgtk-4-dev libadwaita-1-dev blueprint-compiler
-              meson desktop-file-utils appstream xvfb xauth
+              desktop-file-utils appstream xvfb xauth dbus libglib2.0-bin adwaita-icon-theme
           # The RPM world and recent GNOME.
           - name: Fedora
             image: fedora:latest
             deps: >-
               dnf install -y --setopt=install_weak_deps=False
               gtk4-devel libadwaita-devel blueprint-compiler gcc pkgconf-pkg-config
-              git curl which meson desktop-file-utils appstream
-              xorg-x11-server-Xvfb xauth
+              git curl which desktop-file-utils appstream
+              xorg-x11-server-Xvfb xauth dbus-daemon glib2 adwaita-icon-theme
           # The edge: the newest GTK and libadwaita.
           - name: Arch
             image: archlinux:latest
             deps: >-
               pacman -Syu --noconfirm --needed
               gtk4 libadwaita blueprint-compiler pkgconf base-devel git curl
-              meson desktop-file-utils appstream xorg-server-xvfb xorg-xauth
+              desktop-file-utils appstream xorg-server-xvfb xorg-xauth dbus glib2 adwaita-icon-theme
     steps:
       - name: System packages
         run: ${{ matrix.deps }}
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # gtk-rs needs a newer Rust than most distributions ship.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -92,16 +109,23 @@ jobs:
       - name: Test
         # A virtual display lets the template test build the real window.
         run: scripts/run-with-display.sh cargo test --locked --workspace
+        env:
+          # What GTK calls critical is a mistake in the program: stop there.
+          G_DEBUG: fatal-criticals
       - name: Desktop entry and metainfo
         run: |
           desktop-file-validate data/io.github.amirmwhdi.TuxVitals.desktop
-          appstreamcli validate --no-net --explain data/io.github.amirmwhdi.TuxVitals.metainfo.xml
+          appstreamcli validate --no-net --strict --explain data/io.github.amirmwhdi.TuxVitals.metainfo.xml
       - name: Release build
         run: cargo build --locked --workspace --release
+      - name: Use it
+        # The real program: every page and dialog, on nine machines.
+        run: scripts/run-with-display.sh scripts/smoke-test.sh target/release/tuxvitals
 
   msrv:
     name: Oldest Rust (Cargo.toml's rust-version)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: debian:trixie
     steps:
       - name: System packages
@@ -109,7 +133,9 @@ jobs:
           apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
           ca-certificates curl git build-essential pkg-config
           libgtk-4-dev libadwaita-1-dev blueprint-compiler
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Which one
         id: rust
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >>"$GITHUB_OUTPUT"
@@ -123,8 +149,11 @@ jobs:
   arm:
     name: ARM (aarch64)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -136,21 +165,93 @@ jobs:
   dependencies:
     name: Dependencies (advisories, licenses)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
       - name: Every crate brings its license text
         run: scripts/third-party-licenses.py Cargo.toml /tmp/THIRD-PARTY-LICENSES
+      - name: cargo-sources.json matches Cargo.lock
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet aiohttp tomlkit
+          # One commit of it, not whatever is there today.
+          commit=9d86d336a39b9af38b86f114b6ce5820fe260f91
+          curl -sSfL -o /tmp/fcg.py \
+            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$commit/cargo/flatpak-cargo-generator.py"
+          /tmp/venv/bin/python3 /tmp/fcg.py Cargo.lock -o /tmp/cargo-sources.json
+          if ! diff -u packaging/flatpak/cargo-sources.json /tmp/cargo-sources.json; then
+            echo "::error::cargo-sources.json is out of date: regenerate it (packaging/flatpak/README.md)"
+            exit 1
+          fi
 
-  scripts:
-    name: Shell scripts
+  text:
+    name: Scripts, workflows, spelling
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: shellcheck scripts/*.sh packaging/debian/postinst
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet typos==1.53.0 actionlint-py==1.7.12.25 shellcheck-py==0.12.0.1 zizmor==1.33.1
+          echo /tmp/venv/bin >>"$GITHUB_PATH"
+      - name: Shell scripts
+        run: shellcheck scripts/*.sh packaging/debian/postinst
+      - name: Workflows, and the scripts inside them
+        run: actionlint
+      - name: Security of the workflows
+        run: zizmor --offline --min-severity low .github/workflows
+      - name: Spelling
+        run: typos
+
+  docs:
+    name: Documentation of the code
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: debian:trixie
+    steps:
+      - name: System packages
+        run: >-
+          apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+          ca-certificates curl git build-essential pkg-config
+          libgtk-4-dev libadwaita-1-dev blueprint-compiler
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: No broken links
+        run: cargo doc --locked --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  memory:
+    name: Memory errors (AddressSanitizer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A fixed nightly: the sanitizers are not in stable Rust.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: nightly-2026-12-01
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: The code that talks to C and the kernel
+        run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxvitals-core -p tuxvitals-daemon --lib --bins --tests
+        env:
+          RUSTFLAGS: -D warnings -Zsanitizer=address
 
   service:
     name: System service (systemd)
@@ -158,8 +259,11 @@ jobs:
     # packages install it, and checked for its user, its capabilities and
     # whom it answers.
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -220,29 +324,22 @@ jobs:
         if: always()
         run: sudo journalctl --no-pager -u tuxvitals-daemon.service
 
-  flatpak:
-    name: Flatpak (GNOME 49)
+  packages:
+    name: Packages
+    uses: ./.github/workflows/packages.yml
+
+  passed:
+    # The one check to require before a merge: it fails unless every other
+    # one passed, also when one was skipped or cancelled.
+    name: CI passed
+    if: always()
+    needs: [check, msrv, arm, dependencies, text, docs, memory, service, packages]
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
-      options: --privileged
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: cargo-sources.json matches Cargo.lock
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          pip install --quiet aiohttp tomlkit 2>/dev/null ||
-            pip install --quiet --break-system-packages aiohttp tomlkit
-          # One commit of it, not whatever is there today.
-          commit=9d86d336a39b9af38b86f114b6ce5820fe260f91
-          curl -sSfL -o /tmp/fcg.py \
-            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$commit/cargo/flatpak-cargo-generator.py"
-          python3 /tmp/fcg.py Cargo.lock -o /tmp/cargo-sources.json
-          if ! diff -u packaging/flatpak/cargo-sources.json /tmp/cargo-sources.json; then
-            echo "::error::cargo-sources.json is out of date: regenerate it (packaging/flatpak/README.md)"
-            exit 1
-          fi
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
-        with:
-          bundle: tuxvitals.flatpak
-          manifest-path: packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
-          cache-key: flatpak-builder-${{ github.sha }}
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null

@@ -10,6 +10,11 @@
 //!
 //! Usage: `tuxvitals-daemon [--socket <path>]`
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;

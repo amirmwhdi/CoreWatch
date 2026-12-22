@@ -31,6 +31,27 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
+# What every crate is held to, beyond the compiler's and Clippy's defaults.
+# CI turns warnings into errors.
+[workspace.lints.rust]
+unused_lifetimes = "warn"
+
+[workspace.lints.rustdoc]
+# The documentation is built with the private items, for those who work on the
+# code: links to them are right.
+private_intra_doc_links = "allow"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+explicit_iter_loop = "warn"
+manual_let_else = "warn"
+semicolon_if_nothing_returned = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unused_async = "warn"
+
 [profile.release]
 # One codegen unit and full LTO make a smaller, slightly faster binary. The
 # function names stay: without them the backtrace a crash leaves in the log
