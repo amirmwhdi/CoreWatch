@@ -116,8 +116,10 @@ and Wi-Fi signal strength.
 
 - **Overview** of every resource at a glance, with live graphs.
 - **Processes:** a sortable table with app icons, CPU, memory, graphics
-  card usage, download and upload speed, user and process ID; search by name or ID, "only my
-  processes", End Process and Force Stop.
+  card usage, download and upload speed, user and process ID; search by
+  name, user or ID, "only my processes", End Process and Force Stop.
+  Corewatch warns before it ends something your desktop depends on, and
+  offers Force Stop when a process does not end.
   **Group by App** puts every process of an app (its helpers and web
   content too) under the app's name and icon, with their total use, and
   ends them all at once.
@@ -157,9 +159,10 @@ and Wi-Fi signal strength.
   UPower), charging status, time remaining, health,
   power draw and charge cycles, on laptops.
 - **Alerts:** a notification when the processor or graphics card runs
-  hot, memory or a drive is almost full, or a process keeps a core busy
+  hot, memory or a drive is almost full, or an app keeps a core busy
   for five minutes; the limits are set in Preferences. Corewatch can keep
-  watching in the background after its window closes.
+  watching in the background after its window closes, and from the login
+  on. It then reads every 5 seconds only.
 - **Smooth graphs** that scroll continuously, like GNOME System Monitor. You
   can turn this off to save power, and it pauses by itself while the
   system's Power Saver mode or its reduced motion setting is on. Where
@@ -185,6 +188,9 @@ and Wi-Fi signal strength.
 | Temperature | °C or °F |
 | Sizes | Binary (KiB, MiB) or decimal (kB, MB) |
 | Network speed | Bytes or bits per second |
+| Alerts | On or off, and the limits for temperature, memory and disks |
+| Keep watching in the background | On or off |
+| Start at login | On or off, without a window (not in the Flatpak) |
 | Administrator access | Turn the system service on or off (see [below](#administrator-access)) |
 
 ### Graphics cards
@@ -325,6 +331,7 @@ Useful while developing:
 
 ```sh
 cargo run -p corewatch -- --verbose                   # detailed logs in the terminal
+cargo run -p corewatch -- --background                # start without a window, to watch only
 COREWATCH_LOG=corewatch_core=debug cargo run -p corewatch   # custom log filter
 cargo run -p corewatch-core --example print           # CPU and memory in the terminal, no GUI
 COREWATCH_SYSROOT=crates/core/tests/fixtures/basic \
@@ -413,7 +420,7 @@ gives the permissions back.
 ## Logs and bug reports
 
 Corewatch writes a log file to `~/.local/state/corewatch/logs/` (one file per
-day, the last 7 kept). Inside Flatpak the folder is under
+day, up to 50 MB, the last 7 kept). Inside Flatpak the folder is under
 `~/.var/app/io.github.amirmwhdi.Corewatch/`. The terminal only shows warnings
 unless you pass `--verbose`.
 
