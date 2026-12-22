@@ -1365,10 +1365,10 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
 fn service(root: &SysRoot) -> corewatch_core::helper::Helper {
     use std::os::unix::net::UnixStream;
     let (client, server) = UnixStream::pair().unwrap();
-    let root = root.clone();
+    let service = corewatch_core::helper::server::Service::new(root.clone());
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let _ = corewatch_core::helper::server::serve(&root, &|| true, input, server);
+        let _ = corewatch_core::helper::server::serve(&service, &|| true, input, server);
     });
     corewatch_core::helper::Helper::with_stream(client).unwrap()
 }
@@ -1505,8 +1505,7 @@ fn the_service_reads_other_processes_files() {
     assert!(!io.contains_key(&1));
     assert_eq!(helper.process(1).unwrap(), None, "a process that is gone");
 
-    let zones = helper.rapl().unwrap();
-    assert!(zones.is_empty());
+    assert!(helper.rapl().unwrap().zones.is_empty());
 }
 
 #[test]
@@ -1515,8 +1514,8 @@ fn a_refused_client_is_told_so() {
     let (client, server) = UnixStream::pair().unwrap();
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let root = SysRoot::at("/nonexistent");
-        let _ = corewatch_core::helper::server::serve(&root, &|| false, input, server);
+        let service = corewatch_core::helper::server::Service::new(SysRoot::at("/nonexistent"));
+        let _ = corewatch_core::helper::server::serve(&service, &|| false, input, server);
     });
     let err = corewatch_core::helper::Helper::with_stream(client)
         .err()

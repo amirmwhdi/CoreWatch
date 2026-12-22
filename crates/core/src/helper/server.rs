@@ -6,10 +6,12 @@
 //! tree. Nothing a client sends becomes a path, except numbers: pids and
 //! descriptor numbers, parsed as integers.
 
-use super::rapl;
+use super::rapl::{self, Zone};
 use crate::process::{self, net};
 use crate::SysRoot;
 use std::io::{self, BufRead, Write};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The most pids (or descriptors) one request may name.
 pub const MAX_ITEMS: usize = 4096;
@@ -19,13 +21,48 @@ const MAX_LINE: u64 = 128 * 1024;
 
 /// How often a connected peer's right to the service is checked again: a
 /// user taken out of the administrator groups loses it within this time.
-pub const RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
+pub const RECHECK: Duration = Duration::from_secs(60);
+
+/// The energy counters are read at most this often, for all clients
+/// together; in between they get the last reading and its age. The kernel
+/// keeps the counters for root because reading them fast tells what other
+/// programs compute; a few readings a second only give the power.
+pub const RAPL_EVERY: Duration = Duration::from_millis(200);
+
+/// What all connections share.
+pub struct Service {
+    root: SysRoot,
+    energy: Mutex<Option<(Instant, Vec<Zone>)>>,
+}
+
+impl Service {
+    pub fn new(root: SysRoot) -> Self {
+        Self {
+            root,
+            energy: Mutex::new(None),
+        }
+    }
+
+    /// The energy counters and their age; see [`RAPL_EVERY`].
+    fn energy(&self) -> (Duration, Vec<Zone>) {
+        let mut last = self.energy.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, zones)) = last.as_ref() {
+            let age = at.elapsed();
+            if age < RAPL_EVERY {
+                return (age, zones.clone());
+            }
+        }
+        let zones = rapl::read_zones(&self.root).unwrap_or_default();
+        *last = Some((Instant::now(), zones.clone()));
+        (Duration::ZERO, zones)
+    }
+}
 
 /// Greet the client and answer its requests until it hangs up. `allowed`:
 /// whether the peer may use the service, asked at once and again every
 /// [`RECHECK`]; when not, it is told so and the connection ends.
 pub fn serve(
-    root: &SysRoot,
+    service: &Service,
     allowed: &dyn Fn() -> bool,
     mut input: impl BufRead,
     mut output: impl Write,
@@ -34,7 +71,7 @@ pub fn serve(
         output.write_all(b"X denied\n")?;
         return output.flush();
     }
-    let mut checked = std::time::Instant::now();
+    let mut checked = Instant::now();
     writeln!(output, "V {}", super::VERSION)?;
     output.flush()?;
     let mut line = Vec::new();
@@ -56,11 +93,11 @@ pub fn serve(
                 output.write_all(b"X denied\n")?;
                 return output.flush();
             }
-            checked = std::time::Instant::now();
+            checked = Instant::now();
         }
         let request = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
         let mut answer = Vec::with_capacity(4096);
-        respond(root, &request, &mut answer);
+        respond(service, &request, &mut answer);
         answer.extend_from_slice(b"E\n");
         output.write_all(&answer)?;
         output.flush()?;
@@ -68,7 +105,8 @@ pub fn serve(
 }
 
 /// The lines that answer one request, without the closing `E`.
-pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
+pub fn respond(service: &Service, request: &str, out: &mut Vec<u8>) {
+    let root = &service.root;
     let (cmd, args) = request.split_once(' ').unwrap_or((request, ""));
     let items = || args.split(' ').filter(|a| !a.is_empty()).take(MAX_ITEMS);
     match cmd {
@@ -144,7 +182,9 @@ pub fn respond(root: &SysRoot, request: &str, out: &mut Vec<u8>) {
             process_extras(root, pid, out);
         }
         "r" => {
-            for zone in rapl::read_zones(root).unwrap_or_default() {
+            let (age, zones) = service.energy();
+            push_line(out, &format!("A {}", age.as_micros()));
+            for zone in zones {
                 if plain_word(&zone.id) {
                     push_line(out, &zone.line());
                 }
@@ -185,18 +225,22 @@ fn drm_clients(root: &SysRoot) -> Option<std::collections::HashSet<u32>> {
             continue;
         };
         any = true;
-        // "   command   tgid dev master a   uid      magic"
-        for line in text.lines().skip(1) {
-            if let Some(pid) = line
-                .split_ascii_whitespace()
-                .nth(1)
-                .and_then(|p| p.parse().ok())
-            {
-                pids.insert(pid);
-            }
-        }
+        pids.extend(text.lines().skip(1).filter_map(drm_client));
     }
     any.then_some(pids)
+}
+
+/// The pid in one line of a DRM client list:
+/// `   command   tgid dev master a   uid      magic`, with a `name` after it
+/// since Linux 6.14. The command may hold spaces ("RDD Process"), so the pid
+/// is the number followed by a device number and the two y/n columns.
+fn drm_client(line: &str) -> Option<u32> {
+    let words: Vec<&str> = line.split_ascii_whitespace().collect();
+    let flag = |w: &str| w == "y" || w == "n";
+    words.windows(4).find_map(|w| {
+        let pid = w[0].parse().ok()?;
+        (w[1].parse::<u32>().is_ok() && flag(w[2]) && flag(w[3])).then_some(pid)
+    })
 }
 
 fn process_extras(root: &SysRoot, pid: u32, out: &mut Vec<u8>) {
@@ -264,16 +308,53 @@ mod tests {
     }
 
     #[test]
+    fn drm_clients_by_pid_whatever_their_name() {
+        assert_eq!(
+            drm_client("  Xwayland  2310   0   n    n  1000   0"),
+            Some(2310)
+        );
+        assert_eq!(
+            drm_client(" RDD Process  77 128   n    n  1000   0  <unset>"),
+            Some(77)
+        );
+        assert_eq!(
+            drm_client(" worker 3 4  88   1   y    y     0   5"),
+            Some(88)
+        );
+        assert_eq!(drm_client("command tgid dev master a uid magic"), None);
+    }
+
+    #[test]
+    fn the_energy_counters_are_not_read_on_every_request() {
+        let base = std::env::temp_dir().join(format!("corewatch-energy-{}", std::process::id()));
+        let zone = base.join("sys/class/powercap/intel-rapl:0");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("name"), "package-0\n").unwrap();
+        std::fs::write(zone.join("energy_uj"), "100\n").unwrap();
+        let service = Service::new(SysRoot::at(&base));
+        assert_eq!(service.energy().1[0].energy_uj, 100);
+        std::fs::write(zone.join("energy_uj"), "200\n").unwrap();
+        // Asked again at once: the reading of before, and its age.
+        let (age, zones) = service.energy();
+        assert_eq!(zones[0].energy_uj, 100);
+        assert!(age < RAPL_EVERY);
+        std::thread::sleep(RAPL_EVERY);
+        let (age, zones) = service.energy();
+        assert_eq!((age, zones[0].energy_uj), (Duration::ZERO, 200));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn unknown_requests_and_a_denied_client() {
-        let root = SysRoot::at("/nonexistent");
+        let service = Service::new(SysRoot::at("/nonexistent"));
         let mut out = Vec::new();
-        respond(&root, "rm -rf /", &mut out);
+        respond(&service, "rm -rf /", &mut out);
         assert_eq!(out, b"X unknown request\n");
         let mut out = Vec::new();
-        serve(&root, &|| false, &b"f\n"[..], &mut out).unwrap();
+        serve(&service, &|| false, &b"f\n"[..], &mut out).unwrap();
         assert_eq!(out, b"X denied\n");
         let mut out = Vec::new();
-        serve(&root, &|| true, &b"p 1\nq\n"[..], &mut out).unwrap();
+        serve(&service, &|| true, &b"p 1\nq\n"[..], &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "V 1\nN\nE\nX unknown request\nE\n"
@@ -282,9 +363,9 @@ mod tests {
 
     #[test]
     fn a_request_that_never_ends_is_refused() {
-        let root = SysRoot::at("/nonexistent");
+        let service = Service::new(SysRoot::at("/nonexistent"));
         let long = vec![b'g'; MAX_LINE as usize + 10];
         let mut out = Vec::new();
-        assert!(serve(&root, &|| true, &long[..], &mut out).is_err());
+        assert!(serve(&service, &|| true, &long[..], &mut out).is_err());
     }
 }

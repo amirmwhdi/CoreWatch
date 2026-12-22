@@ -4,8 +4,8 @@
 //! other users' GPU use, disk reads and writes and network speeds stay
 //! unknown, and so does the processor's energy counter (RAPL), which gives
 //! the power of the processor and of an Intel integrated GPU. The service
-//! `corewatch-daemon` runs as root under systemd, as LACT's does: the user
-//! turns it on once from Preferences (one administrator password, asked by
+//! `corewatch-daemon` runs under systemd as a user of its own, with the two
+//! capabilities it reads with: the user turns it on once from Preferences (one administrator password, asked by
 //! polkit), and from then on Corewatch reads these through it.
 //!
 //! The service only reads, and only what a fixed set of requests names:
@@ -24,7 +24,9 @@
 //! | `f` | `O <inode> <pid>`: the owner of every socket |
 //! | `o <pid>…` | `B <pid> <read> <written>`: bytes each process read from and wrote to storage |
 //! | `p <pid>` | `X <exe>`, `I <read> <written>`, `M <pss bytes>`, `S <inode>`… for one process; `N` if it is gone |
-//! | `r` | `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones |
+//! | `r` | `A <age µs>`, then `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones, read that long ago (see [`server::RAPL_EVERY`]) |
+//! | `n` | `N <namespace> <pid> <received> <sent>`: containers' network traffic |
+//! | `d` | the installed memory modules, without serial numbers (see `memory::dmi`) |
 
 mod access;
 pub mod rapl;
@@ -53,6 +55,9 @@ pub const VERSION: u32 = 1;
 /// The collectors ask from the sampler's thread: a stuck service must not
 /// hold every page for long. A full answer takes a few milliseconds.
 const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long a whole answer may take, however steadily its lines come.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long the client waits before it tries to connect again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -153,8 +158,12 @@ impl Connection {
         self.writer.write_all(b"\n")?;
         let mut lines = Vec::new();
         let mut buf = String::new();
+        let started = Instant::now();
         loop {
             buf.clear();
+            if started.elapsed() > ANSWER_TIMEOUT {
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
             if self.reader.read_line(&mut buf)? == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -394,14 +403,20 @@ impl Helper {
         crate::memory::MemoryHardware::from_lines(lines.iter().map(String::as_str))
     }
 
-    /// The RAPL energy counters.
-    pub fn rapl(&mut self) -> Option<Vec<rapl::Zone>> {
-        Some(
-            self.request("r")?
+    /// The RAPL energy counters, and how long ago the service read them.
+    pub fn rapl(&mut self) -> Option<rapl::Reading> {
+        let lines = self.request("r")?;
+        let age = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("A ")?.parse().ok())
+            .map_or(Duration::ZERO, Duration::from_micros);
+        Some(rapl::Reading {
+            zones: lines
                 .iter()
                 .filter_map(|l| rapl::Zone::parse_line(l))
                 .collect(),
-        )
+            age,
+        })
     }
 }
 

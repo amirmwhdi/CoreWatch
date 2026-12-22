@@ -47,6 +47,15 @@ impl Stamp {
         Some(wall)
     }
 
+    /// The moment `by` before this one, for a value read that long ago.
+    #[must_use]
+    pub fn minus(&self, by: Duration) -> Self {
+        Self {
+            mono: self.mono.checked_sub(by).unwrap_or(self.mono),
+            boot: self.boot.map(|b| b.saturating_sub(by)),
+        }
+    }
+
     /// A stamp `by` later than this one, for tests.
     pub fn plus(&self, by: Duration) -> Self {
         Self {
