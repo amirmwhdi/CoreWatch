@@ -27,6 +27,9 @@ pub(super) struct UserNames {
     /// Uids sent to the lookup thread.
     asked: HashSet<u32>,
     lookups: Option<Lookups>,
+    /// The last wait ran out: a slow database. No more waiting until it
+    /// answers, or many new uids would hold up the scan one after another.
+    slow: bool,
 }
 
 impl UserNames {
@@ -41,6 +44,7 @@ impl UserNames {
             names,
             asked: HashSet::new(),
             lookups: root.is_host().then(|| spawn(source)).flatten(),
+            slow: false,
         }
     }
 
@@ -51,7 +55,11 @@ impl UserNames {
         }
         if let Some((requests, _)) = &self.lookups {
             if self.asked.insert(uid) && requests.send(uid).is_ok() {
-                self.receive(LOOKUP_WAIT);
+                self.receive(if self.slow {
+                    Duration::ZERO
+                } else {
+                    LOOKUP_WAIT
+                });
             } else {
                 self.receive(Duration::ZERO);
             }
@@ -70,8 +78,13 @@ impl UserNames {
         let first = if wait.is_zero() {
             answers.try_recv().ok()
         } else {
-            answers.recv_timeout(wait).ok()
+            let answer = answers.recv_timeout(wait).ok();
+            self.slow = answer.is_none();
+            answer
         };
+        if first.is_some() {
+            self.slow = false;
+        }
         for (uid, name) in first.into_iter().chain(answers.try_iter()) {
             let name = name.unwrap_or_else(|| uid.to_string());
             self.names.insert(uid, Arc::from(name));

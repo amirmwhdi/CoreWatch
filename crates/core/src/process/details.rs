@@ -5,6 +5,7 @@ use super::parse::{parse_proc_stat, ProcStat};
 use super::source::ProcessSource;
 use std::io;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 /// One process, as its details window shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,6 +33,10 @@ pub struct Details {
     pub pss: Option<u64>,
 }
 
+/// The connection to the system service, kept between the reads of an open
+/// details window: a new one each second would fill both logs.
+static SERVICE: Mutex<Option<crate::helper::Helper>> = Mutex::new(None);
+
 /// Read the details of the process that started at `start_ticks`.
 /// [`io::ErrorKind::NotFound`] when it has ended (or its pid was reused).
 pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<Details> {
@@ -46,7 +51,8 @@ pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<
     if source == ProcessSource::Direct && unread && super::current_uid() != 0 {
         // Another user's process: what only root can read comes through
         // the system service, when it runs.
-        let mut helper = crate::helper::Helper::new();
+        let mut service = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
+        let helper = service.get_or_insert_with(crate::helper::Helper::new);
         if let Some(Some(extras)) = helper.process(pid) {
             parts.executable = parts.executable.or(extras.executable);
             parts.io = parts.io.or(extras.io);
@@ -66,7 +72,7 @@ pub fn details(source: ProcessSource, pid: u32, start_ticks: u64) -> io::Result<
 }
 
 /// The raw parts, as read from `/proc/<pid>`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Parts {
     stat: Option<String>,
     command_line: String,
@@ -115,13 +121,17 @@ fn read_direct(pid: u32) -> Parts {
     }
 }
 
-/// Inside Flatpak: the same files, read on the host by one shell.
+/// Inside Flatpak: the same files, read on the host by one shell. Line
+/// breaks in names and arguments are replaced, so that no process can pass
+/// off its own text as one of the answer's lines.
 const HOST_DETAILS: &str = r#"
 d=/proc/$1
-read -r st < "$d/stat" || exit 3
+st=$(tr '\n' '?' < "$d/stat") || exit 3
 printf 'S %s\n' "$st"
-printf 'C '; tr '\0' ' ' < "$d/cmdline" 2>/dev/null; echo
-x=$(readlink "$d/exe" 2>/dev/null) && printf 'X %s\n' "$x"
+printf 'C '; tr '\0\n' '  ' < "$d/cmdline" 2>/dev/null; echo
+x=$(readlink "$d/exe" 2>/dev/null) && {
+  printf 'X '; printf '%s' "$x" | tr '\n' '?'; echo
+}
 while read -r k v; do
   case $k in read_bytes:|write_bytes:) printf 'I %s %s\n' "$k" "$v" ;; esac
 done < "$d/io" 2>/dev/null
@@ -153,7 +163,7 @@ fn parse_host(text: &str) -> Parts {
     let (mut read, mut written) = (None, None);
     for line in text.lines() {
         if let Some(stat) = line.strip_prefix("S ") {
-            parts.stat = Some(stat.to_owned());
+            parts.stat = Some(stat.trim_end_matches('?').to_owned());
         } else if let Some(args) = line.strip_prefix("C ") {
             parts.command_line = args.trim_end().to_owned();
         } else if let Some(exe) = line.strip_prefix("X ") {
@@ -249,6 +259,39 @@ mod tests {
         assert!(host.io.is_some());
         assert!(host.sockets.is_some());
         assert!(host.stat.is_some());
+    }
+
+    #[test]
+    fn a_process_cannot_fake_an_answer_with_its_arguments() {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "sleep 30; :",
+                "sh",
+                "a\nX /usr/bin/fake\nS 1 (init) S",
+            ])
+            .spawn()
+            .unwrap();
+        // Until the shell runs, its command line is still this test's.
+        let comm = format!("/proc/{}/comm", child.id());
+        for _ in 0..200 {
+            if std::fs::read_to_string(&comm).is_ok_and(|c| !c.starts_with("process")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let out = Command::new("sh")
+            .args(["-c", HOST_DETAILS, "sh"])
+            .arg(child.id().to_string())
+            .output()
+            .unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let host = parse_host(&String::from_utf8_lossy(&out.stdout));
+        assert!(host.command_line.contains("X /usr/bin/fake"), "{host:?}");
+        assert_ne!(host.executable.as_deref(), Some("/usr/bin/fake"));
+        let stat = host.stat.as_deref().and_then(parse_proc_stat).unwrap();
+        assert_eq!(stat.pid, child.id());
     }
 
     #[test]

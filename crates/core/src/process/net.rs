@@ -5,7 +5,8 @@
 //! `/proc/<pid>/fd` links (`socket:[inode]`) tell which process owns which
 //! socket. The difference between two dumps, summed per process, is its
 //! speed. UDP (and so QUIC) has no such counters and is not included, and
-//! without root only the user's own processes can be matched to sockets.
+//! without root only the user's own processes can be matched to sockets. A
+//! connection opened and closed between two dumps is never seen.
 //!
 //! The dump sees only this network namespace's sockets. A container has a
 //! namespace of its own: all its traffic (its interfaces' counters, from
@@ -71,16 +72,27 @@ pub fn tcp_connections() -> io::Result<HashMap<u32, Connection>> {
 }
 
 /// Dump every TCP socket and hand each received buffer to `parse`, which
-/// returns `true` at the end of the dump.
-fn dump_tcp(mut parse: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+/// returns `true` at the end of the dump. Fails when the kernel gives no
+/// dump (no `tcp_diag`), so that is not taken for "no connections"; without
+/// IPv6, IPv4's sockets are all there are.
+fn dump_tcp(mut parse: impl FnMut(&[u8]) -> io::Result<bool>) -> io::Result<()> {
     let socket = NetlinkSocket::open()?;
     for (seq, family) in [(1, libc::AF_INET), (2, libc::AF_INET6)] {
         socket.send(&dump_request(family as u8, seq))?;
         let mut buf = vec![0u8; 32 * 1024];
         loop {
             let n = socket.recv(&mut buf)?;
-            if n == 0 || parse(&buf[..n]) {
+            if n == 0 {
                 break;
+            }
+            match parse(&buf[..n]) {
+                Ok(false) => {}
+                Ok(true) => break,
+                Err(e) if family == libc::AF_INET6 => {
+                    tracing::trace!("IPv6 socket counters: {e}");
+                    break;
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -88,25 +100,38 @@ fn dump_tcp(mut parse: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
 }
 
 /// Each `struct inet_diag_msg` in one received buffer; `true` at the end of
-/// the dump.
-fn messages<'a>(mut buf: &'a [u8], mut each: impl FnMut(&'a [u8])) -> bool {
+/// the dump, and the kernel's error when it refused.
+fn messages<'a>(mut buf: &'a [u8], mut each: impl FnMut(&'a [u8])) -> io::Result<bool> {
     while buf.len() >= NLMSG_HDR {
         let len = u32_at(buf, 0) as usize;
         let kind = u16::from_ne_bytes([buf[4], buf[5]]);
         if len < NLMSG_HDR || len > buf.len() {
-            return true;
+            return Ok(true);
         }
-        if kind == NLMSG_DONE || kind == NLMSG_ERROR {
-            return true;
+        if kind == NLMSG_DONE {
+            return Ok(true);
+        }
+        if kind == NLMSG_ERROR {
+            // `struct nlmsgerr` starts with the negated errno; 0 is an
+            // acknowledgement.
+            let code = match buf.get(NLMSG_HDR..NLMSG_HDR + 4) {
+                Some(b) => i32::from_ne_bytes([b[0], b[1], b[2], b[3]]),
+                None => 0,
+            };
+            return if code == 0 {
+                Ok(true)
+            } else {
+                Err(io::Error::from_raw_os_error(code.saturating_neg()))
+            };
         }
         each(&buf[NLMSG_HDR..len]);
         buf = &buf[align(len).min(buf.len())..];
     }
-    false
+    Ok(false)
 }
 
 /// Add the connections of one received buffer to `out`.
-pub fn parse_connections(buf: &[u8], out: &mut HashMap<u32, Connection>) -> bool {
+pub fn parse_connections(buf: &[u8], out: &mut HashMap<u32, Connection>) -> io::Result<bool> {
     messages(buf, |body| {
         if let Some((inode, connection)) = connection(body) {
             out.insert(inode, connection);
@@ -174,7 +199,7 @@ fn dump_request(family: u8, seq: u32) -> Vec<u8> {
 
 /// Add the sockets of one received buffer to `out`. Returns `true` at the
 /// end of the dump.
-pub fn parse_dump(buf: &[u8], out: &mut HashMap<u32, SocketBytes>) -> bool {
+pub fn parse_dump(buf: &[u8], out: &mut HashMap<u32, SocketBytes>) -> io::Result<bool> {
     messages(buf, |body| {
         if body.len() >= DIAG_MSG {
             let inode = u32_at(body, DIAG_MSG - 4);
@@ -332,11 +357,24 @@ impl NetTracker {
         self.owners_countdown = 0;
     }
 
+    /// What a socket had moved at the last call: nothing when it opened
+    /// since. `None` when there was no last call to compare with.
+    fn before(&self, inode: u32) -> Option<SocketBytes> {
+        self.prev_time?;
+        // `bytes_acked` counts the opening SYN as one byte.
+        let opened = SocketBytes {
+            sent: 1,
+            received: 0,
+        };
+        Some(self.prev.get(&inode).copied().unwrap_or(opened))
+    }
+
     /// Whether `now` holds a socket that moved data since the last call
     /// and whose owner is not known yet.
     pub fn needs_owners(&self, now: &HashMap<u32, SocketBytes>) -> bool {
         now.iter().any(|(inode, bytes)| {
-            self.prev.get(inode).is_some_and(|before| before != bytes)
+            self.before(*inode)
+                .is_some_and(|b| bytes.sent > b.sent || bytes.received > b.received)
                 && !self.owners.sockets.contains_key(inode)
                 && !self.unowned.contains(inode)
         })
@@ -363,7 +401,7 @@ impl NetTracker {
         if let Some(secs) = secs {
             for (inode, bytes) in &now {
                 let (Some(before), Some(pid)) =
-                    (self.prev.get(inode), self.owners.sockets.get(inode))
+                    (self.before(*inode), self.owners.sockets.get(inode))
                 else {
                     continue;
                 };
@@ -450,14 +488,22 @@ pub fn namespaces(root: &crate::SysRoot) -> Vec<Namespace> {
     out
 }
 
-/// All interfaces but loopback in `/proc/<pid>/net/dev`, together.
+/// Interfaces that carry what another one carries again: tunnels, and the
+/// bridges and cable ends of containers inside the container.
+const CARRIED: [&str; 7] = ["wg", "tun", "tap", "br-", "docker", "veth", "virbr"];
+
+/// All interfaces but loopback in `/proc/<pid>/net/dev`, together. A tunnel's
+/// bytes also go through the interface below it: such interfaces count only
+/// when there is no other (rootless Podman's `tap0`).
 pub fn parse_net_dev(text: &str) -> SocketBytes {
-    let mut total = SocketBytes::default();
+    let mut own: Option<SocketBytes> = None;
+    let mut carried = SocketBytes::default();
     for line in text.lines().skip(2) {
         let Some((name, fields)) = line.split_once(':') else {
             continue;
         };
-        if name.trim() == "lo" {
+        let name = name.trim();
+        if name == "lo" {
             continue;
         }
         let f: Vec<u64> = fields
@@ -465,11 +511,16 @@ pub fn parse_net_dev(text: &str) -> SocketBytes {
             .filter_map(|v| v.parse().ok())
             .collect();
         if let (Some(rx), Some(tx)) = (f.first(), f.get(8)) {
-            total.received += rx;
-            total.sent += tx;
+            let total = if CARRIED.iter().any(|c| name.starts_with(c)) {
+                &mut carried
+            } else {
+                own.get_or_insert_default()
+            };
+            total.received = total.received.saturating_add(*rx);
+            total.sent = total.sent.saturating_add(*tx);
         }
     }
-    total
+    own.unwrap_or(carried)
 }
 
 /// Speeds of the containers' namespaces, given to their first processes.
@@ -522,6 +573,12 @@ mod tests {
                 received: 1000
             }
         );
+        // A VPN inside the container: its bytes go through eth0 as well.
+        let vpn = format!("{text}   wg0: 900 9 0 0 0 0 0 0 200 2 0 0 0 0 0 0\n");
+        assert_eq!(parse_net_dev(&vpn), parse_net_dev(text));
+        // Rootless Podman: the tap is all there is.
+        let tap = text.replace("eth0", "tap0");
+        assert_eq!(parse_net_dev(&tap), parse_net_dev(text));
         assert_eq!(
             namespace_id(std::path::Path::new("net:[4026532401]")),
             Some(4026532401)
@@ -554,7 +611,7 @@ mod tests {
         let mut buf = diag_message(42, 1000, 5000);
         buf.extend(diag_message(43, 1, 2));
         let mut out = HashMap::new();
-        assert!(!parse_dump(&buf, &mut out));
+        assert!(!parse_dump(&buf, &mut out).unwrap());
         assert_eq!(
             out[&42],
             SocketBytes {
@@ -567,7 +624,38 @@ mod tests {
         let mut done = vec![0u8; NLMSG_HDR];
         done[..4].copy_from_slice(&(NLMSG_HDR as u32).to_ne_bytes());
         done[4..6].copy_from_slice(&NLMSG_DONE.to_ne_bytes());
-        assert!(parse_dump(&done, &mut out));
+        assert!(parse_dump(&done, &mut out).unwrap());
+    }
+
+    #[test]
+    fn a_refused_dump_is_an_error_not_an_empty_list() {
+        // NLMSG_ERROR with -ENOENT: a kernel without tcp_diag.
+        let mut msg = vec![0u8; NLMSG_HDR + 20];
+        let len = msg.len() as u32;
+        msg[..4].copy_from_slice(&len.to_ne_bytes());
+        msg[4..6].copy_from_slice(&NLMSG_ERROR.to_ne_bytes());
+        msg[NLMSG_HDR..NLMSG_HDR + 4].copy_from_slice(&(-libc::ENOENT).to_ne_bytes());
+        let err = parse_dump(&msg, &mut HashMap::new()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        // Code 0 only acknowledges.
+        msg[NLMSG_HDR..NLMSG_HDR + 4].copy_from_slice(&0i32.to_ne_bytes());
+        assert!(parse_dump(&msg, &mut HashMap::new()).unwrap());
+    }
+
+    #[test]
+    fn a_connection_opened_since_the_last_dump_counts() {
+        let bytes = |sent, received| SocketBytes { sent, received };
+        let mut tracker = NetTracker::default();
+        // The very first dump has nothing to compare with.
+        assert!(!tracker.needs_owners(&HashMap::from([(7, bytes(500, 500))])));
+        tracker.rates(HashMap::new());
+        // Opened, nothing sent but the SYN: no need to look for its owner.
+        assert!(!tracker.needs_owners(&HashMap::from([(9, bytes(1, 0))])));
+        assert!(tracker.needs_owners(&HashMap::from([(9, bytes(1, 700))])));
+        tracker.owners.sockets.insert(9, 3);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rates = tracker.rates(HashMap::from([(9, bytes(1, 700))]));
+        assert!(rates[&3].0 > 0);
     }
 
     #[test]

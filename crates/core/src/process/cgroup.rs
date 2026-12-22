@@ -19,68 +19,88 @@
 /// threads and processes outside any unit.
 pub fn group(cgroup_file: &str) -> Option<String> {
     // cgroup v2: one line "0::<path>". On v1 the "name=systemd" line has
-    // the same path.
-    let path = cgroup_file
+    // the same path, and a "0::" line may be there too, without a unit.
+    let unified = cgroup_file.lines().find_map(|l| l.strip_prefix("0::"));
+    let legacy = cgroup_file
         .lines()
-        .find_map(|l| l.strip_prefix("0::"))
-        .or_else(|| {
-            cgroup_file
-                .lines()
-                .find_map(|l| l.split_once(":name=systemd:").map(|(_, p)| p))
-        })?;
-    let unit = path
-        .rsplit('/')
-        .find(|c| c.ends_with(".scope") || c.ends_with(".service"))?;
-    let unit = unescape(unit);
-    let (name, scope) = match unit.strip_suffix(".scope") {
-        Some(name) => (name, true),
-        None => (unit.strip_suffix(".service")?, false),
-    };
-    let id = if let Some(app) = name.strip_prefix("app-") {
-        app_id(app, scope)
-    } else if let Some(rest) = name.strip_prefix("dbus-:") {
-        // A D-Bus activated service: "dbus-:1.2-org.gnome.Calendar@0".
-        let (_, id) = rest.split_once('-')?;
-        without_instance(id).to_owned()
-    } else if name == "init" {
-        return None; // the user's or the system's service manager itself
+        .find_map(|l| l.split_once(":name=systemd:").map(|(_, p)| p));
+    let unit = [unified, legacy].into_iter().flatten().find_map(unit_of)?;
+    let raw_app = unit.strip_prefix("app-");
+    let id = if let Some(app) = raw_app {
+        match app.strip_suffix(".scope") {
+            Some(name) => app_id(name, true),
+            None => app_id(app.strip_suffix(".service")?, false),
+        }
     } else {
-        without_instance(name).to_owned()
+        let unit = unescape(unit);
+        let name = unit
+            .strip_suffix(".scope")
+            .or_else(|| unit.strip_suffix(".service"))?;
+        if let Some(rest) = name.strip_prefix("dbus-:") {
+            // A D-Bus activated service: "dbus-:1.2-org.gnome.Calendar@0".
+            let (_, id) = rest.split_once('-')?;
+            without_instance(id).to_owned()
+        } else if name == "init" {
+            return None; // the user's or the system's service manager itself
+        } else {
+            without_instance(name).to_owned()
+        }
     };
     (!id.is_empty()).then_some(id)
 }
 
-/// Whether a group is a login session's scope (`session-3`), which holds
-/// every app a desktop starts without a scope of its own.
-pub fn is_session(group: &str) -> bool {
-    group
-        .strip_prefix("session-")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+/// The innermost unit in a cgroup path.
+fn unit_of(path: &str) -> Option<&str> {
+    path.rsplit('/')
+        .find(|c| c.ends_with(".scope") || c.ends_with(".service"))
 }
 
-/// Launchers that put their own name before the app ID.
+/// Whether a group says nothing about the app: a login session's scope
+/// (`session-3`), which holds every app a desktop starts without a scope of
+/// its own, or a terminal tab's (`vte-spawn-<uuid>`, `ptyxis-spawn-<uuid>`),
+/// which holds whatever runs in it.
+pub fn is_shared(group: &str) -> bool {
+    let session = group
+        .strip_prefix("session-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let tab = group.split_once("-spawn-").is_some_and(|(_, id)| {
+        id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    });
+    session || tab
+}
+
+/// Launchers known to put their own name before the app ID, for units that
+/// do not escape the dashes inside a name.
 const LAUNCHERS: [&str; 8] = [
     "gnome", "flatpak", "kde", "xfce", "cosmic", "lxqt", "mate", "budgie",
 ];
 
-/// `<launcher>-<id>-<random>` (a scope) or `<launcher>-<id>@<random>` (a
-/// service) to `<id>`.
+/// `[<launcher>-]<id>-<random>` (a scope) or `[<launcher>-]<id>[@<random>]`
+/// (a service) to `<id>`; `name` still has systemd's escapes.
+///
+/// The XDG standard escapes a dash inside any part as `\x2d`, so the dashes
+/// left tell the parts apart, whoever the launcher is (`Hyprland`, `niri`).
+/// Launchers that do not escape are taken apart by name instead.
 fn app_id(name: &str, scope: bool) -> String {
-    let name = match name.split_once('-') {
-        Some((launcher, rest)) if LAUNCHERS.contains(&launcher) => rest,
-        _ => name,
-    };
     let name = without_instance(name);
-    let name = if scope {
-        // The random part of a scope is a number after the last dash.
-        match name.rsplit_once('-') {
-            Some((id, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => id,
-            _ => name,
+    let parts: Vec<&str> = name.split('-').collect();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let id = match (scope, parts.as_slice()) {
+        (true, [_, id, _]) => (*id).to_owned(),
+        (_, [launcher, id]) if LAUNCHERS.contains(launcher) => (*id).to_owned(),
+        (true, [id, _]) | (false, [_, id] | [id]) => (*id).to_owned(),
+        _ => {
+            let rest = match name.split_once('-') {
+                Some((launcher, rest)) if LAUNCHERS.contains(&launcher) => rest,
+                _ => name,
+            };
+            match rest.rsplit_once('-') {
+                Some((id, n)) if scope && number(n) => id.to_owned(),
+                _ => rest.to_owned(),
+            }
         }
-    } else {
-        name
     };
-    name.to_owned()
+    unescape(&id).into_owned()
 }
 
 fn without_instance(name: &str) -> &str {
@@ -118,11 +138,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_sessions_are_told_apart() {
-        assert!(is_session("session-3"));
-        assert!(is_session("session-c2"));
-        assert!(!is_session("session-"));
-        assert!(!is_session("org.gnome.Nautilus"));
+    fn sessions_and_terminal_tabs_are_no_app() {
+        assert!(is_shared("session-3"));
+        assert!(is_shared("session-c2"));
+        assert!(!is_shared("session-"));
+        assert!(!is_shared("org.gnome.Nautilus"));
+        assert!(is_shared("vte-spawn-89aec805-7fe9-4803-8cad-d1c0e9c8e187"));
+        assert!(!is_shared("vte-spawn-er"));
+    }
+
+    #[test]
+    fn launchers_nobody_listed_and_random_parts_that_are_no_number() {
+        let id = |unit: &str| group(&format!("{USER}/app.slice/{unit}\n"));
+        assert_eq!(
+            id("app-Hyprland-firefox-1a2b.scope").as_deref(),
+            Some("firefox")
+        );
+        assert_eq!(
+            id("app-niri-org.gnome.Nautilus-77.scope").as_deref(),
+            Some("org.gnome.Nautilus")
+        );
+        assert_eq!(
+            id("app-org.kde.konsole-5f3a9c.scope").as_deref(),
+            Some("org.kde.konsole")
+        );
+        assert_eq!(
+            id("app-gnome-visual\\x2dstudio-5.scope").as_deref(),
+            Some("visual-studio")
+        );
+        // A name whose dashes were not escaped.
+        assert_eq!(
+            id("app-gnome-google-chrome-5.scope").as_deref(),
+            Some("google-chrome")
+        );
+        // A v1 machine whose unified line names no unit.
+        assert_eq!(
+            group("1:name=systemd:/system.slice/cron.service\n0::/\n").as_deref(),
+            Some("cron")
+        );
     }
 
     use super::group;

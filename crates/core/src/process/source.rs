@@ -12,10 +12,14 @@ use crate::{CollectError, SysRoot};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Commands on stdin: `u` prints `/etc/passwd`, `s` scans, `f` lists the
 /// sockets of every readable process (see `net::parse_fd_listing`); each ends
 /// with `E`. `ls` is the one program it starts, once per `f`.
+///
+/// A process may have a line break in its name: its `stat` is then read on
+/// until the fields after the name are there, with `?` for the break.
 const HOST_SCRIPT: &str = r#"
 while read -r cmd; do
   case $cmd in
@@ -23,14 +27,25 @@ while read -r cmd; do
   s)
     read -r l < /proc/stat && printf 'S %s\n' "$l"
     for d in /proc/[0-9]*; do
-      read -r st < "$d/stat" 2>/dev/null || continue
+      {
+        read -r st || continue
+        while case $st in *\)\ [A-Za-z]\ [0-9]*) false ;; esac; do
+          read -r l || break
+          st="$st?$l"
+        done
+      } < "$d/stat" 2>/dev/null || continue
       read -r sm < "$d/statm" 2>/dev/null || continue
       u=
-      while read -r k v _; do
+      while read -r k _ v _; do
         if [ "$k" = Uid: ]; then u=$v; break; fi
       done < "$d/status" 2>/dev/null
       cg=
-      read -r cg < "$d/cgroup" 2>/dev/null
+      while IFS= read -r l; do
+        case $l in
+        *:name=systemd:/?*) cg=$l; break ;;
+        0::*) cg=$l ;;
+        esac
+      done < "$d/cgroup" 2>/dev/null
       printf 'P %s\n%s\n%s\nC %s\n' "$u" "$st" "$sm" "$cg"
     done ;;
   f)
@@ -337,10 +352,68 @@ pub(super) struct HostShell {
     stdout: BufReader<ChildStdout>,
 }
 
+/// How long the host may take to answer one command. A scan of a thousand
+/// processes takes a tenth of a second.
+const HOST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Wait until `fd` has something to read (or its other end closed), at most
+/// until `deadline`.
+fn wait_readable(fd: &impl std::os::fd::AsRawFd, deadline: Instant) -> io::Result<()> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut poll = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: one valid pollfd, alive for the call.
+        match unsafe { libc::poll(&mut poll, 1, ms) } {
+            0 => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+            n if n > 0 => return Ok(()),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+/// Read one line, its line break left out, into `line`. `false` at the end
+/// of the stream.
+fn read_line_by<R: io::Read + std::os::fd::AsRawFd>(
+    input: &mut BufReader<R>,
+    line: &mut Vec<u8>,
+    deadline: Instant,
+) -> io::Result<bool> {
+    line.clear();
+    loop {
+        if input.buffer().is_empty() {
+            wait_readable(input.get_ref(), deadline)?;
+        }
+        let ready = input.fill_buf()?;
+        if ready.is_empty() {
+            return Ok(false);
+        }
+        let end = ready.iter().position(|b| *b == b'\n');
+        line.extend_from_slice(&ready[..end.unwrap_or(ready.len())]);
+        let used = end.map_or(ready.len(), |e| e + 1);
+        input.consume(used);
+        if end.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
 impl HostShell {
     fn spawn() -> io::Result<Self> {
-        let mut child = Command::new("flatpak-spawn")
-            .args(["--host", "sh", "-c", HOST_SCRIPT])
+        Self::from_command(Command::new("flatpak-spawn").args(["--host", "sh", "-c", HOST_SCRIPT]))
+    }
+
+    fn from_command(command: &mut Command) -> io::Result<Self> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -356,25 +429,26 @@ impl HostShell {
         })
     }
 
-    /// Send one command and collect its lines up to the closing `E`.
+    /// Send one command and collect its lines up to the closing `E`. The
+    /// lines need not be UTF-8: the kernel cuts a process's name at 15 bytes,
+    /// which can be in the middle of a letter.
     fn request(&mut self, cmd: &str) -> io::Result<Vec<String>> {
         writeln!(self.stdin, "{cmd}")?;
         self.stdin.flush()?;
         let mut lines = Vec::with_capacity(2048);
-        let mut line = String::new();
+        let mut line = Vec::new();
+        let deadline = Instant::now() + HOST_TIMEOUT;
         loop {
-            line.clear();
-            if self.stdout.read_line(&mut line)? == 0 {
+            if !read_line_by(&mut self.stdout, &mut line, deadline)? {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "the host shell exited",
                 ));
             }
-            let text = line.trim_end_matches('\n');
-            if text == "E" {
+            if line == b"E" {
                 return Ok(lines);
             }
-            lines.push(text.to_owned());
+            lines.push(String::from_utf8_lossy(&line).into_owned());
         }
     }
 }
@@ -433,12 +507,21 @@ impl ProcessSignal {
 /// now belongs to another one, nothing is sent and the result is
 /// [`io::ErrorKind::NotFound`]. Fails with [`io::ErrorKind::PermissionDenied`]
 /// for processes of other users.
+///
+/// Corewatch itself and PID 1 are refused ([`io::ErrorKind::InvalidInput`]):
+/// run as root, a slip would take the whole system down.
 pub fn send_signal(
     source: ProcessSource,
     pid: u32,
     start_ticks: u64,
     signal: ProcessSignal,
 ) -> io::Result<()> {
+    // Inside Flatpak the pids are the host's: Corewatch's own there is not
+    // known here, and the page keeps its row from being ended.
+    let own = source == ProcessSource::Direct && pid == std::process::id();
+    if pid <= 1 || own {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
     match source {
         ProcessSource::Direct => signal_direct(pid, start_ticks, signal),
         ProcessSource::FlatpakHost => host_command(HOST_KILL, pid, start_ticks, signal.name()),
@@ -533,7 +616,8 @@ fn signal_direct(pid: u32, start_ticks: u64, signal: ProcessSignal) -> io::Resul
 /// shell: field 22 of `/proc/<pid>/stat`. After the name is cut off, field 3
 /// comes right after the three arguments, so field 22 is `${23}`.
 const HOST_CHECK: &str = r#"
-s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) || exit 3
+s=$(tr '\n' ' ' 2>/dev/null < "/proc/$1/stat" | sed 's/.*) //')
+[ -n "$s" ] || exit 3
 set -- "$1" "$2" "$3" $s
 [ "${23}" = "$2" ] || exit 3
 "#;
@@ -653,6 +737,48 @@ mod tests {
         send_signal(ProcessSource::Direct, pid, start, ProcessSignal::End).unwrap();
         let status = child.wait().unwrap();
         assert!(!status.success());
+    }
+
+    #[test]
+    fn corewatch_and_pid_1_are_never_signaled() {
+        for pid in [0, 1, std::process::id()] {
+            let err = send_signal(ProcessSource::Direct, pid, 0, ProcessSignal::End).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    /// The host script's shell, run here instead of through flatpak-spawn.
+    fn local_shell() -> HostShell {
+        HostShell::from_command(Command::new("sh").args(["-c", HOST_SCRIPT])).unwrap()
+    }
+
+    #[test]
+    fn a_name_cut_inside_a_letter_does_not_stop_the_scan() {
+        // Eight Persian letters are 16 bytes: the kernel keeps 15.
+        let dir = std::env::temp_dir().join(format!("corewatch-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("نمایشگرها");
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = Command::new(&program).arg("30").spawn().unwrap();
+        let mut shell = local_shell();
+        let lines = shell.request("s");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines = lines.unwrap();
+        let (_, processes) = parse::parse_host_scan(lines.iter().map(String::as_str));
+        let found = processes.iter().find(|p| p.stat.pid == child.id()).unwrap();
+        assert!(found.stat.comm.starts_with("نمایشگ"), "{}", found.stat.comm);
+        assert_eq!(found.uid, Some(rustix::process::geteuid().as_raw()));
+    }
+
+    #[test]
+    fn a_shell_that_does_not_answer_is_given_up() {
+        let mut shell = HostShell::from_command(Command::new("sleep").arg("30")).unwrap();
+        let mut line = Vec::new();
+        let soon = Instant::now() + Duration::from_millis(50);
+        let err = read_line_by(&mut shell.stdout, &mut line, soon).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
