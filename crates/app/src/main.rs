@@ -10,6 +10,7 @@ mod drive_smart;
 mod format;
 mod logging;
 mod modules;
+mod pages;
 mod preferences;
 mod settings;
 mod shortcuts;
@@ -270,5 +271,6 @@ mod tests {
             assert!(frame.set_has_data(false));
             assert!(!frame.set_has_data(true));
         }
+        super::modules::checks::run();
     }
 }

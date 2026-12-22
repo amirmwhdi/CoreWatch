@@ -1,11 +1,11 @@
 //! Builds the main window from the module list and feeds it snapshots.
 //!
 //! The layout lives in `data/ui/stable/window.blp` (the `CwWindow` template).
-//! This file never names a resource: it only loops over `modules::all()`.
+//! This file never names a resource: the pages come from `modules::all()`
+//! through `pages.rs`.
 
-use crate::modules::{self, ResourcePage};
+use crate::pages::Pages;
 use crate::settings::StartPage;
-use crate::widgets::PageFrame;
 use crate::{config, logging};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -80,7 +80,7 @@ pub fn present(app: &adw::Application) {
     let settings = crate::settings::AppSettings::load();
     settings.apply_theme();
     crate::format::set_units(settings.units);
-    crate::widgets::graph::set_history(settings.speed.history_points(settings.history_minutes));
+    crate::widgets::graph::set_span(settings.history_minutes);
     crate::widgets::graph::set_smooth(settings.smooth_graphs);
     crate::widgets::graph::follow_power_saver();
     crate::drive_smart::start();
@@ -101,45 +101,7 @@ pub fn present(app: &adw::Application) {
     let split = ui.split_view.get();
     let content_page = ui.content_page.get();
 
-    // Each module: collector into the sampler, page into the stack, row into the sidebar.
-    let mut pages: Vec<(Box<dyn ResourcePage>, PageFrame, adw::ActionRow)> = Vec::new();
-    for module in modules::all() {
-        let first = (module.page)();
-        let id = first.id();
-        match module
-            .collector
-            .map_or(Ok(None), |new| new(&root).map(Some))
-        {
-            Ok(None) => {}
-            Ok(Some(collector)) => {
-                tracing::info!(module = id, "module enabled");
-                sampler.add(collector);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    module = id,
-                    error.kind = error.kind(),
-                    error = %error.chain(),
-                    "module disabled"
-                );
-                continue;
-            }
-        }
-        let module_pages = match module.pages {
-            Some(make) => make(&root),
-            None => vec![first],
-        };
-        for page in module_pages {
-            let frame = PageFrame::new(&page.widget());
-            stack.add_named(&frame, Some(page.id()));
-
-            let row = adw::ActionRow::builder().title(page.title()).build();
-            row.add_prefix(&gtk::Image::from_icon_name(page.icon_name()));
-            row.set_widget_name(page.id());
-            sidebar.append(&row);
-            pages.push((page, frame, row));
-        }
-    }
+    let pages = Pages::new(&root, &mut sampler, &stack, &sidebar);
     ui.main_stack
         .set_visible_child_name(if pages.is_empty() { "empty" } else { "pages" });
 
@@ -170,13 +132,6 @@ pub fn present(app: &adw::Application) {
         .find(|row| row.widget_name() == start)
         .or_else(|| sidebar.row_at_index(0));
     sidebar.select_row(start_row.as_ref());
-    let page_list: Rc<Vec<(String, String)>> = Rc::new(
-        pages
-            .iter()
-            .map(|(page, _, _)| (page.id().to_owned(), page.title()))
-            .collect(),
-    );
-
     // Start sampling and feed every page from the channel.
     let (tx, rx) = async_channel::bounded::<Snapshot>(1);
     let handle = match sampler.spawn(tx) {
@@ -197,9 +152,9 @@ pub fn present(app: &adw::Application) {
         #[strong]
         handle,
         #[strong]
-        page_list,
+        pages,
         move |_, _| {
-            let dialog = crate::preferences::PreferencesDialog::new(handle.clone(), &page_list);
+            let dialog = crate::preferences::PreferencesDialog::new(handle.clone(), &pages.list());
             dialog.present(Some(&window));
         }
     ));
@@ -310,32 +265,15 @@ pub fn present(app: &adw::Application) {
     ));
     app.add_action(&show_page_number);
 
-    let pages = Rc::new(pages);
-
     // Ctrl+F: search on the open page, otherwise on the first page that has
     // a search (the process list).
     let find_action = gio::SimpleAction::new("find", None);
     find_action.connect_activate(glib::clone!(
         #[weak]
-        stack,
-        #[weak]
-        sidebar,
-        #[weak]
         split,
         #[strong]
         pages,
-        move |_, _| {
-            let open = stack.visible_child_name();
-            let searchable = || pages.iter().filter(|(page, _, _)| page.has_search());
-            let target = searchable()
-                .find(|(page, _, _)| open.as_deref() == Some(page.id()))
-                .or_else(|| searchable().next());
-            if let Some((page, _, row)) = target {
-                sidebar.select_row(Some(row));
-                split.set_show_content(true);
-                page.focus_search();
-            }
-        }
+        move |_, _| pages.search(|| split.set_show_content(true))
     ));
     app.add_action(&find_action);
     crate::shortcuts::set_accels(app);
@@ -347,16 +285,7 @@ pub fn present(app: &adw::Application) {
             if let Some(app) = app_loop.upgrade() {
                 crate::alerts::check(app.upcast_ref(), &snapshot);
             }
-            for (page, frame, row) in pages.iter() {
-                if frame.set_has_data(page.has_data(&snapshot)) {
-                    row.set_subtitle("Unavailable");
-                    continue;
-                }
-                page.update(&snapshot);
-                if let Some(text) = page.summary(&snapshot) {
-                    row.set_subtitle(&text);
-                }
-            }
+            pages.update(snapshot);
         }
         // The channel closed. When the window closed, the handle is gone
         // and this is the normal end; otherwise the sampler thread died, and
@@ -366,10 +295,7 @@ pub fn present(app: &adw::Application) {
             .is_some_and(|handle| handle.borrow().is_some())
         {
             tracing::error!("the sampler thread stopped");
-            for (_, frame, row) in pages.iter() {
-                while !frame.set_has_data(false) {}
-                row.set_subtitle("Unavailable");
-            }
+            pages.stopped();
         }
     });
 

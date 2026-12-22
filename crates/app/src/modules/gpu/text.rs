@@ -36,9 +36,8 @@ pub(super) fn nvidia_version() -> Option<String> {
 /// driver gives none, and what would give it.
 pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(String, String)> {
     let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
-    let flatpak = corewatch_core::in_flatpak();
     match missing {
-        Missing::NeedsLibrary if flatpak => {
+        Missing::NeedsLibrary if corewatch_core::in_flatpak() => {
             let ext = nvidia_version().map_or_else(
                 || String::from("org.freedesktop.Platform.GL.nvidia-<driver version>"),
                 |v| format!("org.freedesktop.Platform.GL.nvidia-{}", v.replace('.', "-")),
@@ -93,6 +92,31 @@ pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(St
             "The new NVIDIA driver is installed but the old one still runs.",
         ),
         _ => None,
+    }
+}
+
+/// Whether a card without a load has nothing else to show either: it is not
+/// read at all now, only why is said. A driver that merely lacks a load
+/// figure (nouveau, radeon) still gives temperatures, fans and power.
+pub(super) fn nothing_to_read(load: Result<f32, Missing>) -> bool {
+    matches!(
+        load,
+        Err(Missing::Asleep
+            | Missing::Resting
+            | Missing::Resetting
+            | Missing::NeedsLibrary
+            | Missing::NeedsRestart)
+    )
+}
+
+/// What the load graph records: a card asleep or left alone does nothing.
+/// `None` leaves a gap.
+pub(super) fn graph_value(d: &GpuDevice, load: Option<f32>) -> Option<f32> {
+    match d.load {
+        _ if d.asleep => Some(0.0),
+        Err(Missing::Asleep | Missing::Resting) => Some(0.0),
+        Err(Missing::Measuring | Missing::Resetting) => None,
+        _ => load.or_else(|| d.freq_fraction()),
     }
 }
 
@@ -206,23 +230,6 @@ pub(super) fn of(total: String) -> String {
     format::fmt("of {total}", &[("total", &total)])
 }
 
-/// "12 minutes", "40 seconds".
-pub(super) fn ago(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    if secs < 120 {
-        format::fmt(
-            format::plural(secs, "{n} second", "{n} seconds"),
-            &[("n", &secs)],
-        )
-    } else {
-        let minutes = secs / 60;
-        format::fmt(
-            format::plural(minutes, "{n} minute", "{n} minutes"),
-            &[("n", &minutes)],
-        )
-    }
-}
-
 /// "1150 MHz / 1366 MHz", or just the current value without a maximum.
 pub(super) fn pair<T: Copy>(
     now: Option<T>,
@@ -273,4 +280,30 @@ pub(super) fn watts(value: f32) -> String {
 
 pub(super) fn rpm(value: u32) -> String {
     crate::widgets::sensor_group::rpm(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_driver_without_a_load_still_shows_the_rest() {
+        for driver in ["nouveau", "radeon", "i915"] {
+            assert!(missing_text(Missing::NotSupported, Some(driver)).is_some());
+        }
+        assert!(!nothing_to_read(Err(Missing::NotSupported)));
+        assert!(!nothing_to_read(Err(Missing::Measuring)));
+        assert!(!nothing_to_read(Ok(0.5)));
+        assert!(nothing_to_read(Err(Missing::Asleep)));
+        assert!(nothing_to_read(Err(Missing::NeedsLibrary)));
+    }
+
+    #[test]
+    fn slowdowns_in_words() {
+        assert_eq!(throttle_text(&[]), "No");
+        assert_eq!(
+            throttle_text(&[Throttle::Thermal, Throttle::PowerLimit]),
+            "Too hot, at its power limit"
+        );
+    }
 }

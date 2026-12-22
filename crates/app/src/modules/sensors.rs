@@ -5,10 +5,12 @@
 use super::{Module, ResourcePage};
 use crate::format;
 use crate::widgets::sensor_group::{readings, value_label, Reading};
+use crate::widgets::{set_label, text_row};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use corewatch_core::sensors::{Chip, ChipKind, Home, SensorCollector};
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
+use gtk::glib;
 use std::cell::RefCell;
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
@@ -23,6 +25,7 @@ pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: None,
+    sync: None,
 };
 
 /// What makes two samples need the same widgets: each chip with the titles
@@ -32,7 +35,8 @@ type Shape = (Vec<(String, Vec<(String, String)>)>, u32);
 struct SensorsPage {
     root: gtk::Widget,
     chips_box: gtk::Box,
-    shape: RefCell<Shape>,
+    /// `None` before the first sample.
+    shape: RefCell<Option<Shape>>,
     widgets: RefCell<Vec<gtk::Widget>>,
     /// One value label per sensor, in reading order.
     values: RefCell<Vec<gtk::Label>>,
@@ -74,15 +78,18 @@ impl SensorsPage {
                 .is_some_and(|(chip, _)| std::ptr::eq(*chip, r.chip))
             {
                 let g = adw::PreferencesGroup::builder()
-                    .title(chip_title(r.chip))
-                    .description(r.chip.model.as_deref().unwrap_or(&r.chip.driver))
+                    // A group's title and description are markup.
+                    .title(glib::markup_escape_text(&chip_title(r.chip)))
+                    .description(glib::markup_escape_text(
+                        r.chip.model.as_deref().unwrap_or(&r.chip.driver),
+                    ))
                     .build();
                 self.chips_box.append(&g);
                 widgets.push(g.clone().upcast());
                 group = Some((r.chip, g));
             }
             let Some((_, g)) = &group else { continue };
-            let row = adw::ActionRow::builder().title(&r.title).build();
+            let row = text_row(&r.title);
             // The group already names the chip.
             if let Some(subtitle) = r.in_group() {
                 row.set_subtitle(&subtitle);
@@ -129,14 +136,12 @@ impl ResourcePage for SensorsPage {
             }
         }
         let shape: Shape = (chips, format::units_generation());
-        if *self.shape.borrow() != shape {
+        if self.shape.borrow().as_ref() != Some(&shape) {
             self.rebuild(&readings);
-            *self.shape.borrow_mut() = shape;
+            *self.shape.borrow_mut() = Some(shape);
         }
         for (label, r) in self.values.borrow().iter().zip(&readings) {
-            if label.label() != r.value {
-                label.set_label(&r.value);
-            }
+            set_label(label, &r.value);
         }
     }
 
@@ -166,50 +171,7 @@ fn chip_title(chip: &Chip) -> String {
     }
 }
 
-/// The `CwSensorsPage` template from `data/ui/stable/sensors-page.blp`.
-mod view {
-    use adw::subclass::prelude::*;
-    use gtk::{glib, CompositeTemplate, TemplateChild};
-
-    mod imp {
-        use super::*;
-
-        #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/sensors-page.ui")]
-        pub struct SensorsView {
-            #[template_child]
-            pub chips_box: TemplateChild<gtk::Box>,
-        }
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for SensorsView {
-            const NAME: &'static str = "CwSensorsPage";
-            type Type = super::SensorsView;
-            type ParentType = adw::Bin;
-
-            fn class_init(klass: &mut Self::Class) {
-                klass.bind_template();
-            }
-
-            fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-                obj.init_template();
-            }
-        }
-
-        impl ObjectImpl for SensorsView {}
-        impl WidgetImpl for SensorsView {}
-        impl BinImpl for SensorsView {}
-    }
-
-    glib::wrapper! {
-        pub struct SensorsView(ObjectSubclass<imp::SensorsView>)
-            @extends adw::Bin, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-    }
-
-    impl SensorsView {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
-    }
-}
+// The `CwSensorsPage` template from `data/ui/stable/sensors-page.blp`.
+page_template!(SensorsView, "CwSensorsPage", "/io/github/amirmwhdi/Corewatch/ui/sensors-page.ui", {
+    chips_box: gtk::Box,
+});

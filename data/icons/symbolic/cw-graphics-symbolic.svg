@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A graphics card: a bracket, a board with a fan, and its connector. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#222222" fill-rule="evenodd" d="M0 2h2.500v12H1V3.500H0zM3.500 4H14.500A1.500 1.500 0 0 1 16 5.500v4A1.500 1.500 0 0 1 14.500 11H3.500zM9.750 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM9.750 6.500a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM5 12h6v1.500H5z"/>
+</svg>

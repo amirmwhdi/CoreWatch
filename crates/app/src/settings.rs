@@ -72,13 +72,6 @@ impl UpdateSpeed {
         self.as_duration().as_millis() as u64
     }
 
-    /// Points a graph keeps: `minutes` of samples at this speed.
-    pub fn history_points(&self, minutes: u32) -> usize {
-        let history = Duration::from_secs(u64::from(minutes) * 60);
-        let points = history.as_millis() / self.as_duration().as_millis().max(1);
-        usize::try_from(points).unwrap_or(usize::MAX).max(2)
-    }
-
     pub fn from_millis(ms: u64) -> Self {
         match ms {
             0..=750 => Self::HalfSecond,
@@ -411,14 +404,6 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn history_points_follow_the_interval() {
-        assert_eq!(UpdateSpeed::Normal.history_points(1), 60);
-        assert_eq!(UpdateSpeed::HalfSecond.history_points(1), 120);
-        assert_eq!(UpdateSpeed::Slow.history_points(1), 30);
-        assert_eq!(UpdateSpeed::HalfSecond.history_points(60), 7200);
-    }
 
     #[test]
     fn start_page_roundtrip() {

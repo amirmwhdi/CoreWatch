@@ -61,13 +61,14 @@ template $CwBatteryPage: Adw.Bin {
 
             Box {
               halign: center;
-              spacing: 18;
+              spacing: 12;
 
               Box {
                 spacing: 6;
 
                 Label {
                   label: "●";
+                  accessible-role: presentation;
 
                   styles [
                     "cw-key-charging",
@@ -76,6 +77,7 @@ template $CwBatteryPage: Adw.Bin {
 
                 Label {
                   label: "Charging";
+                  ellipsize: end;
 
                   styles [
                     "caption",
@@ -88,6 +90,7 @@ template $CwBatteryPage: Adw.Bin {
 
                 Label {
                   label: "●";
+                  accessible-role: presentation;
 
                   styles [
                     "cw-key-battery",
@@ -96,6 +99,7 @@ template $CwBatteryPage: Adw.Bin {
 
                 Label {
                   label: "On battery";
+                  ellipsize: end;
 
                   styles [
                     "caption",
@@ -108,6 +112,7 @@ template $CwBatteryPage: Adw.Bin {
 
                 Label {
                   label: "●";
+                  accessible-role: presentation;
 
                   styles [
                     "cw-key-plugged",
@@ -115,7 +120,8 @@ template $CwBatteryPage: Adw.Bin {
                 }
 
                 Label {
-                  label: "Plugged in, not charging";
+                  label: "Plugged in";
+                  ellipsize: end;
 
                   styles [
                     "caption",
@@ -173,6 +179,8 @@ template $CwBatteryPage: Adw.Bin {
 
           Adw.ActionRow hardware_row {
             title: "Hardware";
+            // A model name is text, not markup.
+            use-markup: false;
             subtitle: "…";
             subtitle-selectable: true;
           }

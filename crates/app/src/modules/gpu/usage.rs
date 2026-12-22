@@ -1,9 +1,8 @@
 //! What the processes do on a card.
 
-use corewatch_core::gpu::EngineClass;
+use corewatch_core::gpu::{EngineClass, GpuDevice, Missing};
 use corewatch_core::process::gpu::CardUsage;
 use corewatch_core::Snapshot;
-use std::collections::HashMap;
 
 /// One process on this card.
 pub(super) struct OnCard {
@@ -16,13 +15,8 @@ pub(super) struct OnCard {
 /// NVML (everyone's, NVIDIA's driver). A process both report keeps the
 /// busier reading.
 pub(super) fn processes_on(snapshot: &Snapshot, id: &str) -> Vec<OnCard> {
-    let names: HashMap<u32, &str> = snapshot
-        .processes
-        .as_ref()
-        .map(|p| p.processes.iter().map(|i| (i.pid, &*i.name)).collect())
-        .unwrap_or_default();
     let mut list: Vec<OnCard> = Vec::new();
-    let mut add = |pid: u32, usage: &CardUsage| {
+    let mut add = |pid: u32, name: Option<&str>, usage: &CardUsage| {
         if usage.card.as_deref() != Some(id) {
             return;
         }
@@ -33,26 +27,29 @@ pub(super) fn processes_on(snapshot: &Snapshot, id: &str) -> Vec<OnCard> {
             Some(p) => p.usage = usage.clone(),
             None => list.push(OnCard {
                 pid,
-                name: names
-                    .get(&pid)
-                    .map_or_else(|| pid.to_string(), |n| n.to_string()),
+                name: name.unwrap_or_default().to_owned(),
                 usage: usage.clone(),
             }),
         }
     };
-    if let Some(p) = &snapshot.processes {
-        for info in p.processes.iter() {
-            for usage in &info.gpu_cards {
-                add(info.pid, usage);
-            }
+    let known = snapshot.processes.iter().flat_map(|p| p.processes.iter());
+    for info in known.clone() {
+        for usage in &info.gpu_cards {
+            add(info.pid, Some(&info.name), usage);
         }
     }
-    if let Some(g) = &snapshot.gpu {
-        for (pid, usage) in &g.processes {
-            add(*pid, usage);
-        }
+    for (pid, usage) in snapshot.gpu.iter().flat_map(|g| &g.processes) {
+        add(*pid, None, usage);
     }
     list.retain(|p| p.usage.busy() > 0.0 || p.usage.memory.is_some_and(|m| m > 0));
+    // NVML gives pids only: look the names up, by the pid when it is not in
+    // the list.
+    for p in list.iter_mut().filter(|p| p.name.is_empty()) {
+        p.name = known
+            .clone()
+            .find(|info| info.pid == p.pid)
+            .map_or_else(|| p.pid.to_string(), |info| info.name.to_string());
+    }
     list.sort_by(|a, b| {
         b.usage
             .busy()
@@ -82,4 +79,50 @@ pub(super) fn engines_of(processes: &[OnCard]) -> Vec<(EngineClass, f32)> {
 pub(super) fn own_load(processes: &[OnCard]) -> Option<f32> {
     let engines = engines_of(processes);
     (!engines.is_empty()).then(|| engines.iter().map(|(_, s)| *s).fold(0.0, f32::max))
+}
+
+/// The load to show for a card: its own, or what the processes did where the
+/// driver has none.
+pub(super) fn load_of(snapshot: &Snapshot, d: &GpuDevice) -> Option<f32> {
+    match d.load {
+        Ok(load) => Some(load),
+        Err(Missing::NotSupported) => own_load(&processes_on(snapshot, &d.info.id)),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corewatch_core::gpu::GpuSample;
+
+    fn on(card: &str, busy: f32, memory: u64) -> CardUsage {
+        CardUsage {
+            card: Some(card.to_owned()),
+            engines: vec![(EngineClass::Render3d, busy)],
+            memory: Some(memory),
+        }
+    }
+
+    #[test]
+    fn processes_are_listed_on_their_own_card() {
+        let mut snapshot = Snapshot::new();
+        snapshot.gpu = Some(GpuSample {
+            devices: vec![],
+            processes: vec![
+                (10, on("a", 0.2, 5)),
+                (11, on("b", 0.9, 5)),
+                (12, on("a", 0.6, 1)),
+                (13, on("a", 0.0, 0)),
+            ],
+        });
+        let list = processes_on(&snapshot, "a");
+        let pids: Vec<u32> = list.iter().map(|p| p.pid).collect();
+        // The busiest first; one that does nothing is left out.
+        assert_eq!(pids, [12, 10]);
+        // Not in the process list: its pid stands for its name.
+        assert_eq!(list[0].name, "12");
+        assert!((own_load(&list).unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(own_load(&[]), None);
+    }
 }

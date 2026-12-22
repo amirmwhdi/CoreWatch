@@ -1,5 +1,7 @@
 //! Graphics pages: one per graphics card, in the sidebar under the card's
-//! name (just "Graphics" with a single card).
+//! name (just "Graphics" with a single card). A page belongs to its card for
+//! as long as the card is there; cards plugged in or out while Corewatch
+//! runs get and lose theirs ([`sync`]).
 //!
 //! A page shows, from the top: warnings, the card's state when it sleeps or
 //! rests, four tiles (load, memory, the sensor closest to its limit,
@@ -8,89 +10,165 @@
 //! (its specifications). A value the card never reports is left out; one it
 //! has but cannot give now says why.
 
-use super::{Module, ResourcePage};
+use super::{Module, PageChanges, ResourcePage};
 use crate::format;
 use crate::widgets::SensorGroup;
 use adw::prelude::*;
 use corewatch_core::gpu::{
-    EngineClass, GpuCollector, GpuDevice, GpuKind, GpuSample, Missing, Throttle,
+    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, GpuSample, Missing, Throttle,
 };
 use corewatch_core::sensors::Home;
 use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
-use std::cell::Cell;
-use std::time::Instant;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
+mod slots;
 mod text;
 mod tiles;
 mod usage;
 mod view;
 
+use slots::{Slots, PAGE_IDS};
 pub use text::load_text;
 use text::mhz;
-use usage::{own_load, processes_on};
+use usage::{load_of, processes_on};
 use view::CardView;
 
-fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
-    Ok(Box::new(GpuCollector::new(root)?))
+/// The GPU collector, started when the first card shows up: a machine
+/// without one now may get one (an eGPU).
+struct LateGpu {
+    collector: Option<GpuCollector>,
+    next_try: Instant,
 }
 
-/// A page for one card: the first real GPU, used when the cards cannot be
-/// listed ahead.
-fn page() -> Box<dyn ResourcePage> {
-    Box::new(GpuPage::new("gpu", String::from("Graphics"), None, true))
-}
+/// How often a machine without a graphics card is asked for one.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 
-/// One page per real GPU found at start (virtual and display-only devices
-/// are listed on the overview); a single "Graphics" page when there is one
-/// or none.
-fn pages(root: &SysRoot) -> Vec<Box<dyn ResourcePage>> {
-    let cards: Vec<_> = GpuCollector::new(root)
-        .map(|c| c.cards())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| c.kind.is_gpu())
-        .collect();
-    if cards.len() < 2 {
-        return vec![page()];
+impl Collector for LateGpu {
+    fn name(&self) -> &'static str {
+        "gpu"
     }
-    // The first keeps the plain id, so a saved start page still works.
-    // Eight cards get a page each; more are on the overview.
-    cards
+
+    fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
+        if self.collector.is_none() && Instant::now() >= self.next_try {
+            self.next_try = Instant::now() + LOOK_EVERY;
+            // Without a card this is one listing of /sys/class/drm.
+            if !corewatch_core::gpu::discover::find_cards(root).is_empty() {
+                self.collector = GpuCollector::new(root).ok();
+            }
+        }
+        match &mut self.collector {
+            Some(collector) => collector.collect(root, out),
+            None => Ok(()),
+        }
+    }
+}
+
+fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
+    let collector = GpuCollector::new(root)
+        .map_err(|e| tracing::info!("{}; looking again later", e.chain()))
+        .ok();
+    Ok(Box::new(LateGpu {
+        collector,
+        next_try: Instant::now() + LOOK_EVERY,
+    }))
+}
+
+thread_local! {
+    /// Which card each page belongs to.
+    static SLOTS: RefCell<Slots> = RefCell::default();
+}
+
+/// A page for no card in particular, for the window's template test.
+fn page() -> Box<dyn ResourcePage> {
+    Box::new(GpuPage::new(PAGE_IDS[0], String::new(), String::new()))
+}
+
+/// The pages for the cards found at start; none without a card.
+fn pages(root: &SysRoot) -> Vec<Box<dyn ResourcePage>> {
+    let cards = GpuCollector::new(root)
+        .map(|c| c.cards())
+        .unwrap_or_default();
+    let cards: Vec<&GpuInfo> = cards.iter().map(|c| &**c).collect();
+    SLOTS.with(|slots| {
+        // A new window starts over.
+        *slots.borrow_mut() = Slots::default();
+        slots.borrow_mut().update(&with_pages(&cards), None)
+    });
+    let mut pages: Vec<Box<dyn ResourcePage>> = Vec::new();
+    for card in cards {
+        if let Some(id) = SLOTS.with(|s| s.borrow().page_of(&card.id)) {
+            pages.push(new_page(id, card));
+        }
+    }
+    pages
+}
+
+fn new_page(id: &'static str, card: &GpuInfo) -> Box<dyn ResourcePage> {
+    Box::new(GpuPage::new(id, short_name(&card.name), card.id.clone()))
+}
+
+/// A page for the first card of `snapshot`.
+#[cfg(test)]
+pub fn page_for_test(snapshot: &Snapshot) -> Box<dyn ResourcePage> {
+    let gpu = snapshot.gpu.as_ref().expect("a card");
+    new_page(PAGE_IDS[0], &gpu.devices[0].info)
+}
+
+/// The ids of the cards that get a page: the real GPUs. A machine with
+/// nothing but a virtual or display-only device gets one page for it, which
+/// says that there is nothing to monitor.
+fn with_pages<'a>(cards: &[&'a GpuInfo]) -> Vec<&'a str> {
+    let real: Vec<&str> = cards
         .iter()
-        .zip(PAGE_IDS)
-        .enumerate()
-        .map(|(i, (card, id))| {
-            let page: Box<dyn ResourcePage> = Box::new(GpuPage::new(
-                id,
-                short_name(&card.name),
-                Some(card.id.clone()),
-                i == 0,
-            ));
-            page
-        })
-        .collect()
+        .filter(|c| c.kind.is_gpu())
+        .map(|c| c.id.as_str())
+        .collect();
+    if real.is_empty() {
+        return cards.first().map(|c| c.id.as_str()).into_iter().collect();
+    }
+    real
+}
+
+/// Pages for cards plugged in since the last snapshot, and the pages of
+/// cards that are gone.
+fn sync(snapshot: &Snapshot, open: Option<&str>) -> PageChanges {
+    let Some(gpu) = &snapshot.gpu else {
+        return PageChanges::default();
+    };
+    let cards: Vec<&GpuInfo> = gpu.devices.iter().map(|d| &*d.info).collect();
+    let changes = SLOTS.with(|s| s.borrow_mut().update(&with_pages(&cards), open));
+    PageChanges {
+        add: changes
+            .added
+            .iter()
+            .filter_map(|(page, id)| {
+                let card = cards.iter().find(|c| c.id == *id)?;
+                Some(new_page(page, card))
+            })
+            .collect(),
+        remove: changes.removed,
+    }
 }
 
 pub const MODULE: Module = Module {
     collector: Some(collector),
     page,
     pages: Some(pages),
+    sync: Some(sync),
 };
 
-/// Page ids of the graphics pages, in the order of the real GPUs.
-const PAGE_IDS: [&str; 8] = [
-    "gpu", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7",
-];
-
-/// The page that shows card `id`: its place among the real GPUs, as
-/// [`pages`] made them (a single "gpu" page for one card).
-pub fn page_of(gpu: &GpuSample, id: &str) -> &'static str {
-    let gpus: Vec<&GpuDevice> = gpu.gpus().collect();
-    if gpus.len() < 2 {
-        return PAGE_IDS[0];
-    }
-    let index = gpus.iter().position(|d| d.info.id == id).unwrap_or(0);
-    PAGE_IDS.get(index).copied().unwrap_or(PAGE_IDS[0])
+/// The page that shows card `id`; the first graphics page for a card
+/// without one (a virtual device, a ninth card), and the overview when there
+/// is no graphics page at all.
+pub fn page_of(_gpu: &GpuSample, id: &str) -> &'static str {
+    SLOTS.with(|slots| {
+        let slots = slots.borrow();
+        slots
+            .page_of(id)
+            .or_else(|| slots.first())
+            .unwrap_or("overview")
+    })
 }
 
 /// A card's name without its maker's words: "RTX 4060 Laptop GPU",
@@ -132,11 +210,12 @@ pub fn kind_label(kind: GpuKind) -> String {
 
 struct GpuPage {
     id: &'static str,
-    title: String,
-    /// The card this page shows; `None`: the first real GPU.
-    card: Option<String>,
+    /// The card's short name, for the title.
+    name: String,
+    /// The card this page shows.
+    card: String,
     root: gtk::Widget,
-    sensors: Option<SensorGroup>,
+    sensors: SensorGroup,
     view: CardView,
     /// When the card was last seen awake, for the sleeping state.
     last_awake: Cell<Option<Instant>>,
@@ -145,21 +224,18 @@ struct GpuPage {
 }
 
 impl GpuPage {
-    fn new(id: &'static str, title: String, card: Option<String>, sensors: bool) -> Self {
+    fn new(id: &'static str, name: String, card: String) -> Self {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(18)
             .css_classes(["cw-page"])
             .build();
         let view = CardView::new(&content);
-        let sensors = sensors.then(|| {
-            let group = adw::PreferencesGroup::builder()
-                .title("Sensors")
-                .visible(false)
-                .build();
-            content.append(&group);
-            SensorGroup::new(group, Home::Gpu)
-        });
+        let group = adw::PreferencesGroup::builder()
+            .title("Sensors")
+            .visible(false)
+            .build();
+        content.append(&group);
         let clamp = adw::Clamp::builder()
             .maximum_size(1000)
             .child(&content)
@@ -173,10 +249,10 @@ impl GpuPage {
         scroll.connect_unmap(|_| super::processes::watch(false));
         Self {
             id,
-            title,
+            name,
             card,
             root: scroll.upcast(),
-            sensors,
+            sensors: SensorGroup::new(group, Home::Gpu),
             view,
             last_awake: Cell::new(None),
             slowing_since: Cell::new(None),
@@ -184,11 +260,19 @@ impl GpuPage {
     }
 
     fn device<'a>(&self, gpu: &'a GpuSample) -> Option<&'a GpuDevice> {
-        match &self.card {
-            Some(id) => gpu.devices.iter().find(|d| &d.info.id == id),
-            None => gpu.gpus().next().or(gpu.devices.first()),
-        }
+        gpu.devices.iter().find(|d| d.info.id == self.card)
     }
+}
+
+/// Whether the leftover sensors of a chip go on the page of card `id`. A
+/// chip only tells its driver: it goes to the first card with that driver,
+/// or to the first card.
+fn has_chip(gpu: &GpuSample, id: &str, driver: &str) -> bool {
+    let of_driver = |d: &&GpuDevice| d.info.driver.as_deref() == Some(driver);
+    gpu.gpus()
+        .find(of_driver)
+        .or_else(|| gpu.gpus().next())
+        .is_some_and(|d| d.info.id == id)
 }
 
 impl ResourcePage for GpuPage {
@@ -197,24 +281,23 @@ impl ResourcePage for GpuPage {
     }
 
     fn title(&self) -> String {
-        self.title.clone()
+        if SLOTS.with(|s| s.borrow().len()) > 1 {
+            self.name.clone()
+        } else {
+            String::from("Graphics")
+        }
     }
 
     fn icon_name(&self) -> &'static str {
-        "video-display-symbolic"
+        "cw-graphics-symbolic"
     }
 
     fn widget(&self) -> gtk::Widget {
         self.root.clone()
     }
 
-    fn update(&self, snapshot: &Snapshot) {
-        if let Some(sensors) = &self.sensors {
-            sensors.update(snapshot.sensors.as_ref());
-        }
-        let Some(gpu) = &snapshot.gpu else { return };
-        let Some(device) = self.device(gpu) else {
-            self.view.gone();
+    fn record(&self, snapshot: &Snapshot) {
+        let Some(device) = snapshot.gpu.as_ref().and_then(|g| self.device(g)) else {
             return;
         };
         let now = Instant::now();
@@ -234,6 +317,20 @@ impl ResourcePage for GpuPage {
         } else if self.slowing_since.get().is_none() {
             self.slowing_since.set(Some(now));
         }
+        if device.info.kind.is_gpu() {
+            self.view.record(device, load_of(snapshot, device));
+        }
+    }
+
+    fn update(&self, snapshot: &Snapshot) {
+        let Some(gpu) = &snapshot.gpu else { return };
+        self.sensors.update_from(snapshot.sensors.as_ref(), |chip| {
+            has_chip(gpu, &self.card, &chip.driver)
+        });
+        let Some(device) = self.device(gpu) else {
+            self.view.gone();
+            return;
+        };
         let processes = processes_on(snapshot, &device.info.id);
         self.view.update(
             device,
@@ -250,23 +347,21 @@ impl ResourcePage for GpuPage {
 
     fn summary(&self, snapshot: &Snapshot) -> Option<String> {
         let gpu = snapshot.gpu.as_ref()?;
-        let device = self.device(gpu)?;
-        Some(
-            match (
-                device.load,
-                own_load(&processes_on(snapshot, &device.info.id)),
-            ) {
-                (Ok(load), _) => format::percent(load),
-                (Err(Missing::NotSupported), Some(load)) => format::percent(load),
-                (Err(Missing::Asleep), _) => String::from("Asleep"),
-                (Err(Missing::Resting), _) => String::from("Idle"),
-                _ => match device.freq_mhz {
-                    Some(0) => String::from("Idle"),
-                    Some(m) => mhz(m),
-                    None => "—".to_owned(),
-                },
+        let Some(device) = self.device(gpu) else {
+            return Some(String::from("Not connected"));
+        };
+        Some(match (load_of(snapshot, device), device.load) {
+            (Some(load), _) => format::percent(load),
+            (None, Err(Missing::Asleep)) => String::from("Asleep"),
+            (None, Err(Missing::Resting)) => String::from("Idle"),
+            _ => match (device.freq_mhz, device.temp_c) {
+                (Some(0), _) => String::from("Idle"),
+                (Some(m), _) => mhz(m),
+                // Neither a load nor a clock (nouveau).
+                (None, Some(t)) => format::celsius(t as f32),
+                (None, None) => "—".to_owned(),
             },
-        )
+        })
     }
 }
 

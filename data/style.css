@@ -54,7 +54,7 @@
 }
 
 .cw-key-battery {
-  color: @accent_color;
+  color: @accent_bg_color;
 }
 
 .cw-key-plugged {
@@ -63,4 +63,10 @@
 
 .cw-chart-card {
   padding: 12px 12px 6px 6px;
+}
+
+/* A bar that warns: a filesystem almost full, a worn drive. The words next
+   to it say so too. */
+levelbar.cw-warning > trough > block.filled {
+  background-color: @warning_bg_color;
 }

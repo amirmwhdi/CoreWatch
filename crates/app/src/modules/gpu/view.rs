@@ -5,7 +5,8 @@ use super::tiles::{Tile, ValueRow};
 use super::usage::{engines_of, own_load, OnCard};
 use super::{engine_name, kind_label};
 use crate::format;
-use crate::widgets::Graph;
+use crate::widgets::rows::{set_bar, usage_bar};
+use crate::widgets::{set_label, set_subtitle, text_row, Graph};
 use adw::prelude::*;
 use corewatch_core::gpu::{EngineClass, GpuDevice, GpuInfo, GpuKind, Missing, Temp};
 use corewatch_core::process::GpuAccess;
@@ -15,13 +16,13 @@ use std::time::{Duration, Instant};
 /// Every widget of a card's page.
 pub(super) struct CardView {
     warnings: gtk::Box,
-    warning_texts: RefCell<Vec<String>>,
+    banners: RefCell<Vec<adw::Banner>>,
     title: gtk::Label,
     badge: gtk::Label,
     subtitle: gtk::Label,
     state: adw::PreferencesGroup,
     state_row: adw::ActionRow,
-    awake_rows: RefCell<Vec<adw::ActionRow>>,
+    awake: ProcessRows,
     monitored: gtk::Box,
     load: Tile,
     memory: Tile,
@@ -47,7 +48,8 @@ pub(super) struct CardView {
     pcie: ValueRow,
     pcie_traffic: ValueRow,
     processes: adw::PreferencesGroup,
-    process_rows: RefCell<Vec<adw::ActionRow>>,
+    process_rows: ProcessRows,
+    no_processes: adw::ActionRow,
     specs: adw::ExpanderRow,
     spec_rows: SpecRows,
 }
@@ -97,10 +99,7 @@ impl CardView {
 
         // Asleep, resting, kept awake: the card's state and why.
         let state = adw::PreferencesGroup::builder().visible(false).build();
-        let state_row = adw::ActionRow::builder()
-            .title_lines(2)
-            .subtitle_lines(3)
-            .build();
+        let state_row = text_row("");
         state.add(&state_row);
         content.append(&state);
 
@@ -126,6 +125,7 @@ impl CardView {
         monitored.append(&tiles);
 
         let graph = Graph::new(140);
+        graph.show_captions();
         monitored.append(&graph);
 
         let engines = adw::PreferencesGroup::builder().title("Engines").build();
@@ -160,6 +160,8 @@ impl CardView {
         let processes = adw::PreferencesGroup::builder()
             .title("Processes on This Card")
             .build();
+        let no_processes = text_row("No process uses this card now");
+        processes.add(&no_processes);
         monitored.append(&processes);
 
         let spec_group = adw::PreferencesGroup::new();
@@ -167,12 +169,10 @@ impl CardView {
         spec_group.add(&specs);
         content.append(&spec_group);
         let spec = |title: &str| {
-            let row = adw::ActionRow::builder()
-                .title(title)
-                .subtitle_selectable(true)
-                .visible(false)
-                .css_classes(["property"])
-                .build();
+            let row = text_row(title);
+            row.set_subtitle_selectable(true);
+            row.set_visible(false);
+            row.add_css_class("property");
             specs.add_row(&row);
             row
         };
@@ -192,13 +192,13 @@ impl CardView {
 
         Self {
             warnings,
-            warning_texts: RefCell::default(),
+            banners: RefCell::default(),
             title,
             badge,
             subtitle,
+            awake: ProcessRows::new(&state),
             state,
             state_row,
-            awake_rows: RefCell::default(),
             monitored,
             load,
             memory,
@@ -223,8 +223,9 @@ impl CardView {
             perf_state,
             pcie,
             pcie_traffic,
+            process_rows: ProcessRows::new(&processes),
             processes,
-            process_rows: RefCell::default(),
+            no_processes,
             specs,
             spec_rows,
         }
@@ -237,6 +238,20 @@ impl CardView {
         self.state_row
             .set_subtitle("It shows here again when it comes back.");
         self.monitored.set_visible(false);
+        // Nothing keeps it awake, and nothing is wrong with it any more.
+        self.awake.set(&[], false);
+        self.set_warnings(&[]);
+    }
+
+    /// Add the load to the graph, also while the page is hidden.
+    pub(super) fn record(&self, d: &GpuDevice, load: Option<f32>) {
+        let value = graph_value(d, load);
+        if let Some(value) = value {
+            self.graph.push(value);
+        }
+        // A driver that gives neither a load nor a clock has no graph.
+        self.graph
+            .set_visible(value.is_some() || d.load != Err(Missing::NotSupported));
     }
 
     pub(super) fn update(
@@ -256,7 +271,7 @@ impl CardView {
                     &[("model", &info.name)],
                 ))]);
         }
-        self.badge.set_label(&kind_label(info.kind));
+        set_label(&self.badge, &kind_label(info.kind));
         let mut sub: Vec<String> = Vec::new();
         if let Some(board) = &info.board_vendor {
             sub.push(board.clone());
@@ -267,7 +282,7 @@ impl CardView {
         if let Some(link) = d.pcie {
             sub.push(link_text(link));
         }
-        self.subtitle.set_label(&sub.join(" · "));
+        set_label(&self.subtitle, &sub.join(" · "));
         self.update_specs(info);
 
         if !info.kind.is_gpu() {
@@ -281,15 +296,11 @@ impl CardView {
             return;
         }
         // Asleep, resting, resetting, no NVML: nothing to read, only why.
-        let explained = d
-            .load
-            .err()
-            .and_then(|m| missing_text(m, d.info.driver.as_deref()))
-            .is_some();
-        self.monitored.set_visible(!explained);
-        self.update_warnings(d, slowing_since);
+        let nothing = nothing_to_read(d.load);
+        self.monitored.set_visible(!nothing);
+        self.set_warnings(&warnings(d, slowing_since.map(|since| since.elapsed())));
         self.update_state(d, processes, last_awake);
-        if explained {
+        if nothing {
             return;
         }
 
@@ -306,16 +317,6 @@ impl CardView {
             &load.map_or_else(|| "—".to_owned(), format::percent),
             &load_detail,
         );
-        let graph_value = match d.load {
-            _ if d.asleep => Some(0.0),
-            Err(Missing::Resting) => Some(0.0),
-            Err(Missing::Measuring) => None,
-            _ => load.or_else(|| d.freq_fraction()),
-        };
-        if let Some(value) = graph_value {
-            self.graph.push(value);
-        }
-
         // Memory: video memory, else what an integrated card shares.
         let gtt_total = info.specs.as_ref().and_then(|s| s.gtt_total);
         match (d.vram_used, d.vram_total, d.gtt_used) {
@@ -425,7 +426,7 @@ impl CardView {
         }));
         self.energy.set(
             d.energy_j
-                .map(|j| format::fmt("{kwh} kWh", &[("kwh", &format!("{:.3}", j / 3.6e6))])),
+                .map(|j| format!("{:.3} kWh since the driver loaded", j / 3.6e6)),
         );
         self.fans.set(fans_text(d));
         self.voltage.set(d.voltage_mv.map(|mv| {
@@ -482,99 +483,64 @@ impl CardView {
         );
     }
 
-    /// Warnings at the top: a sensor close to its limit, video memory
-    /// almost full, a long slowdown.
-    fn update_warnings(&self, d: &GpuDevice, slowing_since: Option<Instant>) {
-        let mut texts: Vec<String> = Vec::new();
-        if let Some(t) = d.hottest() {
-            if let Some(crit) = t.crit.filter(|c| t.celsius >= c - NEAR_LIMIT_C) {
-                texts.push(format::fmt(
-                    "{sensor} temperature is {temp}, {left} below its limit",
-                    &[
-                        (
-                            "sensor",
-                            &sensor_name(&t.label).unwrap_or_else(|| String::from("The")),
-                        ),
-                        ("temp", &format::celsius(t.celsius)),
-                        ("left", &format::celsius((crit - t.celsius).max(0.0))),
-                    ],
-                ));
+    /// The warnings at the top, in the banners already there: one that only
+    /// changes a number keeps its place and its focus.
+    fn set_warnings(&self, texts: &[String]) {
+        let mut banners = self.banners.borrow_mut();
+        while banners.len() > texts.len() {
+            if let Some(banner) = banners.pop() {
+                self.warnings.remove(&banner);
             }
         }
-        if d.crash_dump {
-            texts.push(String::from(
-                "The card hung and the driver reset it; apps using it may have closed. \
-                 The kernel log (journalctl -k) says why.",
-            ));
-        }
-        if d.vram_fraction().is_some_and(|f| f >= VRAM_ALMOST_FULL) {
-            texts.push(format::fmt(
-                "Video memory is almost full: {used}",
-                &[(
-                    "used",
-                    &used_of(d.vram_used.unwrap_or(0), d.vram_total.unwrap_or(0)),
-                )],
-            ));
-        }
-        if let (Some(since), Some(reasons)) = (slowing_since, &d.throttle) {
-            let secs = since.elapsed().as_secs();
-            if Duration::from_secs(secs) >= LONG_SLOWDOWN {
-                texts.push(format::fmt(
-                    "Slowed down for {minutes} min: {why}",
-                    &[
-                        ("minutes", &(secs / 60).max(1)),
-                        ("why", &throttle_text(reasons)),
-                    ],
-                ));
-            }
-        }
-        if *self.warning_texts.borrow() == texts {
-            return;
-        }
-        while let Some(child) = self.warnings.first_child() {
-            self.warnings.remove(&child);
-        }
-        for text in &texts {
-            let banner = adw::Banner::builder().title(text).revealed(true).build();
+        while banners.len() < texts.len() {
+            let banner = adw::Banner::builder()
+                .use_markup(false)
+                .revealed(true)
+                .build();
             self.warnings.append(&banner);
+            banners.push(banner);
         }
-        *self.warning_texts.borrow_mut() = texts;
+        for (banner, text) in banners.iter().zip(texts) {
+            if banner.title() != text.as_str() {
+                banner.set_title(text);
+            }
+        }
+        self.warnings.set_visible(!texts.is_empty());
     }
 
     /// Asleep, resting, or awake and kept awake by apps.
     fn update_state(&self, d: &GpuDevice, processes: &[OnCard], last_awake: Option<Instant>) {
-        for row in self.awake_rows.borrow_mut().drain(..) {
-            self.state.remove(&row);
-        }
         let driver = d.info.driver.as_deref();
         if let Some((title, mut subtitle)) = d.load.err().and_then(|m| missing_text(m, driver)) {
             if d.asleep {
                 if let Some(when) = last_awake {
                     subtitle = format::fmt(
                         "{text} Last awake {when} ago.",
-                        &[("text", &subtitle), ("when", &ago(when.elapsed()))],
+                        &[
+                            ("text", &subtitle),
+                            ("when", &format::duration(when.elapsed().as_secs())),
+                        ],
                     );
                 }
             }
             self.state.set_visible(true);
             self.state_row.set_title(&title);
             self.state_row.set_subtitle(&subtitle);
+            self.awake.set(&[], false);
             return;
         }
         // A discrete card that could sleep: say what keeps it awake.
         let can_sleep = d.info.kind == GpuKind::Discrete && d.info.sleeps_when_idle;
-        let users: Vec<&OnCard> = processes.iter().take(8).collect();
-        if !can_sleep || (users.is_empty() && d.info.displays.is_empty()) {
+        if !can_sleep || (processes.is_empty() && d.info.displays.is_empty()) {
             self.state.set_visible(false);
+            self.awake.set(&[], false);
             return;
         }
         self.state.set_visible(true);
         let mut why: Vec<String> = Vec::new();
-        if !users.is_empty() {
-            why.push(format::fmt(
-                format::plural(users.len(), "{n} app", "{n} apps"),
-                &[("n", &users.len())],
-            ));
+        if !processes.is_empty() {
+            let n = processes.len();
+            why.push(format!("{n} {}", format::plural(n, "process", "processes")));
         }
         if !d.info.displays.is_empty() {
             why.push(format::fmt(
@@ -588,15 +554,7 @@ impl CardView {
         ));
         self.state_row
             .set_subtitle("When they let go of it, the card can sleep and save power.");
-        let mut rows = self.awake_rows.borrow_mut();
-        for p in users {
-            let row = adw::ActionRow::builder()
-                .title(p.name.as_str())
-                .subtitle(process_line(p))
-                .build();
-            self.state.add(&row);
-            rows.push(row);
-        }
+        self.awake.set(&processes[..processes.len().min(8)], false);
     }
 
     /// One bar per kind of engine: the card's own figures where it has
@@ -619,19 +577,16 @@ impl CardView {
                 self.engines.remove(&row);
             }
             for (class, _) in &engines {
-                let row = adw::ActionRow::builder().title(engine_name(class)).build();
-                let bar = gtk::LevelBar::builder()
-                    .width_request(160)
-                    .valign(gtk::Align::Center)
-                    .build();
+                let row = text_row(&engine_name(class));
+                let bar = usage_bar(160);
                 row.add_suffix(&bar);
                 self.engines.add(&row);
                 rows.push((class.clone(), row, bar));
             }
         }
-        for ((_, row, bar), (_, share)) in rows.iter().zip(&engines) {
-            bar.set_value(f64::from(*share));
-            row.set_subtitle(&format::percent(*share));
+        for ((_, row, bar), (class, share)) in rows.iter().zip(&engines) {
+            set_bar(bar, *share, false, &engine_name(class));
+            set_subtitle(row, &format::percent(*share));
         }
     }
 
@@ -668,23 +623,9 @@ impl CardView {
     }
 
     fn update_processes(&self, processes: &[OnCard], access: Option<GpuAccess>, info: &GpuInfo) {
-        let mut rows = self.process_rows.borrow_mut();
-        for row in rows.drain(..) {
-            self.processes.remove(&row);
-        }
-        for p in processes.iter().take(10) {
-            let row = adw::ActionRow::builder()
-                .title(p.name.as_str())
-                .subtitle(process_line(p))
-                .build();
-            let busy = gtk::Label::builder()
-                .label(format::percent(p.usage.busy()))
-                .css_classes(["numeric"])
-                .build();
-            row.add_suffix(&busy);
-            self.processes.add(&row);
-            rows.push(row);
-        }
+        self.process_rows
+            .set(&processes[..processes.len().min(10)], true);
+        self.no_processes.set_visible(processes.is_empty());
         // NVML sees everyone's processes; DRM files only the user's own.
         let nvidia = info.driver.as_deref() == Some("nvidia");
         let note = match access {
@@ -698,13 +639,8 @@ impl CardView {
             ),
             _ => None,
         };
-        self.processes.set_description(note);
-        if rows.is_empty() {
-            let row = adw::ActionRow::builder()
-                .title("No process uses this card now")
-                .build();
-            self.processes.add(&row);
-            rows.push(row);
+        if self.processes.description().as_deref() != note {
+            self.processes.set_description(note);
         }
     }
 
@@ -714,9 +650,7 @@ impl CardView {
         let set = |row: &adw::ActionRow, text: Option<String>| {
             row.set_visible(text.is_some());
             if let Some(text) = text {
-                if row.subtitle().as_deref() != Some(text.as_str()) {
-                    row.set_subtitle(&text);
-                }
+                set_subtitle(row, &text);
             }
         };
         set(&r.model, Some(info.name.clone()));
@@ -778,6 +712,98 @@ impl CardView {
             Some(_) => "",
         });
     }
+}
+
+/// Rows of processes that are kept from tick to tick: only their text
+/// changes, so the pointer, the keyboard and a screen reader stay where
+/// they are.
+struct ProcessRows {
+    group: adw::PreferencesGroup,
+    rows: RefCell<Vec<(adw::ActionRow, gtk::Label)>>,
+}
+
+impl ProcessRows {
+    fn new(group: &adw::PreferencesGroup) -> Self {
+        Self {
+            group: group.clone(),
+            rows: RefCell::default(),
+        }
+    }
+
+    /// Show `processes`, with their busiest engine's share at the end.
+    fn set(&self, processes: &[OnCard], with_share: bool) {
+        let mut rows = self.rows.borrow_mut();
+        while rows.len() > processes.len() {
+            if let Some((row, _)) = rows.pop() {
+                self.group.remove(&row);
+            }
+        }
+        while rows.len() < processes.len() {
+            let row = text_row("");
+            let share = gtk::Label::builder()
+                .css_classes(["numeric"])
+                .visible(with_share)
+                .build();
+            row.add_suffix(&share);
+            self.group.add(&row);
+            rows.push((row, share));
+        }
+        for ((row, share), p) in rows.iter().zip(processes) {
+            if row.title() != p.name {
+                row.set_title(&p.name);
+            }
+            set_subtitle(row, &process_line(p));
+            set_label(share, &format::percent(p.usage.busy()));
+        }
+    }
+}
+
+/// What to warn about: a sensor close to its limit, video memory almost
+/// full, a slowdown (`slowing_for`: how long) that lasts.
+fn warnings(d: &GpuDevice, slowing_for: Option<Duration>) -> Vec<String> {
+    let mut texts: Vec<String> = Vec::new();
+    if let Some((t, crit)) = d
+        .hottest()
+        .and_then(|t| Some((t, t.crit?)))
+        .filter(|(t, crit)| t.celsius >= crit - NEAR_LIMIT_C)
+    {
+        let what = match sensor_name(&t.label) {
+            Some(sensor) => format!("{sensor} temperature"),
+            None => String::from("The temperature"),
+        };
+        let now = format::celsius(t.celsius);
+        let left = crit - t.celsius;
+        texts.push(if left < 0.5 {
+            format!("{what} is {now}, at its limit")
+        } else {
+            format!(
+                "{what} is {now}, {} below its limit",
+                format::celsius_delta(left)
+            )
+        });
+    }
+    if d.crash_dump {
+        texts.push(String::from(
+            "The card hung and the driver reset it; apps using it may have closed. \
+             The kernel log (journalctl -k) says why.",
+        ));
+    }
+    if d.vram_fraction().is_some_and(|f| f >= VRAM_ALMOST_FULL) {
+        texts.push(format!(
+            "Video memory is almost full: {}",
+            used_of(d.vram_used.unwrap_or(0), d.vram_total.unwrap_or(0))
+        ));
+    }
+    if let (Some(time), Some(reasons)) = (slowing_for, &d.throttle) {
+        if time >= LONG_SLOWDOWN {
+            texts.push(format!(
+                "Slowed down for {}: {}",
+                format::duration(time.as_secs() / 60 * 60),
+                throttle_text(reasons)
+            ));
+        }
+    }
+    texts
 }
 
 /// Show or hide a widget in a flow box, with the box's child around it.
