@@ -3,7 +3,7 @@
 
 use adw::prelude::*;
 
-use super::show_in_flow;
+use super::view::show_in_flow;
 
 /// A row with a value on its right; hidden while there is none.
 #[derive(Clone)]

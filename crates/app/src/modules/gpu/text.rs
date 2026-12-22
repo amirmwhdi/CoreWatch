@@ -5,7 +5,8 @@ use crate::format;
 use corewatch_core::gpu::{GpuDevice, Missing, PcieLink, Throttle};
 use std::time::Duration;
 
-use super::{engine_name, OnCard};
+use super::engine_name;
+use super::usage::OnCard;
 
 /// The load, or why it is not known.
 pub fn load_text(load: Result<f32, Missing>) -> String {
