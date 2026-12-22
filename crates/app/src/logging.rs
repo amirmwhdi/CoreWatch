@@ -139,7 +139,7 @@ pub fn log_startup_banner(sysroot: &SysRoot) {
         adw = %format!("{}.{}.{}", adw::major_version(), adw::minor_version(), adw::micro_version()),
         %distro,
         %kernel,
-        flatpak = Path::new("/.flatpak-info").exists(),
+        flatpak = corewatch_core::in_flatpak(),
         session = %env_or("XDG_SESSION_TYPE"),
         desktop = %env_or("XDG_CURRENT_DESKTOP"),
         ?sysroot,

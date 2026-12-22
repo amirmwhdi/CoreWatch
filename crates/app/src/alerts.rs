@@ -344,6 +344,7 @@ mod tests {
             mount_point: mount.into(),
             source: "/dev/sda1".into(),
             fs_type: "ext4".into(),
+            read_only: false,
             space: Space {
                 total: used + available,
                 used,

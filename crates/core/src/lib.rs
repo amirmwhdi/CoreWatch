@@ -35,6 +35,6 @@ pub mod throttle;
 
 pub use collector::Collector;
 pub use error::{CollectError, ErrorChain};
-pub use root::SysRoot;
+pub use root::{in_flatpak, SysRoot};
 pub use sampler::{Sampler, SamplerCommand, SamplerHandle};
 pub use snapshot::Snapshot;

@@ -94,7 +94,7 @@ pub fn availability() -> Availability {
     if crate::process::current_uid() == 0 {
         return Availability::Root;
     }
-    if Path::new("/.flatpak-info").exists() {
+    if crate::in_flatpak() {
         return Availability::Sandboxed;
     }
     match Connection::open(Path::new(SOCKET)) {

@@ -35,7 +35,7 @@ pub(super) fn nvidia_version() -> Option<String> {
 /// driver gives none, and what would give it.
 pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(String, String)> {
     let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
-    let flatpak = std::path::Path::new("/.flatpak-info").exists();
+    let flatpak = corewatch_core::in_flatpak();
     match missing {
         Missing::NeedsLibrary if flatpak => {
             let ext = nvidia_version().map_or_else(

@@ -64,6 +64,9 @@ pub struct Filesystem {
     /// Device it lives on, e.g. `"/dev/nvme0n1p2"`.
     pub source: String,
     pub fs_type: String,
+    /// Mounted read-only: its use never changes, and it is no news that it
+    /// is full.
+    pub read_only: bool,
     pub space: Space,
 }
 
@@ -232,6 +235,7 @@ impl DiskCollector {
                 mount_point: entry.mount_point,
                 source: entry.source,
                 fs_type: entry.fs_type,
+                read_only: entry.read_only,
                 space,
             })
             .collect();

@@ -14,6 +14,9 @@ pub struct MountEntry {
     pub mount_point: PathBuf,
     pub fs_type: String,
     pub source: String,
+    /// Mounted read-only (`ro`): an ISO, a DVD, a write-protected card.
+    /// Such a filesystem is always "full".
+    pub read_only: bool,
 }
 
 /// Parse every well-formed line; malformed lines are skipped. A non-empty file
@@ -48,7 +51,14 @@ fn parse_line(line: &str) -> Option<MountEntry> {
         mount_point: PathBuf::from(unescape(fields[4])),
         fs_type: fields[sep + 1].to_owned(),
         source: unescape(fields[sep + 2]),
+        // The mount's own options, or the filesystem's.
+        read_only: is_ro(fields[5]) || fields.get(sep + 3).is_some_and(|o| is_ro(o)),
     })
+}
+
+/// Whether a comma-separated option list holds `ro`.
+fn is_ro(options: &str) -> bool {
+    options.split(',').any(|o| o == "ro")
 }
 
 /// The kernel writes space, tab, newline and backslash as `\040`, `\011`,

@@ -246,10 +246,8 @@ impl Power {
 impl Reader {
     /// The service is asked only for the real machine outside Flatpak.
     pub fn new(root: &SysRoot) -> Self {
-        let helper = (root.is_host()
-            && crate::process::current_uid() != 0
-            && !std::path::Path::new("/.flatpak-info").exists())
-        .then(Helper::new);
+        let helper = (root.is_host() && crate::process::current_uid() != 0 && !crate::in_flatpak())
+            .then(Helper::new);
         Self {
             meter: Meter::default(),
             helper,

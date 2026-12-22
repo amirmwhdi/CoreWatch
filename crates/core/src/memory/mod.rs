@@ -117,10 +117,7 @@ impl MemoryCollector {
         if !self.started {
             self.started = true;
             // The service only for the real machine, outside Flatpak.
-            if root.is_host()
-                && crate::process::current_uid() != 0
-                && !std::path::Path::new("/.flatpak-info").exists()
-            {
+            if root.is_host() && crate::process::current_uid() != 0 && !crate::in_flatpak() {
                 self.helper = Some(Helper::new());
             }
         }

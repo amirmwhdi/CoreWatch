@@ -443,8 +443,7 @@ impl ProcessesPage {
             units: Cell::new(format::units_generation()),
             count: Cell::new(0),
             admin_banner: ui.admin_banner.get(),
-            service_installed: corewatch_core::helper::installed()
-                && !std::path::Path::new("/.flatpak-info").exists(),
+            service_installed: corewatch_core::helper::installed() && !corewatch_core::in_flatpak(),
             root: view.upcast(),
         }
     }

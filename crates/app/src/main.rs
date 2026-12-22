@@ -81,7 +81,7 @@ fn already_running(app: &adw::Application) {
     // Inside Flatpak the session bus is reached through xdg-dbus-proxy, so
     // the bus names the proxy's process, not Corewatch's: ending that one
     // would not help. `flatpak kill` finds the right one by the app's ID.
-    if std::path::Path::new("/.flatpak-info").exists() {
+    if corewatch_core::in_flatpak() {
         tracing::info!("already running: asking it to show its window");
         eprintln!(
             "corewatch: already running; asking it to show its window. If no window \

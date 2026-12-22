@@ -58,7 +58,7 @@ impl ProcessSource {
     /// [`ProcessSource::FlatpakHost`] inside a Flatpak sandbox reading the
     /// real machine, otherwise [`ProcessSource::Direct`].
     pub fn detect(root: &SysRoot) -> Self {
-        if root.is_host() && std::path::Path::new("/.flatpak-info").exists() {
+        if root.is_host() && crate::in_flatpak() {
             Self::FlatpakHost
         } else {
             Self::Direct

@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 /// Name of the environment variable that points Corewatch at a fake root.
 pub const SYSROOT_ENV: &str = "COREWATCH_SYSROOT";
 
+/// Whether this program runs inside a Flatpak sandbox.
+pub fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
 #[derive(Clone, Debug)]
 pub struct SysRoot {
     proc: PathBuf,
