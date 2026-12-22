@@ -10,6 +10,8 @@ version = "0.7.0"
 edition = "2021"
 # What the GTK bindings need; CI builds with it.
 rust-version = "1.92"
+# Not on crates.io: these are the parts of one program.
+publish = false
 license = "GPL-3.0-or-later"
 authors = ["Amirmahdi <https://github.com/amirmwhdi>"]
 repository = "https://github.com/amirmwhdi/corewatch"
