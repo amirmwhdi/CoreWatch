@@ -22,7 +22,7 @@ pub struct Snapshot {
     pub processes: Option<ProcessSample>,
     pub sensors: Option<SensorSample>,
     pub system: Option<SystemSample>,
-    // A new module adds one field here and one line in `new`.
+    // A new module adds one field here and one line in `new` and `merge`.
 }
 
 impl Snapshot {
@@ -39,6 +39,24 @@ impl Snapshot {
             sensors: None,
             system: None,
         }
+    }
+
+    /// Take over the fields `other` has; the rest stay.
+    pub fn merge(&mut self, other: Self) {
+        fn take<T>(into: &mut Option<T>, from: Option<T>) {
+            if from.is_some() {
+                *into = from;
+            }
+        }
+        take(&mut self.cpu, other.cpu);
+        take(&mut self.memory, other.memory);
+        take(&mut self.gpu, other.gpu);
+        take(&mut self.disk, other.disk);
+        take(&mut self.battery, other.battery);
+        take(&mut self.network, other.network);
+        take(&mut self.processes, other.processes);
+        take(&mut self.sensors, other.sensors);
+        take(&mut self.system, other.system);
     }
 }
 
