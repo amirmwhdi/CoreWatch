@@ -1,16 +1,12 @@
 //! Real collectors against fake `/proc` and `/sys` trees.
 
+mod common;
+
+use common::{fixture, Tree};
 use corewatch_core::cpu::CpuCollector;
 use corewatch_core::memory::MemoryCollector;
 use corewatch_core::{Collector, Sampler, Snapshot, SysRoot};
 use std::time::Duration;
-
-fn fixture(name: &str) -> SysRoot {
-    SysRoot::at(format!(
-        "{}/tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-}
 
 #[test]
 fn hybrid_processors_have_performance_and_efficient_cores() {
@@ -671,75 +667,6 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
         (intel.freq_mhz, intel.max_freq_mhz),
         (Some(800), Some(1300))
     );
-}
-
-/// A fake `/sys` written by a test, for links and changes the fixtures in
-/// the repository cannot hold.
-struct Tree(std::path::PathBuf);
-
-impl Tree {
-    fn new(name: &str) -> Self {
-        let base = std::env::temp_dir().join(format!("corewatch-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("sys/bus/pci/devices")).unwrap();
-        std::fs::create_dir_all(base.join("sys/class/drm")).unwrap();
-        std::fs::create_dir_all(base.join("sys/bus/drivers")).unwrap();
-        Self(base)
-    }
-
-    fn root(&self) -> SysRoot {
-        SysRoot::at(&self.0)
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        let path = self.0.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    fn link(&self, path: &str, target: &str) {
-        let path = self.0.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let target = if target.starts_with('/') {
-            std::path::PathBuf::from(target)
-        } else {
-            self.0.join(target)
-        };
-        std::os::unix::fs::symlink(target, path).unwrap();
-    }
-
-    /// A PCI device `0000:<address>` with its ids, class and driver.
-    fn pci(&self, address: &str, vendor: &str, class: &str, driver: &str) -> String {
-        let dir = format!("sys/devices/pci0000:00/{address}");
-        self.write(&format!("{dir}/vendor"), &format!("0x{vendor}\n"));
-        self.write(&format!("{dir}/device"), "0x0001\n");
-        self.write(&format!("{dir}/subsystem_vendor"), "0x0000\n");
-        self.write(&format!("{dir}/subsystem_device"), "0x0000\n");
-        self.write(&format!("{dir}/class"), &format!("0x{class}\n"));
-        self.write(&format!("{dir}/power/runtime_status"), "active\n");
-        self.link(&format!("sys/bus/pci/devices/{address}"), &dir);
-        self.link(
-            &format!("{dir}/driver"),
-            &format!("sys/bus/drivers/{driver}"),
-        );
-        dir
-    }
-
-    /// A DRM node in `/sys/class/drm` for the device folder `dir`.
-    fn node(&self, name: &str, dir: &str) {
-        self.write(&format!("{dir}/drm/{name}/dev"), "226:0\n");
-        self.link(
-            &format!("sys/class/drm/{name}"),
-            &format!("{dir}/drm/{name}"),
-        );
-        self.link(&format!("{dir}/drm/{name}/device"), dir);
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 #[test]
