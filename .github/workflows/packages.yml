@@ -122,9 +122,9 @@ jobs:
           test "$(tuxvitals --version)" = "tuxvitals $V"
           test -f /usr/lib/systemd/system/tuxvitals-daemon.service
           [[ $(dpkg -c ./out/*.deb) == *THIRD-PARTY-LICENSES* ]]
-          if command -v corewatch; then echo "::error::the old package is still there"; exit 1; fi
+          if test -e /usr/bin/corewatch; then echo "::error::the old package is still there"; exit 1; fi
           apt-get remove -y tuxvitals
-          if command -v tuxvitals; then echo "::error::it does not go away"; exit 1; fi
+          if test -e /usr/bin/tuxvitals; then echo "::error::it does not go away"; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: deb-${{ matrix.arch }}
@@ -175,9 +175,9 @@ jobs:
           dnf install -y ./out/*.rpm
           test "$(tuxvitals --version)" = "tuxvitals $V"
           test -f /usr/lib/systemd/system/tuxvitals-daemon.service
-          if command -v corewatch; then echo "::error::the old package is still there"; exit 1; fi
+          if test -e /usr/bin/corewatch; then echo "::error::the old package is still there"; exit 1; fi
           dnf remove -y tuxvitals
-          if command -v tuxvitals; then echo "::error::it does not go away"; exit 1; fi
+          if test -e /usr/bin/tuxvitals; then echo "::error::it does not go away"; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rpm-${{ matrix.arch }}
@@ -398,7 +398,9 @@ jobs:
           for f in x86_64.{deb,rpm,pkg.tar.zst,pacman,AppImage,flatpak} aarch64.{deb,rpm,AppImage,flatpak}; do
             test -s "tuxvitals-$V-$f" || { echo "::error::tuxvitals-$V-$f is missing"; exit 1; }
           done
-          ls -1
+          # They are 1 to 5 MB. Much more is debug information left in.
+          find . -type f -size +10M -exec echo "::error::too big: {}" \; -exec false {} +
+          ls -l
       - name: Checksums
         run: |
           cd artifacts

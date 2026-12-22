@@ -109,6 +109,9 @@ jobs:
       - name: Test
         # A virtual display lets the template test build the real window.
         run: scripts/run-with-display.sh cargo test --locked --workspace
+        env:
+          # What GTK calls critical is a mistake in the program: stop there.
+          G_DEBUG: fatal-criticals
       - name: Desktop entry and metainfo
         run: |
           desktop-file-validate data/io.github.amirmwhdi.TuxVitals.desktop

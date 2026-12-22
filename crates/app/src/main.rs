@@ -346,7 +346,11 @@ mod tests {
         }
         let app = adw::Application::builder()
             .application_id("io.github.amirmwhdi.TuxVitals.Test")
+            .flags(super::gio::ApplicationFlags::NON_UNIQUE)
             .build();
+        // Started, as an application is before it makes its windows.
+        super::gio::prelude::ApplicationExt::register(&app, super::gio::Cancellable::NONE)
+            .expect("the application starts");
         let _window = super::window::Window::new(&app);
         let pages = [("cpu".to_owned(), "Processor".to_owned())];
         let _pref = super::preferences::PreferencesDialog::new(&pages);

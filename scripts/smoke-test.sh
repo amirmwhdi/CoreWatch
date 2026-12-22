@@ -23,7 +23,7 @@ if [[ ${1:-} != --inside ]]; then
     # services, desktop portals, a graphics card to draw with.
     export GSETTINGS_BACKEND=memory GTK_A11Y=none GDK_DEBUG=no-portals
     export ADW_DISABLE_PORTAL=1 GSK_RENDERER=cairo NO_COLOR=1
-    export GIO_USE_VFS=local GVFS_DISABLE_FUSE=1
+    export GIO_USE_VFS=local GVFS_DISABLE_FUSE=1 EGL_LOG_LEVEL=fatal
     pids=()
     for machine in '' "$fixtures"/*/; do
         [[ -z $machine || -d $machine/proc ]] || continue
@@ -95,9 +95,10 @@ wait "$pid" || status=$?
 [[ $status -eq 0 ]] || fail "exit status $status"
 
 # A machine without a part has no page for it, and the fake ones hold only
-# the files their test needs. GTK's own frame clock grumbles now and then.
+# the files their test needs. GTK's own frame clock grumbles now and then, and
+# Mesa without a graphics card.
 # Nothing else may be said.
-expected='module disabled|gdk_frame_timings_'
+expected='module disabled|gdk_frame_timings_|EGL warning: |EGL: warning: '
 if [[ -n $machine ]]; then
     expected+='|error\.kind="io\.not_found"'
 fi
