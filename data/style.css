@@ -1,45 +1,45 @@
-/* Corewatch styles. AdwApplication loads this file automatically from the
+/* TuxVitals styles. AdwApplication loads this file automatically from the
    embedded resources. Keep it small: Adwaita already styles almost
    everything, and pages follow the system light/dark style and accent. */
 
 /* Content box of every resource page: the same margins on every page. */
-.cw-page {
+.tv-page {
   margin: 24px 12px;
 }
 
 /* The search bar above the process table. */
-.cw-toolbar {
+.tv-toolbar {
   margin: 6px 12px;
 }
 
 /* Legend dots that tie a row to its line in a two-line graph: the filled
    accent series and the plain line in the text color. */
-.cw-dot {
+.tv-dot {
   min-width: 10px;
   min-height: 10px;
   border-radius: 5px;
 }
 
-.cw-dot.primary {
+.tv-dot.primary {
   background-color: @accent_bg_color;
 }
 
-.cw-dot.secondary {
+.tv-dot.secondary {
   background-color: alpha(currentColor, 0.55);
 }
 
 /* Overview cards. */
-.cw-card {
+.tv-card {
   padding: 12px;
 }
 
-.cw-card .cw-value {
+.tv-card .tv-value {
   font-size: 1.6em;
   font-weight: 700;
 }
 
 /* The kind of a graphics card next to its name: Discrete, Integrated. */
-.cw-badge {
+.tv-badge {
   padding: 2px 10px;
   border-radius: 99px;
   background-color: alpha(@accent_bg_color, 0.15);
@@ -49,24 +49,24 @@
 /* The battery history's colors, in its legend and its list: charging,
    on battery, plugged in and full (widgets/battery_chart.rs draws the
    same). */
-.cw-key-charging {
+.tv-key-charging {
   color: @success_color;
 }
 
-.cw-key-battery {
+.tv-key-battery {
   color: @accent_bg_color;
 }
 
-.cw-key-plugged {
+.tv-key-plugged {
   color: alpha(currentColor, 0.45);
 }
 
-.cw-chart-card {
+.tv-chart-card {
   padding: 12px 12px 6px 6px;
 }
 
 /* A bar that warns: a filesystem almost full, a worn drive. The words next
    to it say so too. */
-levelbar.cw-warning > trough > block.filled {
+levelbar.tv-warning > trough > block.filled {
   background-color: @warning_bg_color;
 }

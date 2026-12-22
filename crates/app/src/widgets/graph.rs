@@ -126,7 +126,7 @@ pub fn set_span(minutes: u32) {
     });
 }
 
-/// Values now come every `interval`: less often while Corewatch watches from
+/// Values now come every `interval`: less often while TuxVitals watches from
 /// the background, which is no break in the line.
 pub fn set_interval(interval: Duration) {
     let us = i64::try_from(interval.as_micros()).unwrap_or(DEFAULT_INTERVAL_US);
@@ -457,12 +457,12 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Graph {
-        const NAME: &'static str = "CwGraph";
+        const NAME: &'static str = "TvGraph";
         type Type = super::Graph;
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
-            klass.set_css_name("cw-graph");
+            klass.set_css_name("tv-graph");
             klass.set_accessible_role(gtk::AccessibleRole::Img);
         }
     }

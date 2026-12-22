@@ -1,5 +1,5 @@
 project(
-  'corewatch',
+  'tuxvitals',
   version: '0.7.0',
   license: 'GPL-3.0-or-later',
   # Ubuntu 24.04 ships Meson 1.3.
@@ -8,7 +8,7 @@ project(
 
 gnome = import('gnome')
 
-application_id = 'io.github.amirmwhdi.Corewatch'
+application_id = 'io.github.amirmwhdi.TuxVitals'
 
 prefix = get_option('prefix')
 bindir = prefix / get_option('bindir')
@@ -32,7 +32,7 @@ custom_target(
     cargo,
   ],
   install: true,
-  install_dir: datadir / 'doc' / 'corewatch',
+  install_dir: datadir / 'doc' / 'tuxvitals',
 )
 
 subdir('data')

@@ -1,4 +1,4 @@
-corewatch (0.7.0-1) unstable; urgency=medium
+tuxvitals (0.7.0-1) unstable; urgency=medium
 
   * A page for every graphics card, with load per engine, memory, clocks, temperatures, fans and power, for AMD, Intel, NVIDIA, nouveau and ARM GPUs
   * Graphics card usage and memory per process, and a warning for each card
@@ -11,27 +11,27 @@ corewatch (0.7.0-1) unstable; urgency=medium
   * Sensors get names people understand, and false readings no longer raise alerts
   * Ryzen shows its real die temperature; APUs, ZFS caches and laptops with two batteries are counted correctly
   * When a value is missing, the page says why
-  * corewatch --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports
+  * tuxvitals --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Tue, 01 Dec 2026 12:00:00 +0000
 
-corewatch (0.6.1-1) unstable; urgency=medium
+tuxvitals (0.6.1-1) unstable; urgency=medium
 
-  * Opening Corewatch while it already runs says so in the terminal and the log, naming the running process, instead of exiting without a word
+  * Opening TuxVitals while it already runs says so in the terminal and the log, naming the running process, instead of exiting without a word
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Sat, 28 Nov 2026 12:00:00 +0000
 
-corewatch (0.6.0-1) unstable; urgency=medium
+tuxvitals (0.6.0-1) unstable; urgency=medium
 
   * Disk health: the SMART health of hard disks, SSDs and NVMe drives on the Disks page, with a health percentage, and life left, bad sectors, power-on time, data written and the last self-test on request
   * The process list stays at the top when it sorts again, and a new sort column, search or filter starts at the top
   * A new app icon: a dial of processor, graphics and memory around a chip
   * Processes that belong to no app show GNOME System Monitor's icon
-  * NVIDIA: nothing is left running when the driver lacks a function Corewatch uses
+  * NVIDIA: nothing is left running when the driver lacks a function TuxVitals uses
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Sat, 28 Nov 2026 12:00:00 +0000
 
-corewatch (0.5.0-1) unstable; urgency=medium
+tuxvitals (0.5.0-1) unstable; urgency=medium
 
   * Group by App: one row per app, with the total CPU, memory, graphics and network use of its processes
   * Graphics card use of each process, for amdgpu, Intel, NVIDIA and other drivers
@@ -41,17 +41,17 @@ corewatch (0.5.0-1) unstable; urgency=medium
   * Alerts for high temperatures, full memory or disks, and a process that keeps a core busy, with an option to keep watching in the background
   * Graph history of 1, 5 or 15 minutes, or an hour, and the battery's charge over the last day
   * A faster process scan
-  * Corewatch is now in English only
+  * TuxVitals is now in English only
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Wed, 04 Nov 2026 12:00:00 +0000
 
-corewatch (0.4.0-1) unstable; urgency=medium
+tuxvitals (0.4.0-1) unstable; urgency=medium
 
   * Persian translation, with a right-to-left layout and Persian digits
   * Keyboard shortcuts: Ctrl+1 to Ctrl+9 open the pages, Ctrl+F searches the processes, Delete ends the selected one, and Ctrl+? lists them all
   * Search processes by name or process ID
   * Users from systemd-homed, LDAP and other user databases are shown by name
-  * A laptop's NVIDIA graphics card can go back to sleep while Corewatch runs
+  * A laptop's NVIDIA graphics card can go back to sleep while TuxVitals runs
   * Ending a process never reaches another process that took over its ID
   * A failing drive or a slow user database no longer holds up the other pages
   * Smooth graphs pause while the system's Power Saver mode is on
@@ -59,13 +59,13 @@ corewatch (0.4.0-1) unstable; urgency=medium
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Tue, 03 Nov 2026 12:00:00 +0000
 
-corewatch (0.3.0-1) unstable; urgency=medium
+tuxvitals (0.3.0-1) unstable; urgency=medium
 
   * New upstream release: Overview, Processes, Network and Sensors pages.
 
  -- Amirmahdi <amirmwhdi@users.noreply.github.com>  Sun, 25 Oct 2026 12:00:00 +0000
 
-corewatch (0.2.0-1) unstable; urgency=medium
+tuxvitals (0.2.0-1) unstable; urgency=medium
 
   * New upstream release: Graphics, Disks and Battery pages, preferences,
     "Data unavailable" banner, Meson install and Flatpak.

@@ -3,7 +3,7 @@
 //! 1. `blueprint-compiler` turns `data/ui/stable/*.blp` into `.ui` files in
 //!    `OUT_DIR/ui/`.
 //! 2. `glib-compile-resources` packs them, with `data/style.css`, into
-//!    `OUT_DIR/corewatch.gresource`, which `main.rs` embeds with
+//!    `OUT_DIR/tuxvitals.gresource`, which `main.rs` embeds with
 //!    `gio::resources_register_include!`.
 //!
 //! 3. The last commit's hash goes to `OUT_DIR/commit.txt` for the About
@@ -46,7 +46,7 @@ fn main() {
 
     write_commit(&manifest.join("../.."), &data, &out);
     write_release(
-        &data.join("io.github.amirmwhdi.Corewatch.metainfo.xml"),
+        &data.join("io.github.amirmwhdi.TuxVitals.metainfo.xml"),
         &out,
     );
 
@@ -55,7 +55,7 @@ fn main() {
         data.join("resources.gresource.xml")
             .to_str()
             .expect("data path is UTF-8"),
-        "corewatch.gresource",
+        "tuxvitals.gresource",
     );
 }
 

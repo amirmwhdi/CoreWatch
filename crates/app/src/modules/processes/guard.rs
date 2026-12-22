@@ -3,7 +3,7 @@
 
 use super::row::ProcessRow;
 use crate::config;
-use corewatch_core::process::current_uid;
+use tuxvitals_core::process::current_uid;
 
 /// What the user is about to do to a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +101,8 @@ fn judge(act: Act, s: Subject, me: Me) -> Verdict {
     };
     if own {
         return Verdict::Refuse(match act {
-            Act::End => "This is Corewatch itself: use Quit in its menu",
-            Act::Suspend => "This is Corewatch itself: suspended, it could not resume itself",
+            Act::End => "This is TuxVitals itself: use Quit in its menu",
+            Act::Suspend => "This is TuxVitals itself: suspended, it could not resume itself",
         });
     }
     if s.pid == 1 {
@@ -143,7 +143,7 @@ fn judge(act: Act, s: Subject, me: Me) -> Verdict {
 /// The verdict on one process.
 pub fn check(act: Act, process: &ProcessRow) -> Verdict {
     let me = Me {
-        pid: (!corewatch_core::in_flatpak()).then(std::process::id),
+        pid: (!tuxvitals_core::in_flatpak()).then(std::process::id),
         uid: current_uid(),
     };
     let (name, group) = (process.name(), process.group());
@@ -177,13 +177,13 @@ mod tests {
     }
 
     #[test]
-    fn corewatch_and_the_foundations_are_left_alone() {
+    fn tuxvitals_and_the_foundations_are_left_alone() {
         let refused = |s, me| {
             [Act::End, Act::Suspend]
                 .iter()
                 .all(|act| matches!(judge(*act, s, me), Verdict::Refuse(_)))
         };
-        assert!(refused(subject(500, "corewatch"), USER));
+        assert!(refused(subject(500, "tuxvitals"), USER));
         assert!(refused(subject(1, "systemd"), USER));
         let kernel = Subject {
             kernel_thread: true,
@@ -194,7 +194,7 @@ mod tests {
         let sandboxed = Me { pid: None, ..USER };
         let own = Subject {
             group: Some(config::APP_ID),
-            ..subject(9000, "corewatch")
+            ..subject(9000, "tuxvitals")
         };
         assert!(refused(own, sandboxed));
         assert_eq!(

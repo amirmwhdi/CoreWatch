@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=Corewatch
+Name=TuxVitals
 Comment=A modern system monitor for Linux
-Exec=corewatch
-Icon=io.github.amirmwhdi.Corewatch
+Exec=tuxvitals
+Icon=io.github.amirmwhdi.TuxVitals
 Terminal=false
 Type=Application
 Categories=GTK;System;Monitor;

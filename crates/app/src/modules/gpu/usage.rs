@@ -1,8 +1,8 @@
 //! What the processes do on a card.
 
-use corewatch_core::gpu::{EngineClass, GpuDevice, Missing};
-use corewatch_core::process::gpu::CardUsage;
-use corewatch_core::Snapshot;
+use tuxvitals_core::gpu::{EngineClass, GpuDevice, Missing};
+use tuxvitals_core::process::gpu::CardUsage;
+use tuxvitals_core::Snapshot;
 
 /// One process on this card.
 pub(super) struct OnCard {
@@ -94,7 +94,7 @@ pub(super) fn load_of(snapshot: &Snapshot, d: &GpuDevice) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corewatch_core::gpu::GpuSample;
+    use tuxvitals_core::gpu::GpuSample;
 
     fn on(card: &str, busy: f32, memory: u64) -> CardUsage {
         CardUsage {

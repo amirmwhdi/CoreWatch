@@ -12,11 +12,11 @@ use crate::widgets::rows::{set_bar, usage_bar};
 use crate::widgets::{set_label, set_subtitle, text_row, Graph, Scale};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::gpu::{GpuDevice, GpuSample};
-use corewatch_core::system::SystemCollector;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::glib;
 use std::cell::Cell;
+use tuxvitals_core::gpu::{GpuDevice, GpuSample};
+use tuxvitals_core::system::SystemCollector;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(_root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(SystemCollector))
@@ -62,9 +62,9 @@ impl OverviewPage {
         let gpus = view.imp().gpus.get();
         let card = |page: &str, title: String, icon: &str| Card::new(&cards, page, &title, icon);
         Self {
-            cpu: card("cpu", String::from("Processor"), "cw-processor-symbolic"),
+            cpu: card("cpu", String::from("Processor"), "tv-processor-symbolic"),
             memory: card("memory", String::from("Memory"), "drive-multidisk-symbolic"),
-            gpu: card("gpu", String::from("Graphics"), "cw-graphics-symbolic"),
+            gpu: card("gpu", String::from("Graphics"), "tv-graphics-symbolic"),
             disk: card("disk", String::from("Disks"), "drive-harddisk-symbolic").scaled(DISK_SCALE),
             network: card(
                 "network",
@@ -77,7 +77,7 @@ impl OverviewPage {
                 String::from("System"),
                 "preferences-system-symbolic",
             ),
-            pressure: card("cpu", String::from("Pressure"), "cw-pressure-symbolic"),
+            pressure: card("cpu", String::from("Pressure"), "tv-pressure-symbolic"),
             battery: card("battery", String::from("Battery"), "battery-symbolic"),
             gpus,
             gpu_rows: std::cell::RefCell::default(),
@@ -364,8 +364,8 @@ impl ResourcePage for OverviewPage {
 
 /// One speed of every drive together.
 fn sum(
-    d: &corewatch_core::disk::DiskSample,
-    f: fn(&corewatch_core::disk::DiskDevice) -> Option<u64>,
+    d: &tuxvitals_core::disk::DiskSample,
+    f: fn(&tuxvitals_core::disk::DiskDevice) -> Option<u64>,
 ) -> u64 {
     d.disks.iter().filter_map(f).fold(0, u64::saturating_add)
 }
@@ -397,7 +397,7 @@ impl Card {
             .label("…")
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["cw-value", "numeric"])
+            .css_classes(["tv-value", "numeric"])
             .build();
         let detail = gtk::Label::builder()
             .xalign(0.0)
@@ -415,7 +415,7 @@ impl Card {
 
         let button = gtk::Button::builder()
             .child(&content)
-            .css_classes(["card", "cw-card"])
+            .css_classes(["card", "tv-card"])
             .action_name("app.show-page")
             .action_target(&page.to_variant())
             .visible(false)
@@ -634,7 +634,7 @@ fn fit(cards: &gtk::FlowBox) {
 /// Space between the lines of a card (its vertical box).
 const CARD_SPACING: i32 = 6;
 
-/// The `CwOverviewPage` template from `data/ui/stable/overview-page.blp`.
+/// The `TvOverviewPage` template from `data/ui/stable/overview-page.blp`.
 mod view {
     use adw::prelude::*;
     use adw::subclass::prelude::*;
@@ -644,7 +644,7 @@ mod view {
         use super::*;
 
         #[derive(Default, CompositeTemplate)]
-        #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/overview-page.ui")]
+        #[template(resource = "/io/github/amirmwhdi/TuxVitals/ui/overview-page.ui")]
         pub struct OverviewView {
             #[template_child]
             pub cards: TemplateChild<gtk::FlowBox>,
@@ -656,7 +656,7 @@ mod view {
 
         #[glib::object_subclass]
         impl ObjectSubclass for OverviewView {
-            const NAME: &'static str = "CwOverviewPage";
+            const NAME: &'static str = "TvOverviewPage";
             type Type = super::OverviewView;
             type ParentType = adw::Bin;
 

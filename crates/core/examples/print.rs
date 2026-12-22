@@ -1,16 +1,16 @@
 //! Print every resource once per second, without any GUI.
 //!
-//!     cargo run -p corewatch-core --example print
-//!     COREWATCH_SYSROOT=crates/core/tests/fixtures/basic cargo run -p corewatch-core --example print
+//!     cargo run -p tuxvitals-core --example print
+//!     TUXVITALS_SYSROOT=crates/core/tests/fixtures/basic cargo run -p tuxvitals-core --example print
 
-use corewatch_core::{
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use tuxvitals_core::{
     battery::BatteryCollector, cpu::CpuCollector, disk::DiskCollector, gpu::GpuCollector,
     memory::MemoryCollector, network::NetworkCollector, process::ProcessCollector,
     process::ProcessSource, sensors::SensorCollector, system::SystemCollector,
 };
-use corewatch_core::{Sampler, SysRoot};
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use tuxvitals_core::{Sampler, SysRoot};
 
 fn main() {
     let root = SysRoot::from_env();

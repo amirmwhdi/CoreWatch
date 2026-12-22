@@ -53,7 +53,7 @@ impl AppIcons {
     /// Read every installed app's `.desktop` file. Hundreds of small files:
     /// call it off the main thread.
     pub fn read() -> IconTable {
-        let flatpak = corewatch_core::in_flatpak();
+        let flatpak = tuxvitals_core::in_flatpak();
         let dirs = data_dirs(flatpak);
         let mut icons = HashMap::new();
         let mut apps = HashMap::new();

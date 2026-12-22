@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: A security problem
-    url: https://github.com/amirmwhdi/CoreWatch/security/advisories/new
+    url: https://github.com/amirmwhdi/TuxVitals/security/advisories/new
     about: Report it privately, not as an issue.
   - name: How to contribute
-    url: https://github.com/amirmwhdi/CoreWatch/blob/main/CONTRIBUTING.md
+    url: https://github.com/amirmwhdi/TuxVitals/blob/main/CONTRIBUTING.md
     about: Setting up, code style and tests.

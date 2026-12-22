@@ -5,7 +5,7 @@
 //! module is loaded, which most distributions do not do, and it shows no
 //! drive health at all. UDisks reads the drive's SMART data itself (as root,
 //! about every ten minutes) and offers it on the system bus to any user, so
-//! Corewatch asks it once a minute. Hard disks and SATA SSDs report through
+//! TuxVitals asks it once a minute. Hard disks and SATA SSDs report through
 //! UDisks' `Drive.Ata` interface, NVMe drives through `NVMe.Controller`. The
 //! Disks page prefers the kernel's temperature sensor when there is one.
 //!
@@ -90,7 +90,7 @@ pub struct Health {
     /// Health, 0–100. On NVMe drives and SSDs with a wear attribute it is
     /// what the drive says of its life left; otherwise see `estimated`.
     pub percent: Option<u8>,
-    /// `percent` is Corewatch's estimate from bad sectors and the drive's
+    /// `percent` is TuxVitals's estimate from bad sectors and the drive's
     /// reliability attributes, since hard disks report no life left.
     pub estimated: bool,
 }
@@ -99,7 +99,7 @@ pub struct Health {
 const WORN_OUT: u8 = 10;
 
 impl Health {
-    /// The drive itself says little of its life is left. (Corewatch's own
+    /// The drive itself says little of its life is left. (TuxVitals's own
     /// estimate is made of bad sectors, which are told apart.)
     pub fn is_worn_out(&self) -> bool {
         !self.estimated && self.percent.is_some_and(|p| p < WORN_OUT)
@@ -155,7 +155,7 @@ pub fn health(name: &str) -> Option<Health> {
 }
 
 /// After a failed call, wait this long and double it, up to [`REFRESH`]
-/// times ten: UDisks may start after Corewatch (early in a session), or be
+/// times ten: UDisks may start after TuxVitals (early in a session), or be
 /// restarted.
 const RETRY_FIRST: Duration = Duration::from_secs(10);
 

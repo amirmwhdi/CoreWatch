@@ -1,7 +1,7 @@
 //! Processes page: every process in a sortable, searchable table, with a
 //! button to end the selected one.
 //!
-//! - `row`: `CwProcessRow`, the GObject behind each line of the table;
+//! - `row`: `TvProcessRow`, the GObject behind each line of the table;
 //! - `columns`: the table's columns and how each cell is drawn;
 //! - `filter`: the search and the toolbar's filters;
 //! - `end`: the End Process dialog and the signal it sends;
@@ -18,10 +18,6 @@ use crate::format;
 use crate::settings::AppSettings;
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::helper::{self, Availability};
-use corewatch_core::process::gpu::CardUsage;
-use corewatch_core::process::{GpuAccess, ProcessCollector, ProcessInfo, ProcessSource};
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +25,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tuxvitals_core::helper::{self, Availability};
+use tuxvitals_core::process::gpu::CardUsage;
+use tuxvitals_core::process::{GpuAccess, ProcessCollector, ProcessInfo, ProcessSource};
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 mod columns;
 mod end;
@@ -427,7 +427,7 @@ impl Table {
         let fresh = self
             .icons_read
             .get()
-            .is_some_and(|at| !corewatch_core::in_flatpak() || at.elapsed() < APPS_EVERY);
+            .is_some_and(|at| !tuxvitals_core::in_flatpak() || at.elapsed() < APPS_EVERY);
         if fresh || self.icons_loading.replace(true) {
             return;
         }
@@ -633,7 +633,7 @@ impl Table {
             .service_asked
             .get()
             .is_some_and(|at| at.elapsed() < SERVICE_EVERY);
-        if !wanted || asked_lately || corewatch_core::in_flatpak() {
+        if !wanted || asked_lately || tuxvitals_core::in_flatpak() {
             return;
         }
         self.service_asked.set(Some(Instant::now()));
@@ -892,7 +892,7 @@ pub(crate) fn check_list() {
     }
     fn busy(info: &mut ProcessInfo, share: f32) {
         info.gpu_cards = vec![CardUsage {
-            engines: vec![(corewatch_core::gpu::EngineClass::Render3d, share)],
+            engines: vec![(tuxvitals_core::gpu::EngineClass::Render3d, share)],
             ..CardUsage::default()
         }];
     }

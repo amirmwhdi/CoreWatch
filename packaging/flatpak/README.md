@@ -4,8 +4,8 @@
 flatpak install --user flathub org.gnome.Sdk//49 org.gnome.Platform//49 \
     org.freedesktop.Sdk.Extension.rust-stable//25.08
 flatpak-builder --user --install --force-clean build-dir \
-    packaging/flatpak/io.github.amirmwhdi.Corewatch.json
-flatpak run io.github.amirmwhdi.Corewatch
+    packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
+flatpak run io.github.amirmwhdi.TuxVitals
 ```
 
 `cargo-sources.json` lists every crate in `Cargo.lock`, so the build runs
@@ -29,7 +29,7 @@ work as on the host.
 These permissions are there for single pages:
 
 - `--share=network`: without it the sandbox has its own network namespace
-  with only `lo`, and the Network page would show nothing. Corewatch itself
+  with only `lo`, and the Network page would show nothing. TuxVitals itself
   never connects anywhere.
 - `--talk-name=org.freedesktop.Flatpak`: the sandbox has its own process
   namespace, so the Processes page runs a small shell script on the host

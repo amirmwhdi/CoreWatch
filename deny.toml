@@ -1,4 +1,4 @@
-# cargo-deny: what the crates Corewatch depends on may be. CI runs it on
+# cargo-deny: what the crates TuxVitals depends on may be. CI runs it on
 # every push and once a week, so a security advisory is seen without a push.
 
 [graph]

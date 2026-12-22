@@ -16,11 +16,11 @@ menu primary_menu {
 
   section {
     item {
-      label: "About Corewatch";
+      label: "About TuxVitals";
       action: "app.about";
     }
 
-    // Closing the window may leave Corewatch running in the background.
+    // Closing the window may leave TuxVitals running in the background.
     item {
       label: "Quit";
       action: "app.quit";
@@ -31,8 +31,8 @@ menu primary_menu {
 // The main window: sidebar of modules on the left, the selected page on the
 // right. Rust (window.rs) fills the sidebar and the page stack from
 // modules::all(); this file only describes the layout.
-template $CwWindow: Adw.ApplicationWindow {
-  title: "Corewatch";
+template $TvWindow: Adw.ApplicationWindow {
+  title: "TuxVitals";
   default-width: 960;
   default-height: 640;
   width-request: 360;
@@ -50,7 +50,7 @@ template $CwWindow: Adw.ApplicationWindow {
   content: Adw.ToastOverlay toasts {
     child: Adw.NavigationSplitView split_view {
       sidebar: Adw.NavigationPage {
-        title: "Corewatch";
+        title: "TuxVitals";
 
         child: Adw.ToolbarView {
           [top]
@@ -72,7 +72,7 @@ template $CwWindow: Adw.ApplicationWindow {
       };
 
       content: Adw.NavigationPage content_page {
-        title: "Corewatch";
+        title: "TuxVitals";
 
         child: Adw.ToolbarView {
           [top]
@@ -96,7 +96,7 @@ template $CwWindow: Adw.ApplicationWindow {
               child: Adw.StatusPage {
                 icon-name: "dialog-warning-symbolic";
                 title: "No data sources available";
-                description: "Corewatch could not read /proc. Run corewatch --verbose from a terminal for details.";
+                description: "TuxVitals could not read /proc. Run tuxvitals --verbose from a terminal for details.";
               };
             }
           };

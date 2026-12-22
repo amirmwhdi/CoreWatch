@@ -3,7 +3,7 @@ using Adw 1;
 
 // Network page. One block per interface is added to interfaces_box at run
 // time (interfaces come and go: USB adapters, VPNs).
-template $CwNetworkPage: Adw.Bin {
+template $TvNetworkPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -15,7 +15,7 @@ template $CwNetworkPage: Adw.Bin {
         spacing: 24;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
         Box interfaces_box {

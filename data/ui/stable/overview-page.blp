@@ -3,7 +3,7 @@ using Adw 1;
 
 // Overview page: one card per resource, filled in overview.rs. A card opens
 // its resource's page. The cards fit the window (overview.rs, fit).
-template $CwOverviewPage: Adw.Bin {
+template $TvOverviewPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -16,7 +16,7 @@ template $CwOverviewPage: Adw.Bin {
         valign: start;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
         FlowBox cards {

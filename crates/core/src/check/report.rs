@@ -12,13 +12,13 @@ pub enum Verdict {
     Close,
     /// Wrong.
     Differs,
-    /// The system's tool reports it but Corewatch shows nothing.
+    /// The system's tool reports it but TuxVitals shows nothing.
     NotShown,
     /// Nothing to compare with (why).
     NoReference(String),
 }
 
-/// One value, as Corewatch shows it and as the system reports it.
+/// One value, as TuxVitals shows it and as the system reports it.
 #[derive(Debug, Clone)]
 pub struct Check {
     pub section: &'static str,
@@ -279,7 +279,7 @@ pub fn render(checks: &[Check]) -> String {
     let count = |v: fn(&Verdict) -> bool| checks.iter().filter(|c| v(&c.verdict)).count();
     let _ = writeln!(
         out,
-        "\n{} match, {} close, {} differ, {} not shown by Corewatch, {} without a reference",
+        "\n{} match, {} close, {} differ, {} not shown by TuxVitals, {} without a reference",
         count(|v| *v == Verdict::Match),
         count(|v| *v == Verdict::Close),
         count(|v| *v == Verdict::Differs),

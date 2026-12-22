@@ -1,13 +1,13 @@
-Name:           corewatch
+Name:           tuxvitals
 Version:        0.7.0
 Release:        1%{?dist}
 Summary:        A modern system monitor for Linux
-# Corewatch itself, and the crates linked in (THIRD-PARTY-LICENSES).
+# TuxVitals itself, and the crates linked in (THIRD-PARTY-LICENSES).
 License:        GPL-3.0-or-later AND MIT AND Unicode-3.0
-URL:            https://github.com/amirmwhdi/CoreWatch
+URL:            https://github.com/amirmwhdi/TuxVitals
 # The tag tarball from GitHub. Cargo downloads the crates in %prep, so on
 # COPR enable "Internet access during builds" for this package.
-Source0:        %{url}/archive/v%{version}/CoreWatch-%{version}.tar.gz
+Source0:        %{url}/archive/v%{version}/TuxVitals-%{version}.tar.gz
 
 # The release profile keeps the function names, for the log's backtraces, and
 # nothing else to split off.
@@ -32,14 +32,16 @@ BuildRequires:  systemd-rpm-macros
 # dependencies, under each distribution's own package names.
 # pkexec, to turn the system service on from Preferences.
 Recommends:     polkit
+# Its name up to 0.7.
+Obsoletes:      corewatch < 0.8
 
 %description
-Corewatch is a native system monitor for Linux. It shows live graphs for the
+TuxVitals is a native system monitor for Linux. It shows live graphs for the
 processor, memory, graphics, disks and battery, and follows the system light
 and dark style.
 
 %prep
-%autosetup -n CoreWatch-%{version}
+%autosetup -n TuxVitals-%{version}
 cargo fetch --locked
 
 %build
@@ -53,30 +55,30 @@ export CARGO_NET_OFFLINE=true
 %install
 %meson_install
 
-# corewatch-daemon.service stays off (no preset): the user turns it on from
-# Corewatch's Preferences.
+# tuxvitals-daemon.service stays off (no preset): the user turns it on from
+# TuxVitals's Preferences.
 %post
-%systemd_post corewatch-daemon.service
+%systemd_post tuxvitals-daemon.service
 
 %preun
-%systemd_preun corewatch-daemon.service
+%systemd_preun tuxvitals-daemon.service
 
 %postun
-%systemd_postun_with_restart corewatch-daemon.service
+%systemd_postun_with_restart tuxvitals-daemon.service
 
 %files
 %license LICENSE
 %doc README.md
-%{_docdir}/corewatch/THIRD-PARTY-LICENSES
-%{_bindir}/corewatch
-%{_libexecdir}/corewatch-daemon
-%{_unitdir}/corewatch-daemon.service
+%{_docdir}/tuxvitals/THIRD-PARTY-LICENSES
+%{_bindir}/tuxvitals
+%{_libexecdir}/tuxvitals-daemon
+%{_unitdir}/tuxvitals-daemon.service
 # rpm creates the service's user from it on install.
-%{_sysusersdir}/corewatch.conf
-%{_datadir}/applications/io.github.amirmwhdi.Corewatch.desktop
-%{_datadir}/metainfo/io.github.amirmwhdi.Corewatch.metainfo.xml
-%{_datadir}/icons/hicolor/scalable/apps/io.github.amirmwhdi.Corewatch.svg
-%{_datadir}/icons/hicolor/symbolic/apps/io.github.amirmwhdi.Corewatch-symbolic.svg
+%{_sysusersdir}/tuxvitals.conf
+%{_datadir}/applications/io.github.amirmwhdi.TuxVitals.desktop
+%{_datadir}/metainfo/io.github.amirmwhdi.TuxVitals.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.amirmwhdi.TuxVitals.svg
+%{_datadir}/icons/hicolor/symbolic/apps/io.github.amirmwhdi.TuxVitals-symbolic.svg
 
 %changelog
 * Tue Dec 01 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.7.0-1
@@ -91,17 +93,17 @@ export CARGO_NET_OFFLINE=true
 - Sensors get names people understand, and false readings no longer raise alerts
 - Ryzen shows its real die temperature; APUs, ZFS caches and laptops with two batteries are counted correctly
 - When a value is missing, the page says why
-- corewatch --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports
+- tuxvitals --dump-hardware copies a machine's hardware files (without serial numbers) for bug reports
 
 * Sat Nov 28 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.6.1-1
-- Opening Corewatch while it already runs says so in the terminal and the log, naming the running process, instead of exiting without a word
+- Opening TuxVitals while it already runs says so in the terminal and the log, naming the running process, instead of exiting without a word
 
 * Sat Nov 28 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.6.0-1
 - Disk health: the SMART health of hard disks, SSDs and NVMe drives on the Disks page, with a health percentage, and life left, bad sectors, power-on time, data written and the last self-test on request
 - The process list stays at the top when it sorts again, and a new sort column, search or filter starts at the top
 - A new app icon: a dial of processor, graphics and memory around a chip
 - Processes that belong to no app show GNOME System Monitor's icon
-- NVIDIA: nothing is left running when the driver lacks a function Corewatch uses
+- NVIDIA: nothing is left running when the driver lacks a function TuxVitals uses
 
 * Wed Nov 04 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.5.0-1
 - Group by App: one row per app, with the total CPU, memory, graphics and network use of its processes
@@ -112,14 +114,14 @@ export CARGO_NET_OFFLINE=true
 - Alerts for high temperatures, full memory or disks, and a process that keeps a core busy, with an option to keep watching in the background
 - Graph history of 1, 5 or 15 minutes, or an hour, and the battery's charge over the last day
 - A faster process scan
-- Corewatch is now in English only
+- TuxVitals is now in English only
 
 * Tue Nov 03 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.4.0-1
 - Persian translation, with a right-to-left layout and Persian digits
 - Keyboard shortcuts: Ctrl+1 to Ctrl+9 open the pages, Ctrl+F searches the processes, Delete ends the selected one, and Ctrl+? lists them all
 - Search processes by name or process ID
 - Users from systemd-homed, LDAP and other user databases are shown by name
-- A laptop's NVIDIA graphics card can go back to sleep while Corewatch runs
+- A laptop's NVIDIA graphics card can go back to sleep while TuxVitals runs
 - Ending a process never reaches another process that took over its ID
 - A failing drive or a slow user database no longer holds up the other pages
 - Smooth graphs pause while the system's Power Saver mode is on

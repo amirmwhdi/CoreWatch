@@ -1,22 +1,22 @@
-# Corewatch's system service. Corewatch turns it on from Preferences >
-# Administrator Access (systemctl enable --now corewatch-daemon.service);
+# TuxVitals's system service. TuxVitals turns it on from Preferences >
+# Administrator Access (systemctl enable --now tuxvitals-daemon.service);
 # packages install it turned off.
 [Unit]
-Description=Corewatch system service (reads process and energy counters for Corewatch)
-Documentation=https://github.com/amirmwhdi/CoreWatch#administrator-access
+Description=TuxVitals system service (reads process and energy counters for TuxVitals)
+Documentation=https://github.com/amirmwhdi/TuxVitals#administrator-access
 
 [Service]
 Type=simple
-ExecStart=@libexecdir@/corewatch-daemon
-# Not root: its own user (sysusers.d/corewatch.conf) with the two
+ExecStart=@libexecdir@/tuxvitals-daemon
+# Not root: its own user (sysusers.d/tuxvitals.conf) with the two
 # capabilities it reads with. CAP_SYS_PTRACE opens other users' /proc/<pid>
 # (descriptors, io, smaps_rollup); CAP_DAC_READ_SEARCH reads root-only files
 # (the RAPL energy counters, debugfs's DRM client list).
-User=corewatch
-Group=corewatch
+User=tuxvitals
+Group=tuxvitals
 AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-RuntimeDirectory=corewatch
+RuntimeDirectory=tuxvitals
 RuntimeDirectoryMode=0755
 UMask=0077
 Restart=on-failure

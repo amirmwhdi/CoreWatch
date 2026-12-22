@@ -2,7 +2,7 @@
 <!-- Compiled into the binary by crates/app/build.rs. The ui/*.ui files are
      generated from data/ui/stable/*.blp by blueprint-compiler. -->
 <gresources>
-  <gresource prefix="/io/github/amirmwhdi/Corewatch">
+  <gresource prefix="/io/github/amirmwhdi/TuxVitals">
     <file preprocess="xml-stripblanks">ui/window.ui</file>
     <file preprocess="xml-stripblanks">ui/preferences.ui</file>
     <file preprocess="xml-stripblanks">ui/page-frame.ui</file>
@@ -14,11 +14,11 @@
     <file preprocess="xml-stripblanks">ui/overview-page.ui</file>
     <file preprocess="xml-stripblanks">ui/processes-page.ui</file>
     <file preprocess="xml-stripblanks">ui/sensors-page.ui</file>
-    <file alias="icons/scalable/apps/io.github.amirmwhdi.Corewatch.svg">icons/io.github.amirmwhdi.Corewatch.svg</file>
-    <file alias="icons/scalable/status/cw-temperature-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/cw-temperature-symbolic.svg</file>
-    <file alias="icons/scalable/status/cw-processor-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/cw-processor-symbolic.svg</file>
-    <file alias="icons/scalable/status/cw-graphics-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/cw-graphics-symbolic.svg</file>
-    <file alias="icons/scalable/status/cw-pressure-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/cw-pressure-symbolic.svg</file>
+    <file alias="icons/scalable/apps/io.github.amirmwhdi.TuxVitals.svg">icons/io.github.amirmwhdi.TuxVitals.svg</file>
+    <file alias="icons/scalable/status/tv-temperature-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/tv-temperature-symbolic.svg</file>
+    <file alias="icons/scalable/status/tv-processor-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/tv-processor-symbolic.svg</file>
+    <file alias="icons/scalable/status/tv-graphics-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/tv-graphics-symbolic.svg</file>
+    <file alias="icons/scalable/status/tv-pressure-symbolic.svg" preprocess="xml-stripblanks">icons/symbolic/tv-pressure-symbolic.svg</file>
     <!-- Loaded automatically by AdwApplication from <app-id path>/style.css -->
     <file>style.css</file>
   </gresource>

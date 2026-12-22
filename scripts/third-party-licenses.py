@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The licenses of the Rust crates compiled into Corewatch, as one text file.
+"""The licenses of the Rust crates compiled into TuxVitals, as one text file.
 
-Corewatch links them into its programs, and their licenses (MIT, Apache-2.0
+TuxVitals links them into its programs, and their licenses (MIT, Apache-2.0
 and the like) ask that their text goes along. Reads the crates from Cargo's
 own sources, so it needs no network once they are fetched.
 
@@ -61,7 +61,7 @@ def main():
     # Many crates share a text word for word: each is printed once.
     users = {}
     lines = [
-        "Corewatch is licensed under the GPL, version 3 or later.",
+        "TuxVitals is licensed under the GPL, version 3 or later.",
         "Its programs contain these Rust crates, under their own licenses:",
         "",
     ]

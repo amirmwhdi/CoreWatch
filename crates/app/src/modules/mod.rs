@@ -1,4 +1,4 @@
-//! Modules: one collector (data, in `corewatch-core`) plus one page (UI, here).
+//! Modules: one collector (data, in `tuxvitals-core`) plus one page (UI, here).
 //!
 //! To add a resource, create `modules/<name>.rs` with a page and a `MODULE`
 //! constant, then add it to [`all`]. Nothing else in the app changes.
@@ -30,7 +30,7 @@ macro_rules! page_template {
                     type ParentType = adw::Bin;
 
                     fn class_init(klass: &mut Self::Class) {
-                        // The layout may name Corewatch's own widgets.
+                        // The layout may name TuxVitals's own widgets.
                         $(<$ty>::ensure_type();)+
                         klass.bind_template();
                     }
@@ -73,14 +73,14 @@ pub mod process_details;
 pub mod processes;
 pub mod sensors;
 
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 /// The UI half of a module. Lives on the GTK main thread.
 ///
 /// Rules every page follows:
 /// - read only your own field of [`Snapshot`];
 /// - keep all widgets inside the page; share drawing through `crate::widgets`;
-/// - format numbers here, never in `corewatch-core`.
+/// - format numbers here, never in `tuxvitals-core`.
 ///
 /// Two pages break the first rule: the overview shows a little of every
 /// field, next to its own (uptime and load), and the process list takes the
@@ -90,7 +90,7 @@ pub trait ResourcePage {
     fn id(&self) -> &'static str;
 
     /// Name shown in the sidebar and the header bar. May change while
-    /// Corewatch runs ("Graphics" is a card's name once there are two).
+    /// TuxVitals runs ("Graphics" is a card's name once there are two).
     fn title(&self) -> String;
 
     fn icon_name(&self) -> &'static str;

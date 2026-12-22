@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $CwPreferencesDialog: Adw.PreferencesDialog {
+template $TvPreferencesDialog: Adw.PreferencesDialog {
   title: "Preferences";
 
   Adw.PreferencesPage {
@@ -30,7 +30,7 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
       // Filled in preferences.rs: "Last Opened Page", then every page.
       Adw.ComboRow start_row {
         title: "Open On";
-        subtitle: "The page shown when Corewatch starts";
+        subtitle: "The page shown when TuxVitals starts";
       }
     }
 
@@ -71,7 +71,7 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
     // Filled in admin.rs from the state of the system service.
     Adw.PreferencesGroup {
       title: "Administrator Access";
-      description: "Other users' processes and the processor's power can only be read with administrator rights. A small system service reads them for Corewatch: it is turned on once, with an administrator's password, and starts with the computer from then on. It only reads, and answers only administrators.";
+      description: "Other users' processes and the processor's power can only be read with administrator rights. A small system service reads them for TuxVitals: it is turned on once, with an administrator's password, and starts with the computer from then on. It only reads, and answers only administrators.";
 
       Adw.ActionRow admin_row {
         title: "System Service";
@@ -166,7 +166,7 @@ template $CwPreferencesDialog: Adw.PreferencesDialog {
 
       Adw.SwitchRow background_row {
         title: "Keep Watching in the Background";
-        subtitle: "Closing the window leaves Corewatch running to send alerts";
+        subtitle: "Closing the window leaves TuxVitals running to send alerts";
         sensitive: bind alerts_row.active;
       }
 

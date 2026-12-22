@@ -508,7 +508,7 @@ impl ProcessSignal {
 /// [`io::ErrorKind::NotFound`]. Fails with [`io::ErrorKind::PermissionDenied`]
 /// for processes of other users.
 ///
-/// Corewatch itself and PID 1 are refused ([`io::ErrorKind::InvalidInput`]):
+/// TuxVitals itself and PID 1 are refused ([`io::ErrorKind::InvalidInput`]):
 /// run as root, a slip would take the whole system down.
 pub fn send_signal(
     source: ProcessSource,
@@ -516,7 +516,7 @@ pub fn send_signal(
     start_ticks: u64,
     signal: ProcessSignal,
 ) -> io::Result<()> {
-    // Inside Flatpak the pids are the host's: Corewatch's own there is not
+    // Inside Flatpak the pids are the host's: TuxVitals's own there is not
     // known here, and the page keeps its row from being ended.
     let own = source == ProcessSource::Direct && pid == std::process::id();
     if pid <= 1 || own {
@@ -671,14 +671,14 @@ mod tests {
 
     /// Not a test on its own: the child process of
     /// `a_lower_priority_reaches_every_thread`, which runs this test binary
-    /// again with `COREWATCH_THREADS_CHILD` set. It starts a second thread
+    /// again with `TUXVITALS_THREADS_CHILD` set. It starts a second thread
     /// and waits, so the parent has a process with several threads to
     /// change; the niceness of the test process itself is never touched (a
     /// test started later would inherit it).
     #[test]
     #[ignore]
     fn threads_child() {
-        if std::env::var_os("COREWATCH_THREADS_CHILD").is_none() {
+        if std::env::var_os("TUXVITALS_THREADS_CHILD").is_none() {
             return;
         }
         let worker = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(30)));
@@ -693,7 +693,7 @@ mod tests {
                 "process::source::tests::threads_child",
                 "--ignored",
             ])
-            .env("COREWATCH_THREADS_CHILD", "1")
+            .env("TUXVITALS_THREADS_CHILD", "1")
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn corewatch_and_pid_1_are_never_signaled() {
+    fn tuxvitals_and_pid_1_are_never_signaled() {
         for pid in [0, 1, std::process::id()] {
             let err = send_signal(ProcessSource::Direct, pid, 0, ProcessSignal::End).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
@@ -755,7 +755,7 @@ mod tests {
     #[test]
     fn a_name_cut_inside_a_letter_does_not_stop_the_scan() {
         // Eight Persian letters are 16 bytes: the kernel keeps 15.
-        let dir = std::env::temp_dir().join(format!("corewatch-name-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuxvitals-name-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("نمایشگرها");
         std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();

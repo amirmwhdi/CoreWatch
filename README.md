@@ -1,8 +1,11 @@
-<p align="center">
-  <img src="data/icons/io.github.amirmwhdi.Corewatch.svg" alt="Corewatch logo" width="128" height="128">
-</p>
-
-<h1 align="center">Corewatch: Linux System and GPU Monitor for GNOME</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/logo/tuxvitals-logo-dark.svg">
+    <img src="data/logo/tuxvitals-logo-light.svg" alt="TuxVitals" width="452" height="128">
+  </picture>
+  <br>
+  TuxVitals: Linux System and GPU Monitor for GNOME
+</h1>
 
 <p align="center">
   <strong>Everything your Linux system is doing, in one place.</strong><br>
@@ -10,8 +13,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/amirmwhdi/CoreWatch/actions/workflows/ci.yml"><img src="https://github.com/amirmwhdi/CoreWatch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/amirmwhdi/CoreWatch/releases"><img src="https://img.shields.io/github/v/release/amirmwhdi/CoreWatch?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/amirmwhdi/TuxVitals/actions/workflows/ci.yml"><img src="https://github.com/amirmwhdi/TuxVitals/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/amirmwhdi/TuxVitals/releases"><img src="https://img.shields.io/github/v/release/amirmwhdi/TuxVitals?include_prereleases&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux-informational" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/GTK-4.14%2B-4a86cf" alt="GTK 4.14 or newer">
@@ -27,13 +30,13 @@
 </p>
 
 <p align="center">
-  <img src="data/screenshots/light/overview.png" alt="Corewatch, a Linux system monitor: Overview page in the light style" width="49%">
-  <img src="data/screenshots/dark/overview.png" alt="Corewatch, a Linux system monitor: Overview page in the dark style" width="49%">
+  <img src="data/screenshots/light/overview.png" alt="TuxVitals, a Linux system monitor: Overview page in the light style" width="49%">
+  <img src="data/screenshots/dark/overview.png" alt="TuxVitals, a Linux system monitor: Overview page in the dark style" width="49%">
 </p>
 
 ---
 
-Corewatch is a system monitor and task manager for Linux. It shows what your
+TuxVitals is a system monitor and task manager for Linux. It shows what your
 computer is doing right now: how busy the processor (CPU) and graphics card
 (GPU: NVIDIA, AMD or Intel) are, how much memory is in use, which drives and
 network connections are working, how warm everything is, and which apps are
@@ -46,9 +49,9 @@ large monitor, and runs as a normal user, without a password. Only a few extra
 readings, such as the processor's power, need the optional
 [administrator access](#administrator-access).
 
-> **Status: 0.7, preview.** Corewatch is young and changing quickly. Bug
+> **Status: 0.7, preview.** TuxVitals is young and changing quickly. Bug
 > reports and ideas are very welcome in
-> [Issues](https://github.com/amirmwhdi/CoreWatch/issues).
+> [Issues](https://github.com/amirmwhdi/TuxVitals/issues).
 
 ## A quick tour
 
@@ -61,7 +64,7 @@ you can watch the processor while you look at your disks.
 ### Processes
 
 <p align="center">
-  <img src="data/screenshots/light/processes.png" alt="Corewatch Processes page: Linux processes with CPU, memory and network use" width="80%">
+  <img src="data/screenshots/light/processes.png" alt="TuxVitals Processes page: Linux processes with CPU, memory and network use" width="80%">
 </p>
 
 Every running process with its app icon, CPU and memory use, and how fast it
@@ -72,7 +75,7 @@ listen) right from the list.
 ### Processor
 
 <p align="center">
-  <img src="data/screenshots/dark/processor.png" alt="Corewatch Processor page: total and per-core CPU usage, frequency and sensors" width="80%">
+  <img src="data/screenshots/dark/processor.png" alt="TuxVitals Processor page: total and per-core CPU usage, frequency and sensors" width="80%">
 </p>
 
 Total usage over the last minute, a small graph for each logical core, the
@@ -83,7 +86,7 @@ and its temperature sensors and fan.
 ### Graphics
 
 <p align="center">
-  <img src="data/screenshots/light/graphics.png" alt="Corewatch Graphics page: GPU load, clocks, video memory, temperature and power on Linux" width="80%">
+  <img src="data/screenshots/light/graphics.png" alt="TuxVitals Graphics page: GPU load, clocks, video memory, temperature and power on Linux" width="80%">
 </p>
 
 A page for each graphics card, named the way you know it ("AMD Radeon
@@ -97,7 +100,7 @@ it, and its driver, VBIOS and board. See
 ### Disks
 
 <p align="center">
-  <img src="data/screenshots/dark/disks.png" alt="Corewatch Disks page: activity, speed and temperature of each drive" width="80%">
+  <img src="data/screenshots/dark/disks.png" alt="TuxVitals Disks page: activity, speed and temperature of each drive" width="80%">
 </p>
 
 How busy each drive is, its read and write speed, its temperature, and how
@@ -106,7 +109,7 @@ full each mounted filesystem is.
 ### Network
 
 <p align="center">
-  <img src="data/screenshots/light/network.png" alt="Corewatch Network page: download and upload speed of each network interface" width="80%">
+  <img src="data/screenshots/light/network.png" alt="TuxVitals Network page: download and upload speed of each network interface" width="80%">
 </p>
 
 Download and upload speed of every connection, with its addresses, link speed
@@ -118,7 +121,7 @@ and Wi-Fi signal strength.
 - **Processes:** a sortable table with app icons, CPU, memory, graphics
   card usage, download and upload speed, user and process ID; search by
   name, user or ID, "only my processes", End Process and Force Stop.
-  Corewatch warns before it ends something your desktop depends on, and
+  TuxVitals warns before it ends something your desktop depends on, and
   offers Force Stop when a process does not end.
   **Group by App** puts every process of an app (its helpers and web
   content too) under the app's name and icon, with their total use, and
@@ -160,7 +163,7 @@ and Wi-Fi signal strength.
   power draw and charge cycles, on laptops.
 - **Alerts:** a notification when the processor or graphics card runs
   hot, memory or a drive is almost full, or an app keeps a core busy
-  for five minutes; the limits are set in Preferences. Corewatch can keep
+  for five minutes; the limits are set in Preferences. TuxVitals can keep
   watching in the background after its window closes, and from the login
   on. It then reads every 5 seconds only.
 - **Smooth graphs** that scroll continuously, like GNOME System Monitor. You
@@ -195,7 +198,7 @@ and Wi-Fi signal strength.
 
 ### Graphics cards
 
-| Card | What Corewatch shows |
+| Card | What TuxVitals shows |
 | --- | --- |
 | AMD (amdgpu) | Load, memory controller, video and shared memory, clocks, edge, junction and memory temperatures with limits, power and its limit range, fan speed and duty, voltage, PCIe link, VBIOS |
 | NVIDIA, proprietary driver | Load, video encoder and decoder, video memory, clocks, temperature with limits, power, energy, every fan, PCIe link and traffic, why it slows down, performance state, VBIOS, MIG instances, every user's processes; read through NVML (`libnvidia-ml.so.1`, which comes with the driver) |
@@ -212,7 +215,7 @@ management controller) are listed on the overview, without a page.
 
 ### Good to know
 
-- Corewatch is in English, whatever the language of the system.
+- TuxVitals is in English, whatever the language of the system.
 - Graphics card usage per process comes from the driver: amdgpu, Intel
   (i915, xe) and other drivers that report it in `/proc/<pid>/fdinfo`, and
   the proprietary NVIDIA driver through NVML. Like the network speeds, it
@@ -242,13 +245,13 @@ management controller) are listed on the overview, without a page.
   reliability attributes (reallocated, pending and uncorrectable sectors,
   spin-up retries) above their thresholds.
 
-## Corewatch and other Linux system monitors
+## TuxVitals and other Linux system monitors
 
 If you are looking for an alternative to GNOME System Monitor, Mission Center
 or Resources, here is what each is good at. They overlap a lot, so try more
 than one:
 
-- **Corewatch** shows download and upload speed per process without extra
+- **TuxVitals** shows download and upload speed per process without extra
   setup (TCP only, see [Good to know](#good-to-know)), the SMART health of
   your drives, pressure stall information, and alerts when something runs
   hot or full. It is young, still a preview, and in English only.
@@ -259,9 +262,9 @@ than one:
 
 ## Install
 
-Every [release](https://github.com/amirmwhdi/CoreWatch/releases) has packages
+Every [release](https://github.com/amirmwhdi/TuxVitals/releases) has packages
 for x86_64 and aarch64 (the Arch package is x86_64 only). Each file is
-named `corewatch-<version>-<architecture>.<format>`, so the release lists
+named `tuxvitals-<version>-<architecture>.<format>`, so the release lists
 each architecture's packages together: `x86_64` for ordinary PCs and
 laptops, `aarch64` for ARM machines. In 0.7.0 and older releases all but the
 Flatpak have `linux-` before the architecture, and the `.deb` files say
@@ -279,10 +282,10 @@ Download the one file for your system, then run its line in the folder you
 saved it to:
 
 ```sh
-flatpak install --user ./corewatch-*.flatpak
-sudo apt install ./corewatch-*.deb
-sudo dnf install ./corewatch-*.rpm
-sudo pacman -U ./corewatch-*.pkg.tar.zst   # or the .pacman file
+flatpak install --user ./tuxvitals-*.flatpak
+sudo apt install ./tuxvitals-*.deb
+sudo dnf install ./tuxvitals-*.rpm
+sudo pacman -U ./tuxvitals-*.pkg.tar.zst   # or the .pacman file
 ```
 
 Releases contain only installable packages: the program, its desktop entry,
@@ -291,9 +294,17 @@ icon and metainfo. Recipes for distribution repositories are in
 tarball GitHub serves, and the Debian package builds offline from a tarball
 with vendored crates (`scripts/vendored-tarball.sh`).
 
+### Coming from Corewatch
+
+TuxVitals was called Corewatch up to version 0.7. The `.deb`, `.rpm` and Arch
+packages replace the old one, and your settings are taken over at the first
+start. If you had Administrator Access on, turn it on again in Preferences:
+the system service has a new name too. The Flatpak and the AppImage are
+separate programs under the new name; remove the old one yourself.
+
 ## Build from source
 
-Corewatch needs GTK 4.14 or newer, libadwaita 1.5 or newer, and Rust 1.92
+TuxVitals needs GTK 4.14 or newer, libadwaita 1.5 or newer, and Rust 1.92
 or newer (the GTK bindings need it; Debian 13's and Ubuntu 24.04's own
 `rustc` are older, so Rust comes from rustup). On libadwaita 1.5 the graphs
 use the theme's accent color; 1.6 and newer follow the accent the user
@@ -309,7 +320,7 @@ picks.
 Run it straight from the source tree:
 
 ```sh
-cargo run -p corewatch --release
+cargo run -p tuxvitals --release
 ```
 
 To install it with its desktop entry, icon and AppStream metadata, use Meson
@@ -330,25 +341,25 @@ runs as.
 Useful while developing:
 
 ```sh
-cargo run -p corewatch -- --verbose                   # detailed logs in the terminal
-cargo run -p corewatch -- --background                # start without a window, to watch only
-COREWATCH_LOG=corewatch_core=debug cargo run -p corewatch   # custom log filter
-cargo run -p corewatch-core --example print           # CPU and memory in the terminal, no GUI
-COREWATCH_SYSROOT=crates/core/tests/fixtures/basic \
-    cargo run -p corewatch                            # read a fake /proc and /sys
+cargo run -p tuxvitals -- --verbose                   # detailed logs in the terminal
+cargo run -p tuxvitals -- --background                # start without a window, to watch only
+TUXVITALS_LOG=tuxvitals_core=debug cargo run -p tuxvitals   # custom log filter
+cargo run -p tuxvitals-core --example print           # CPU and memory in the terminal, no GUI
+TUXVITALS_SYSROOT=crates/core/tests/fixtures/basic \
+    cargo run -p tuxvitals                            # read a fake /proc and /sys
 cargo test --workspace                                # the tests (see tests/README.md)
 ```
 
 ## Privacy and permissions
 
-Corewatch reads `/proc` and `/sys` and nothing leaves your computer. It never
+TuxVitals reads `/proc` and `/sys` and nothing leaves your computer. It never
 connects to the internet, and it needs no root password.
 
 ### Administrator access
 
 Linux shows a user only their own processes' open files, and since 5.10 only
 root may read the processor's energy counters (RAPL). Without root, then,
-Corewatch cannot show:
+TuxVitals cannot show:
 
 - the graphics card use and graphics memory of other users' processes
   (the proprietary NVIDIA driver is the exception: NVML reports everyone's);
@@ -357,14 +368,14 @@ Corewatch cannot show:
 - the processor's power, and the power of Intel integrated graphics.
 
 The `.deb`, `.rpm` and Arch packages come with a small system service,
-`corewatch-daemon`, that reads these for Corewatch, the way LACT's service
+`tuxvitals-daemon`, that reads these for TuxVitals, the way LACT's service
 does for it. It is installed turned off. **Preferences > Administrator
 Access > Turn On** runs `pkexec systemctl enable --now
-corewatch-daemon.service`: polkit asks for an administrator's password once,
-and from then on the service starts with the computer and Corewatch uses it
+tuxvitals-daemon.service`: polkit asks for an administrator's password once,
+and from then on the service starts with the computer and TuxVitals uses it
 without asking again. **Turn Off** disables it the same way.
 
-The service does not run as root: it runs as its own `corewatch` user
+The service does not run as root: it runs as its own `tuxvitals` user
 (created by the package through `sysusers.d`) with only the two
 capabilities it reads with (`CAP_SYS_PTRACE` to read other users'
 `/proc/<pid>`, `CAP_DAC_READ_SEARCH` for root-only files such as the energy
@@ -380,12 +391,12 @@ root and members of the `wheel`, `sudo` or `admin` group, checked from the
 connection's credentials, which the kernel provides, and checked again every
 minute while a connection stays open. Any program running as such a user can
 ask it too. It logs who connected to the journal
-(`journalctl -u corewatch-daemon`). Packages restart it when they upgrade
+(`journalctl -u tuxvitals-daemon`). Packages restart it when they upgrade
 it; if a different version still runs, Preferences offers to restart it. The protocol is
 described in `crates/core/src/helper/mod.rs`.
 
 The Flatpak and the AppImage cannot install a system service, so there the
-option is shown turned off with the reason. Running Corewatch itself as root
+option is shown turned off with the reason. Running TuxVitals itself as root
 also shows everything, but is not recommended for a desktop app.
 
 The Flatpak asks for a few extra permissions, each one explained in
@@ -396,7 +407,7 @@ are broader than a monitor would like, and are worth knowing about:
 
 - **Network access** (`--share=network`) is only there so the sandbox sees
   your computer's network interfaces instead of an empty one of its own.
-  Corewatch opens no internet connection.
+  TuxVitals opens no internet connection.
 - **Running commands outside the sandbox** (`--talk-name=org.freedesktop.Flatpak`)
   lets the Processes page see every process and act on the one you choose.
   What it runs on the host is fixed in the code: small shell scripts that
@@ -409,55 +420,55 @@ the Flatpak:
 
 ```sh
 flatpak override --user --unshare=network --no-talk-name=org.freedesktop.Flatpak \
-    io.github.amirmwhdi.Corewatch
+    io.github.amirmwhdi.TuxVitals
 ```
 
 The Network page then shows only the sandbox's own loopback, and the
 Processes page says its data is unavailable; every other page works as
-before. `flatpak override --user --reset io.github.amirmwhdi.Corewatch`
+before. `flatpak override --user --reset io.github.amirmwhdi.TuxVitals`
 gives the permissions back.
 
 ## Logs and bug reports
 
-Corewatch writes a log file to `~/.local/state/corewatch/logs/` (one file per
+TuxVitals writes a log file to `~/.local/state/tuxvitals/logs/` (one file per
 day, up to 50 MB, the last 7 kept). Inside Flatpak the folder is under
-`~/.var/app/io.github.amirmwhdi.Corewatch/`. The terminal only shows warnings
+`~/.var/app/io.github.amirmwhdi.TuxVitals/`. The terminal only shows warnings
 unless you pass `--verbose`.
 
 When reporting a bug, attach today's log file. Its first lines say which
-versions of Corewatch, GTK, libadwaita, the kernel and the distribution were
+versions of TuxVitals, GTK, libadwaita, the kernel and the distribution were
 running, and which modules were enabled or disabled and why. Logs never leave
 your computer unless you attach them yourself.
 
-To see whether Corewatch reads your machine right, compare every value it
+To see whether TuxVitals reads your machine right, compare every value it
 shows with what the system's own tools report (`lscpu`, `getconf`, `free`, `df`,
 `lsblk`, `sensors`, `ip`, `iw`, `ethtool`, `upower`, `nvidia-smi`,
 `smartctl`, `dmidecode`, `ps`):
 
 ```sh
-corewatch --check-readings
-sudo corewatch --check-readings   # power, installed memory, SATA drive temperatures
+tuxvitals --check-readings
+sudo tuxvitals --check-readings   # power, installed memory, SATA drive temperatures
 ```
 
 Each value is marked `ok`, `~` (a value that moves, read a moment apart),
-`DIFF` (wrong), `MISS` (a tool reports it and Corewatch does not) or `-`
+`DIFF` (wrong), `MISS` (a tool reports it and TuxVitals does not) or `-`
 (no tool to compare with, and why). Install `lm-sensors` for the sensors.
 
 When a value is wrong or missing on your hardware, also attach a copy of the
-system files Corewatch reads:
+system files TuxVitals reads:
 
 ```sh
-corewatch --dump-hardware
+tuxvitals --dump-hardware
 ```
 
-It saves `~/corewatch-hardware-<date>.tar.gz`, which lets the bug be
+It saves `~/tuxvitals-hardware-<date>.tar.gz`, which lets the bug be
 reproduced and turned into a test ([tests/HARDWARE.md](tests/HARDWARE.md)).
 Processes are left out, and serial numbers, network addresses, UUIDs and the
 names of people, computers and folders are replaced. Issues are public, so
 look through it before you attach it.
 
 > [!WARNING]
-> Do not share a copy made by Corewatch 0.7.0 or older: it holds serial
+> Do not share a copy made by version 0.7.0 or older (Corewatch): it holds serial
 > numbers, your Wi-Fi card's address and your user name.
 
 ## Contributing
@@ -500,7 +511,7 @@ Release → Run workflow) to build the packages without publishing them.
 
 ## License
 
-Corewatch is free software, released under the GNU General Public License,
+TuxVitals is free software, released under the GNU General Public License,
 version 3 or any later version. See [LICENSE](LICENSE).
 
 Copyright © 2026 Amirmahdi ([@amirmwhdi](https://github.com/amirmwhdi))

@@ -1,6 +1,6 @@
 [package]
-name = "corewatch-core"
-description = "Data collection for Corewatch: reads /proc and /sys, no GTK"
+name = "tuxvitals-core"
+description = "Data collection for TuxVitals: reads /proc and /sys, no GTK"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

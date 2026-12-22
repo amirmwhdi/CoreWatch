@@ -10,12 +10,12 @@ use crate::widgets::rows::{plain_bar, set_bar};
 use crate::widgets::{set_subtitle, text_row, BatteryChart, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::battery::{BatteryCollector, BatteryState};
-use corewatch_core::sensors::Home;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use tuxvitals_core::battery::{BatteryCollector, BatteryState};
+use tuxvitals_core::sensors::Home;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(BatteryCollector::new(root)?))
@@ -245,9 +245,9 @@ fn session_row(text: &SessionText) -> adw::ActionRow {
         .label("●")
         .accessible_role(gtk::AccessibleRole::Presentation)
         .css_classes([match text.power {
-            Power::Charging => "cw-key-charging",
-            Power::OnBattery => "cw-key-battery",
-            Power::PluggedIn => "cw-key-plugged",
+            Power::Charging => "tv-key-charging",
+            Power::OnBattery => "tv-key-battery",
+            Power::PluggedIn => "tv-key-plugged",
         }])
         .build();
     row.add_prefix(&key);
@@ -465,8 +465,8 @@ pub fn state_label(state: BatteryState) -> String {
     }
 }
 
-// The `CwBatteryPage` template from `data/ui/stable/battery-page.blp`.
-page_template!(BatteryView, "CwBatteryPage", "/io/github/amirmwhdi/Corewatch/ui/battery-page.ui", {
+// The `TvBatteryPage` template from `data/ui/stable/battery-page.blp`.
+page_template!(BatteryView, "TvBatteryPage", "/io/github/amirmwhdi/TuxVitals/ui/battery-page.ui", {
     history_group: adw::PreferencesGroup,
     sensors_group: adw::PreferencesGroup,
     chart: crate::widgets::BatteryChart,

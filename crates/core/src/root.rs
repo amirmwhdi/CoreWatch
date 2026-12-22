@@ -8,8 +8,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Name of the environment variable that points Corewatch at a fake root.
-pub const SYSROOT_ENV: &str = "COREWATCH_SYSROOT";
+/// Name of the environment variable that points TuxVitals at a fake root.
+pub const SYSROOT_ENV: &str = "TUXVITALS_SYSROOT";
 
 /// Whether this program runs inside a Flatpak sandbox.
 pub fn in_flatpak() -> bool {

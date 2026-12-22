@@ -32,7 +32,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for BatteryChart {
-        const NAME: &'static str = "CwBatteryChart";
+        const NAME: &'static str = "TvBatteryChart";
         type Type = super::BatteryChart;
         type ParentType = gtk::Widget;
 

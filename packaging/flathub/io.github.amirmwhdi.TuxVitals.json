@@ -1,12 +1,12 @@
 {
-  "id": "io.github.amirmwhdi.Corewatch",
+  "id": "io.github.amirmwhdi.TuxVitals",
   "runtime": "org.gnome.Platform",
   "runtime-version": "49",
   "sdk": "org.gnome.Sdk",
   "sdk-extensions": [
     "org.freedesktop.Sdk.Extension.rust-stable"
   ],
-  "command": "corewatch",
+  "command": "tuxvitals",
   "finish-args": [
     "--share=ipc",
     "--socket=fallback-x11",
@@ -25,7 +25,7 @@
   "build-options": {
     "append-path": "/usr/lib/sdk/rust-stable/bin",
     "env": {
-      "CARGO_HOME": "/run/build/corewatch/cargo",
+      "CARGO_HOME": "/run/build/tuxvitals/cargo",
       "CARGO_NET_OFFLINE": "true"
     }
   },
@@ -52,13 +52,13 @@
       ]
     },
     {
-      "name": "corewatch",
+      "name": "tuxvitals",
       "buildsystem": "meson",
       "config-opts": ["-Ddaemon=false"],
       "sources": [
         {
           "type": "git",
-          "url": "https://github.com/amirmwhdi/CoreWatch.git",
+          "url": "https://github.com/amirmwhdi/TuxVitals.git",
           "tag": "v0.7.0",
           "commit": "b63fb9761638ce1ae57b9906a521abdb410b684c"
         },

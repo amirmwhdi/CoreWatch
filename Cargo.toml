@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["crates/core", "crates/app", "crates/daemon"]
 # Plain `cargo run` and `cargo build` mean the app; the system service is
-# built with `-p corewatch-daemon` or `--workspace` (Meson and CI name it).
+# built with `-p tuxvitals-daemon` or `--workspace` (Meson and CI name it).
 default-members = ["crates/core", "crates/app"]
 
 [workspace.package]
@@ -14,10 +14,10 @@ rust-version = "1.92"
 publish = false
 license = "GPL-3.0-or-later"
 authors = ["Amirmahdi <https://github.com/amirmwhdi>"]
-repository = "https://github.com/amirmwhdi/corewatch"
+repository = "https://github.com/amirmwhdi/tuxvitals"
 
 [workspace.dependencies]
-corewatch-core = { path = "crates/core" }
+tuxvitals-core = { path = "crates/core" }
 # The version features (v4_14, v1_5) set the floor: Ubuntu 24.04 LTS ships these.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }

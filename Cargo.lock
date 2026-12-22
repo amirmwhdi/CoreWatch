@@ -84,40 +84,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "corewatch"
-version = "0.7.0"
-dependencies = [
- "async-channel",
- "corewatch-core",
- "gio",
- "glib-build-tools",
- "gtk4",
- "libadwaita",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "corewatch-core"
-version = "0.7.0"
-dependencies = [
- "async-channel",
- "libc",
- "rustix",
- "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "corewatch-daemon"
-version = "0.7.0"
-dependencies = [
- "corewatch-core",
- "libc",
-]
-
-[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1029,6 +995,40 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "tuxvitals"
+version = "0.7.0"
+dependencies = [
+ "async-channel",
+ "gio",
+ "glib-build-tools",
+ "gtk4",
+ "libadwaita",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "tuxvitals-core",
+]
+
+[[package]]
+name = "tuxvitals-core"
+version = "0.7.0"
+dependencies = [
+ "async-channel",
+ "libc",
+ "rustix",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "tuxvitals-daemon"
+version = "0.7.0"
+dependencies = [
+ "libc",
+ "tuxvitals-core",
 ]
 
 [[package]]

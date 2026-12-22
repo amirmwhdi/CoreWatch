@@ -4,7 +4,7 @@
 mod common;
 
 use common::Tree;
-use corewatch_core::{Collector, Snapshot, SysRoot};
+use tuxvitals_core::{Collector, Snapshot, SysRoot};
 
 /// Every value a dump must not hold, planted where real machines have it.
 /// The words are made up, so finding one means it came from here.
@@ -136,7 +136,7 @@ fn a_hardware_dump_holds_nothing_that_identifies_the_machine() {
 
     let out = Tree::new("dump-canaries-out");
     let copy = out.root().sys_path("").parent().unwrap().join("copy");
-    corewatch_core::dump::dump(&t.root(), &copy).unwrap();
+    tuxvitals_core::dump::dump(&t.root(), &copy).unwrap();
 
     let mut left = Vec::new();
     let mut seen = Vec::new();
@@ -150,7 +150,7 @@ fn a_hardware_dump_holds_nothing_that_identifies_the_machine() {
     assert!(has("BAT0/uevent"));
     assert!(has("new_attribute"));
     let root = SysRoot::at(&copy);
-    let entries = corewatch_core::disk::parse_mountinfo(
+    let entries = tuxvitals_core::disk::parse_mountinfo(
         std::fs::read_to_string(root.proc_path("self/mountinfo")).unwrap(),
     )
     .unwrap();
@@ -161,7 +161,7 @@ fn a_hardware_dump_holds_nothing_that_identifies_the_machine() {
     assert_eq!(points[..2], ["/", "/home"]);
     assert!(points[2].starts_with("/run/media/name"), "{points:?}");
     assert!(entries[2].read_only);
-    let mut net = corewatch_core::network::NetworkCollector::new(&root).unwrap();
+    let mut net = tuxvitals_core::network::NetworkCollector::new(&root).unwrap();
     let mut snap = Snapshot::new();
     net.collect(&root, &mut snap).unwrap();
     // The USB adapter and the tunnel, under names made for the dump.
@@ -201,20 +201,20 @@ fn a_dump_is_put_together_where_nobody_else_can_look() {
     use std::os::unix::fs::PermissionsExt;
     let t = Tree::new("dump-private");
     let parent = t.root().sys_path("");
-    let a = corewatch_core::dump::private_dir(&parent).unwrap();
-    let b = corewatch_core::dump::private_dir(&parent).unwrap();
+    let a = tuxvitals_core::dump::private_dir(&parent).unwrap();
+    let b = tuxvitals_core::dump::private_dir(&parent).unwrap();
     assert_ne!(a, b);
     let mode = std::fs::metadata(&a).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     // A folder that cannot be made is an error, not a fallback.
-    assert!(corewatch_core::dump::private_dir(&parent.join("nowhere")).is_err());
+    assert!(tuxvitals_core::dump::private_dir(&parent.join("nowhere")).is_err());
 }
 
 mod filesystems {
     use super::*;
-    use corewatch_core::disk::{DiskCollector, Space, SpaceProbe};
     use std::path::Path;
     use std::time::{Duration, Instant};
+    use tuxvitals_core::disk::{DiskCollector, Space, SpaceProbe};
 
     const GB: u64 = 1_000_000_000;
 
@@ -331,7 +331,7 @@ mod filesystems {
 
 mod sensors {
     use super::*;
-    use corewatch_core::sensors::{MeasureKind, SensorCollector, SensorSample};
+    use tuxvitals_core::sensors::{MeasureKind, SensorCollector, SensorSample};
 
     fn read(c: &mut SensorCollector, root: &SysRoot) -> SensorSample {
         let mut snap = Snapshot::new();
@@ -474,11 +474,11 @@ mod sensors {
 
 mod graphics {
     use super::*;
-    use corewatch_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
-    use corewatch_core::gpu::{GpuCollector, GpuDevice, Missing, Reading};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+    use tuxvitals_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
+    use tuxvitals_core::gpu::{GpuCollector, GpuDevice, Missing, Reading};
 
     struct NoNvml;
     impl NvmlLibrary for NoNvml {
@@ -606,7 +606,7 @@ mod graphics {
 
 mod network {
     use super::*;
-    use corewatch_core::network::{InterfaceKind, NetInterface, NetworkCollector, ADDR_EVERY};
+    use tuxvitals_core::network::{InterfaceKind, NetInterface, NetworkCollector, ADDR_EVERY};
 
     /// A computer that runs virtual machines: its card and a second one in
     /// a bridge, a VLAN on top, two guests, Docker, and a VPN.
@@ -701,9 +701,9 @@ mod network {
 
 mod processor_and_memory {
     use super::*;
-    use corewatch_core::battery::BatteryCollector;
-    use corewatch_core::cpu::{CoreKind, CpuCollector};
-    use corewatch_core::memory::{dmi, MemoryCollector};
+    use tuxvitals_core::battery::BatteryCollector;
+    use tuxvitals_core::cpu::{CoreKind, CpuCollector};
+    use tuxvitals_core::memory::{dmi, MemoryCollector};
 
     #[test]
     fn cores_switched_on_later_are_counted_and_sorted() {

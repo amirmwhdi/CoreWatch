@@ -121,7 +121,7 @@ impl SpaceWorker {
         let (done, results) = mpsc::channel();
         let probe = Arc::clone(&self.probe);
         std::thread::Builder::new()
-            .name("corewatch-space".into())
+            .name("tuxvitals-space".into())
             .spawn(move || {
                 // Ends when `requests` or `results` is dropped.
                 for entry in todo.into_iter().flatten() {

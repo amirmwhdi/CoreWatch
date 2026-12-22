@@ -1,5 +1,5 @@
 //! Preferences > Start at Login: an XDG autostart entry
-//! (`~/.config/autostart/<app id>.desktop`) that starts Corewatch without
+//! (`~/.config/autostart/<app id>.desktop`) that starts TuxVitals without
 //! its window, to send alerts.
 //!
 //! The file is the setting: desktops let the user turn autostart entries off
@@ -10,7 +10,7 @@ use gtk::glib;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The option the entry starts Corewatch with.
+/// The option the entry starts TuxVitals with.
 pub const BACKGROUND_FLAG: &str = "--background";
 
 /// The entry's place.
@@ -20,10 +20,10 @@ fn entry_path() -> PathBuf {
         .join(format!("{}.desktop", config::APP_ID))
 }
 
-/// Whether this Corewatch can add the entry. Inside Flatpak the folder is
+/// Whether this TuxVitals can add the entry. Inside Flatpak the folder is
 /// out of reach, and the command would name a program the host does not have.
 pub fn available() -> bool {
-    !corewatch_core::in_flatpak()
+    !tuxvitals_core::in_flatpak()
 }
 
 pub fn enabled() -> bool {
@@ -65,14 +65,14 @@ fn program() -> String {
         .map(PathBuf::from)
         .or_else(|| std::env::current_exe().ok())
         .map_or_else(
-            || String::from("corewatch"),
+            || String::from("tuxvitals"),
             |p| p.to_string_lossy().into_owned(),
         )
 }
 
 fn entry(program: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Corewatch\n\
+        "[Desktop Entry]\nType=Application\nName=TuxVitals\n\
          Comment=Watch this computer in the background and send alerts\n\
          Exec={} {BACKGROUND_FLAG}\nIcon={}\nTerminal=false\n",
         quote(program),
@@ -106,19 +106,19 @@ mod tests {
 
     #[test]
     fn the_entry_is_the_setting() {
-        let dir = std::env::temp_dir().join(format!("corewatch-autostart-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuxvitals-autostart-{}", std::process::id()));
         let path = dir.join("autostart").join("x.desktop");
         assert!(!is_on(&path));
-        write(&path, true, "/opt/My Apps/corewatch").unwrap();
+        write(&path, true, "/opt/My Apps/tuxvitals").unwrap();
         assert!(is_on(&path));
         let file = glib::KeyFile::new();
         file.load_from_file(&path, glib::KeyFileFlags::NONE)
             .unwrap();
         let exec = file.string("Desktop Entry", "Exec").unwrap();
-        assert_eq!(exec, "\"/opt/My Apps/corewatch\" --background");
+        assert_eq!(exec, "\"/opt/My Apps/tuxvitals\" --background");
         // Turned off by the desktop's own settings.
         for off in ["Hidden=true", "X-GNOME-Autostart-enabled=false"] {
-            std::fs::write(&path, format!("{}{off}\n", entry("corewatch"))).unwrap();
+            std::fs::write(&path, format!("{}{off}\n", entry("tuxvitals"))).unwrap();
             assert!(!is_on(&path), "{off}");
         }
         write(&path, false, "").unwrap();

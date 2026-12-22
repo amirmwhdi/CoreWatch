@@ -3,7 +3,7 @@ using Adw 1;
 
 // Battery page: the charge history (from UPower) and each charge and time on
 // battery, then status, remaining time, health and power.
-template $CwBatteryPage: Adw.Bin {
+template $TvBatteryPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -15,7 +15,7 @@ template $CwBatteryPage: Adw.Bin {
         spacing: 18;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
         // The history, from UPower: the charge over a span to choose,
@@ -52,10 +52,10 @@ template $CwBatteryPage: Adw.Bin {
 
             styles [
               "card",
-              "cw-chart-card",
+              "tv-chart-card",
             ]
 
-            $CwBatteryChart chart {
+            $TvBatteryChart chart {
               height-request: 200;
             }
 
@@ -71,7 +71,7 @@ template $CwBatteryPage: Adw.Bin {
                   accessible-role: presentation;
 
                   styles [
-                    "cw-key-charging",
+                    "tv-key-charging",
                   ]
                 }
 
@@ -93,7 +93,7 @@ template $CwBatteryPage: Adw.Bin {
                   accessible-role: presentation;
 
                   styles [
-                    "cw-key-battery",
+                    "tv-key-battery",
                   ]
                 }
 
@@ -115,7 +115,7 @@ template $CwBatteryPage: Adw.Bin {
                   accessible-role: presentation;
 
                   styles [
-                    "cw-key-plugged",
+                    "tv-key-plugged",
                   ]
                 }
 

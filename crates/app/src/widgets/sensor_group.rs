@@ -8,8 +8,8 @@
 use super::{sensor_names, set_label, text_row};
 use crate::format;
 use adw::prelude::*;
-use corewatch_core::sensors::{Chip, ChipKind, Home, MeasureKind, SensorSample, Temperature};
 use std::cell::RefCell;
+use tuxvitals_core::sensors::{Chip, ChipKind, Home, MeasureKind, SensorSample, Temperature};
 
 /// One row: its title and subtitle. The rows are rebuilt only when these or
 /// the units change.
@@ -411,7 +411,7 @@ pub fn rpm(value: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corewatch_core::sensors::ChipKind;
+    use tuxvitals_core::sensors::ChipKind;
 
     #[test]
     fn intel_cores_are_shown_as_one_average() {

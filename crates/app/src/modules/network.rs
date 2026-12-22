@@ -6,11 +6,11 @@ use crate::format;
 use crate::widgets::{set_label, set_subtitle, text_row, Graph, Scale, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::network::{InterfaceKind, NetInterface, NetworkCollector};
-use corewatch_core::sensors::Home;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use tuxvitals_core::network::{InterfaceKind, NetInterface, NetworkCollector};
+use tuxvitals_core::sensors::Home;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(NetworkCollector::new(root)?))
@@ -353,14 +353,14 @@ fn kind_label(kind: InterfaceKind) -> String {
 pub fn legend_dot(series: &str) -> gtk::Widget {
     gtk::Box::builder()
         .valign(gtk::Align::Center)
-        .css_classes(["cw-dot", series])
+        .css_classes(["tv-dot", series])
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build()
         .upcast()
 }
 
-// The `CwNetworkPage` template from `data/ui/stable/network-page.blp`.
-page_template!(NetworkView, "CwNetworkPage", "/io/github/amirmwhdi/Corewatch/ui/network-page.ui", {
+// The `TvNetworkPage` template from `data/ui/stable/network-page.blp`.
+page_template!(NetworkView, "TvNetworkPage", "/io/github/amirmwhdi/TuxVitals/ui/network-page.ui", {
     sensors_group: adw::PreferencesGroup,
     interfaces_box: gtk::Box,
     no_interfaces: adw::StatusPage,

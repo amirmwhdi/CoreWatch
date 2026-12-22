@@ -31,7 +31,7 @@ impl PcieMeter {
         let latest = Latest::default();
         let results = Arc::clone(&latest);
         let thread = std::thread::Builder::new()
-            .name("corewatch-pcie".into())
+            .name("tuxvitals-pcie".into())
             .spawn(move || {
                 for device in todo {
                     let traffic = measure(device);

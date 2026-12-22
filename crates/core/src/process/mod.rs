@@ -82,7 +82,7 @@ pub enum GpuAccess {
     /// Not read: the list is not shown.
     #[default]
     Paused,
-    /// Every process's: Corewatch runs as root, or reads through the
+    /// Every process's: TuxVitals runs as root, or reads through the
     /// system service (`helper`).
     All,
     /// Only the user's own processes': other users' need root.

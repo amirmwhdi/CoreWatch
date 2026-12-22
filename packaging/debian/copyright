@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: corewatch
-Source: https://github.com/amirmwhdi/CoreWatch
+Upstream-Name: tuxvitals
+Source: https://github.com/amirmwhdi/TuxVitals
 
 Files: *
 Copyright: 2026 Amirmahdi
@@ -10,7 +10,7 @@ Files: vendor/*
 Copyright: The authors of each crate, see vendor/*/Cargo.toml
 License: MIT or Apache-2.0 or other licenses listed in each crate
 Comment: The full texts are in
- /usr/share/doc/corewatch/THIRD-PARTY-LICENSES, written at build time by
+ /usr/share/doc/tuxvitals/THIRD-PARTY-LICENSES, written at build time by
  scripts/third-party-licenses.py.
 
 License: GPL-3.0-or-later

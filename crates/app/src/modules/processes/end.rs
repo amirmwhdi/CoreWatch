@@ -5,13 +5,13 @@ use super::guard::{self, Act, Verdict};
 use super::row::ProcessRow;
 use crate::{format, toast};
 use adw::prelude::*;
-use corewatch_core::process::{
-    details, parse_proc_stat, send_signal, ProcessSignal, ProcessSource,
-};
-use corewatch_core::SysRoot;
 use gtk::{gio, glib};
 use std::io;
 use std::time::Duration;
+use tuxvitals_core::process::{
+    details, parse_proc_stat, send_signal, ProcessSignal, ProcessSource,
+};
+use tuxvitals_core::SysRoot;
 
 /// How long a process gets to quit before it counts as still running.
 const GRACE: Duration = Duration::from_secs(4);
@@ -39,7 +39,7 @@ fn plan(process: &ProcessRow) -> Result<Plan, &'static str> {
     let mut refused = "It has already ended";
     for member in &members {
         match guard::check(Act::End, member) {
-            // Left out of its app: ending Corewatch halfway through would
+            // Left out of its app: ending TuxVitals halfway through would
             // leave the rest running.
             Verdict::Refuse(why) => {
                 refused = why;

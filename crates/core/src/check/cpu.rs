@@ -28,7 +28,7 @@ pub(super) fn compare(
         field("Model name"),
         "lscpu",
     );
-    // Those switched on, as Corewatch counts them.
+    // Those switched on, as TuxVitals counts them.
     let online = r
         .tool("getconf", &["_NPROCESSORS_ONLN"])
         .map(|t| number(&t));
@@ -157,7 +157,7 @@ pub(super) fn rapl_energy() -> Vec<(String, u64)> {
         .collect()
 }
 
-/// The RAPL counters over the second of Corewatch's last reading.
+/// The RAPL counters over the second of TuxVitals's last reading.
 pub(super) struct Rapl {
     pub(super) before: Vec<(String, u64)>,
     pub(super) after: Vec<(String, u64)>,

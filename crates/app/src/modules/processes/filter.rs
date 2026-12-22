@@ -6,8 +6,8 @@
 
 use super::row::ProcessRow;
 use adw::prelude::*;
-use corewatch_core::process::current_uid;
 use gtk::glib;
+use tuxvitals_core::process::current_uid;
 
 pub(super) struct Filters {
     all: gtk::EveryFilter,

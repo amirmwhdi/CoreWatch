@@ -16,7 +16,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
             return;
         }
     };
-    // What Corewatch shows, chip by chip; a driver with several chips
+    // What TuxVitals shows, chip by chip; a driver with several chips
     // (two NVMe drives) matches any of them.
     let mut matched = std::collections::HashSet::new();
     for chip in &s.chips {
@@ -120,7 +120,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
             compare(key, m.value, name, unit, margin);
         }
     }
-    // What `sensors` lists that Corewatch leaves out (on purpose: readings
+    // What `sensors` lists that TuxVitals leaves out (on purpose: readings
     // out of range, fans that never turned, chips other pages show).
     for (i, (chip, values)) in dump.iter().enumerate() {
         for (feature, key, value) in values {
@@ -145,7 +145,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 continue;
             }
             let driver = tools::sensors_driver(chip);
-            // Corewatch leaves out on purpose what no sensor can read: an
+            // TuxVitals leaves out on purpose what no sensor can read: an
             // unwired input (0 V, −128 °C), an empty fan header (0 rpm).
             let chip_kind = crate::sensors::chip_kind(driver);
             let real = match kind {

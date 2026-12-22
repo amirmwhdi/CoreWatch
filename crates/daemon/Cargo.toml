@@ -1,6 +1,6 @@
 [package]
-name = "corewatch-daemon"
-description = "Corewatch's system service: reads for Corewatch what only root may read"
+name = "tuxvitals-daemon"
+description = "TuxVitals's system service: reads for TuxVitals what only root may read"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,5 +10,5 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-corewatch-core.workspace = true
+tuxvitals-core.workspace = true
 libc.workspace = true

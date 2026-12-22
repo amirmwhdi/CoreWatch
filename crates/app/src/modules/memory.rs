@@ -7,10 +7,10 @@ use crate::widgets::rows::{plain_bar, set_bar};
 use crate::widgets::{set_subtitle, text_row, Graph};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::memory::{MemoryCollector, MemoryHardware, MemoryModule, Zram};
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::RefCell;
 use std::sync::Arc;
+use tuxvitals_core::memory::{MemoryCollector, MemoryHardware, MemoryModule, Zram};
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(_root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(MemoryCollector::default()))
@@ -314,8 +314,8 @@ fn show_compressed(row: &adw::ActionRow, memory: Option<Zram>) {
     }
 }
 
-// The `CwMemoryPage` template from `data/ui/stable/memory-page.blp`.
-page_template!(MemoryView, "CwMemoryPage", "/io/github/amirmwhdi/Corewatch/ui/memory-page.ui", {
+// The `TvMemoryPage` template from `data/ui/stable/memory-page.blp`.
+page_template!(MemoryView, "TvMemoryPage", "/io/github/amirmwhdi/TuxVitals/ui/memory-page.ui", {
     graph: crate::widgets::Graph,
     used: adw::ActionRow,
     available: adw::ActionRow,

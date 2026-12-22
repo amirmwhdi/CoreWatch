@@ -68,7 +68,7 @@ impl Tile {
             .build();
         let value = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["cw-value", "numeric"])
+            .css_classes(["tv-value", "numeric"])
             .build();
         let detail = gtk::Label::builder()
             .xalign(0.0)
@@ -78,7 +78,7 @@ impl Tile {
         let tile = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
-            .css_classes(["card", "cw-card"])
+            .css_classes(["card", "tv-card"])
             .build();
         tile.append(&caption);
         tile.append(&value);

@@ -1,14 +1,14 @@
 //! The pages of the window: each module's page in the stack with its row in
-//! the sidebar, fed with every snapshot, added and taken away while Corewatch
+//! the sidebar, fed with every snapshot, added and taken away while TuxVitals
 //! runs (a graphics card plugged in later).
 
 use crate::modules::{self, ResourcePage, SyncPages};
 use crate::widgets::{set_subtitle, text_row, PageFrame};
 use adw::prelude::*;
-use corewatch_core::{Sampler, Snapshot, SysRoot};
 use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
+use tuxvitals_core::{Sampler, Snapshot, SysRoot};
 
 /// One page with its frame in the stack and its row in the sidebar.
 struct Entry {

@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn soc_gpu_names() {
-        let dir = std::env::temp_dir().join(format!("corewatch-soc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuxvitals-soc-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("of_node")).unwrap();
         let name = |compatible: &str, driver| {
             std::fs::write(dir.join("of_node/compatible"), compatible).unwrap();

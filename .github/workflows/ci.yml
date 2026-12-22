@@ -1,7 +1,7 @@
 name: CI
 
 # Every pull request and every push to main: the checks and tests on the
-# oldest and the newest GTK and libadwaita Corewatch supports and on the
+# oldest and the newest GTK and libadwaita TuxVitals supports and on the
 # oldest Rust, the system service under a real systemd, the dependencies, and
 # the Flatpak. The Release workflow runs it too and publishes nothing unless
 # it passes.
@@ -94,8 +94,8 @@ jobs:
         run: scripts/run-with-display.sh cargo test --locked --workspace
       - name: Desktop entry and metainfo
         run: |
-          desktop-file-validate data/io.github.amirmwhdi.Corewatch.desktop
-          appstreamcli validate --no-net --explain data/io.github.amirmwhdi.Corewatch.metainfo.xml
+          desktop-file-validate data/io.github.amirmwhdi.TuxVitals.desktop
+          appstreamcli validate --no-net --explain data/io.github.amirmwhdi.TuxVitals.metainfo.xml
       - name: Release build
         run: cargo build --locked --workspace --release
 
@@ -131,7 +131,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The part that differs by processor needs no GTK.
       - name: Test the data collection and the service
-        run: cargo test --locked -p corewatch-core -p corewatch-daemon
+        run: cargo test --locked -p tuxvitals-core -p tuxvitals-daemon
 
   dependencies:
     name: Dependencies (advisories, licenses)
@@ -165,22 +165,22 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build the service
-        run: cargo build --locked -p corewatch-daemon
+        run: cargo build --locked -p tuxvitals-daemon
       - name: Install it
         run: |
-          sudo cp target/debug/corewatch-daemon /usr/libexec/corewatch-daemon
-          sed "s|@libexecdir@|/usr/libexec|" crates/daemon/corewatch-daemon.service.in |
-            sudo tee /etc/systemd/system/corewatch-daemon.service >/dev/null
-          sudo cp crates/daemon/corewatch.sysusers /usr/lib/sysusers.d/corewatch.conf
-          sudo systemd-sysusers corewatch.conf
+          sudo cp target/debug/tuxvitals-daemon /usr/libexec/tuxvitals-daemon
+          sed "s|@libexecdir@|/usr/libexec|" crates/daemon/tuxvitals-daemon.service.in |
+            sudo tee /etc/systemd/system/tuxvitals-daemon.service >/dev/null
+          sudo cp crates/daemon/tuxvitals.sysusers /usr/lib/sysusers.d/tuxvitals.conf
+          sudo systemd-sysusers tuxvitals.conf
           sudo systemctl daemon-reload
-          sudo systemctl enable --now corewatch-daemon.service
+          sudo systemctl enable --now tuxvitals-daemon.service
           sleep 1
-          systemctl status --no-pager corewatch-daemon.service
+          systemctl status --no-pager tuxvitals-daemon.service
       - name: Its user and capabilities
         run: |
-          pid=$(systemctl show -p MainPID --value corewatch-daemon)
-          grep -q "^Uid:[[:space:]]*$(id -u corewatch)[[:space:]]" "/proc/$pid/status"
+          pid=$(systemctl show -p MainPID --value tuxvitals-daemon)
+          grep -q "^Uid:[[:space:]]*$(id -u tuxvitals)[[:space:]]" "/proc/$pid/status"
           # CAP_SYS_PTRACE (19) and CAP_DAC_READ_SEARCH (2), and nothing else.
           grep -q "^CapAmb:[[:space:]]*0000000000080004" "/proc/$pid/status"
           grep -q "^CapEff:[[:space:]]*0000000000080004" "/proc/$pid/status"
@@ -189,7 +189,7 @@ jobs:
           cat >/tmp/ask.py <<'EOF'
           import socket, sys
           s = socket.socket(socket.AF_UNIX)
-          s.connect("/run/corewatch/daemon.sock")
+          s.connect("/run/tuxvitals/daemon.sock")
           f = s.makefile("rw")
           greeting = f.readline().strip()
           if len(sys.argv) > 1:
@@ -218,7 +218,7 @@ jobs:
           test "$(sudo -u nobody python3 /tmp/ask.py greeting)" = "X denied"
       - name: The service's log
         if: always()
-        run: sudo journalctl --no-pager -u corewatch-daemon.service
+        run: sudo journalctl --no-pager -u tuxvitals-daemon.service
 
   flatpak:
     name: Flatpak (GNOME 49)
@@ -243,6 +243,6 @@ jobs:
           fi
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
         with:
-          bundle: corewatch.flatpak
-          manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json
+          bundle: tuxvitals.flatpak
+          manifest-path: packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
           cache-key: flatpak-builder-${{ github.sha }}

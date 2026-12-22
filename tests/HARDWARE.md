@@ -7,33 +7,33 @@ machine's files closes that gap.
 
 ## Checking a machine's readings
 
-`corewatch --check-readings` (and `sudo corewatch --check-readings`) reads
+`tuxvitals --check-readings` (and `sudo tuxvitals --check-readings`) reads
 the machine as the app does and puts each value next to what the system's
 own tools report: `lscpu` and `vmstat` for the processor, `free` for memory,
 `lsblk`, `df` and `smartctl` for disks, `ip`, `iw` and `ethtool` for the
 network, `upower` for batteries, `nvidia-smi` and `sensors` for graphics
 cards, `sensors` for every other temperature and fan, and `ps` for
 processes. Its output, with a copy of the files below, makes a bug report
-that can be turned into a test. `src/check/` in `corewatch-core` is the
-code; `cargo run -p corewatch-core --example check` runs it without GTK.
+that can be turned into a test. `src/check/` in `tuxvitals-core` is the
+code; `cargo run -p tuxvitals-core --example check` runs it without GTK.
 
 ## Getting a copy
 
 On the machine:
 
 ```sh
-corewatch --dump-hardware
+tuxvitals --dump-hardware
 # or, from the Flatpak
-flatpak run io.github.amirmwhdi.Corewatch --dump-hardware
+flatpak run io.github.amirmwhdi.TuxVitals --dump-hardware
 ```
 
-This writes `~/corewatch-hardware-<date>.tar.gz`: the `/proc` and `/sys`
-files Corewatch reads, and nothing else. It holds no processes, serial
+This writes `~/tuxvitals-hardware-<date>.tar.gz`: the `/proc` and `/sys`
+files TuxVitals reads, and nothing else. It holds no processes, serial
 numbers, asset tags, UUIDs, WWIDs, hardware or network addresses, no
 monitor EDIDs, and no names of people, computers, servers, or the folders
 and volumes they named. Where such a value sits inside something useful it
 becomes a stand-in (`02:00:00:00:00:01`, `SERIAL3`, `name2`), the same one
-everywhere in the copy. `src/dump.rs` in `corewatch-core` lists what is
+everywhere in the copy. `src/dump.rs` in `tuxvitals-core` lists what is
 copied, and `src/dump/scrub.rs` what is taken out and how.
 
 New hardware brings new attributes: before you attach the archive to a
@@ -45,11 +45,11 @@ energy counters), run it once more with `sudo` and send both.
 
 ## Looking at it
 
-The copy is laid out as Corewatch reads it, so Corewatch can show it:
+The copy is laid out as TuxVitals reads it, so TuxVitals can show it:
 
 ```sh
-tar -xzf corewatch-hardware-20261201-120000.tar.gz
-COREWATCH_SYSROOT=$PWD/corewatch-hardware-20261201-120000 corewatch
+tar -xzf tuxvitals-hardware-20261201-120000.tar.gz
+TUXVITALS_SYSROOT=$PWD/tuxvitals-hardware-20261201-120000 tuxvitals
 ```
 
 Values are frozen at the moment of the copy: speeds and loads read zero.

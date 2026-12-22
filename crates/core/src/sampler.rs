@@ -163,7 +163,7 @@ impl Workers {
             let (ask, asked) = mpsc::channel::<()>();
             let (done, root) = (done.clone(), root.clone());
             std::thread::Builder::new()
-                .name(format!("cw-{}", slot.log.name))
+                .name(format!("tv-{}", slot.log.name))
                 .spawn(move || {
                     while asked.recv().is_ok() {
                         let outcome = run(slot.collector.as_mut(), &root);
@@ -273,7 +273,7 @@ impl Sampler {
 
         let mut workers = Workers::start(self.slots, &self.root)?;
         let thread = std::thread::Builder::new()
-            .name("cw-sampler".into())
+            .name("tv-sampler".into())
             .spawn(move || {
                 let mut interval = self.interval;
                 let mut next = Instant::now();

@@ -73,7 +73,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 get("SSID"),
                 "iw link",
             );
-            // Corewatch shows the signal averaged over the last frames, as
+            // TuxVitals shows the signal averaged over the last frames, as
             // `iw station dump` does under "signal avg"; `iw link`'s is the
             // last frame's alone.
             let avg = r
