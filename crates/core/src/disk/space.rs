@@ -5,8 +5,8 @@
 
 use super::MountEntry;
 use std::path::Path;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 /// Space on one filesystem, in bytes, counted like `df`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,14 +39,16 @@ impl Space {
     }
 }
 
-/// Where the space numbers come from.
-pub trait SpaceProbe: Send {
+/// Where the space numbers come from. Shared by two threads when one of
+/// them is stuck (see [`SpaceWorker`]).
+pub trait SpaceProbe: Send + Sync {
     /// `None` when the mount point cannot be asked (gone, no permission).
     fn space(&self, mount_point: &Path) -> Option<Space>;
 }
 
 /// The real probe: `statvfs(2)`. Only ever called on local, disk-backed
-/// filesystems, so it does not block on a dead network server.
+/// filesystems, never on a network server's; it can still hang on a failing
+/// drive, so it runs on a thread of its own.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statvfs;
 
@@ -66,78 +68,128 @@ impl SpaceProbe for Statvfs {
 
 /// How long a tick waits for the space of the filesystems. `statvfs`
 /// answers in microseconds, but on a failing drive (or a stuck mount) it can
-/// hang for minutes; then the last known values stay and every other page
+/// hang for minutes; then its last known values stay and everything else
 /// keeps updating.
 pub const SPACE_WAIT: Duration = Duration::from_millis(200);
 
-/// Asks a [`SpaceProbe`] on its own thread.
-pub(crate) struct SpaceWorker {
+/// One filesystem's answer; `None` when it cannot be asked.
+type Answer = (MountEntry, Option<Space>);
+
+/// A thread working through one list after another. It sends each answer as
+/// it has it, so what is missing tells which filesystem holds it up.
+struct Thread {
     requests: mpsc::Sender<Vec<MountEntry>>,
-    results: mpsc::Receiver<Vec<(MountEntry, Space)>>,
-    /// A request is out and its answer has not come back.
-    busy: bool,
-    /// The slow-answer warning was logged.
-    warned: bool,
+    results: mpsc::Receiver<Answer>,
+}
+
+/// A filesystem that did not answer, with the thread that waits for it.
+struct Stuck {
+    entry: MountEntry,
+    results: mpsc::Receiver<Answer>,
+}
+
+/// What came back in time.
+#[derive(Default)]
+pub(crate) struct Answers {
+    pub answers: Vec<Answer>,
+    /// A filesystem got stuck on this call, and the ones after it were not
+    /// asked: ask again soon.
+    pub interrupted: bool,
+}
+
+/// Asks a [`SpaceProbe`] on its own thread. A filesystem that does not
+/// answer keeps that thread; the others go on with a new one, and it is
+/// not asked again until it answers.
+pub(crate) struct SpaceWorker {
+    probe: Arc<dyn SpaceProbe>,
+    thread: Option<Thread>,
+    stuck: Vec<Stuck>,
 }
 
 impl SpaceWorker {
+    pub fn new(probe: Box<dyn SpaceProbe>) -> Self {
+        Self {
+            probe: Arc::from(probe),
+            thread: None,
+            stuck: Vec::new(),
+        }
+    }
+
     /// `None` when the thread cannot start.
-    pub fn spawn(probe: Box<dyn SpaceProbe>) -> Option<Self> {
+    fn spawn(&self) -> Option<Thread> {
         let (requests, todo) = mpsc::channel::<Vec<MountEntry>>();
         let (done, results) = mpsc::channel();
+        let probe = Arc::clone(&self.probe);
         std::thread::Builder::new()
             .name("corewatch-space".into())
             .spawn(move || {
-                // Ends when the collector, and with it `requests`, is dropped.
-                for entries in todo {
-                    let answer = entries
-                        .into_iter()
-                        .filter_map(|entry| {
-                            let space = probe.space(&entry.mount_point)?;
-                            Some((entry, space))
-                        })
-                        .collect();
-                    if done.send(answer).is_err() {
+                // Ends when `requests` or `results` is dropped.
+                for entry in todo.into_iter().flatten() {
+                    let space = probe.space(&entry.mount_point);
+                    if done.send((entry, space)).is_err() {
                         break;
                     }
                 }
             })
             .map_err(|e| tracing::warn!("cannot start the filesystem space thread: {e}"))
             .ok()?;
-        Some(Self {
-            requests,
-            results,
-            busy: false,
-            warned: false,
-        })
+        Some(Thread { requests, results })
     }
 
-    /// Ask for the space of `entries` and wait up to [`SPACE_WAIT`]. `None`
-    /// when no answer came in time (the old values should stay); a late
-    /// answer is returned by a later call. While a request is still out, no
-    /// new one is sent.
-    pub fn ask(&mut self, entries: Vec<MountEntry>) -> Option<Vec<(MountEntry, Space)>> {
-        if !self.busy {
-            if self.requests.send(entries).is_err() {
-                return None;
-            }
-            self.busy = true;
-        }
-        match self.results.recv_timeout(SPACE_WAIT) {
+    /// Ask for the space of `entries` and wait up to [`SPACE_WAIT`]. What
+    /// is not in the answers did not answer: its old values should stay.
+    pub fn ask(&mut self, entries: Vec<MountEntry>) -> Answers {
+        let mut out = Answers::default();
+        self.stuck.retain(|stuck| match stuck.results.try_recv() {
             Ok(answer) => {
-                self.busy = false;
-                if std::mem::take(&mut self.warned) {
-                    tracing::info!("filesystem space answers again");
-                }
-                Some(answer)
+                tracing::info!(
+                    mount_point = %answer.0.mount_point.display(),
+                    "filesystem answers again"
+                );
+                out.answers.push(answer);
+                false
             }
-            Err(_) => {
-                if !std::mem::replace(&mut self.warned, true) {
-                    tracing::warn!("a filesystem does not answer; its space is not updated");
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        let entries: Vec<MountEntry> = entries
+            .into_iter()
+            .filter(|e| {
+                !self.stuck.iter().any(|s| s.entry == *e)
+                    && !out.answers.iter().any(|(answered, _)| answered == e)
+            })
+            .collect();
+        if self.thread.is_none() {
+            self.thread = self.spawn();
+        }
+        let Some(thread) = &self.thread else {
+            return out;
+        };
+        if thread.requests.send(entries.clone()).is_err() {
+            self.thread = None;
+            return out;
+        }
+        let deadline = Instant::now() + SPACE_WAIT;
+        for entry in entries {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match thread.results.recv_timeout(wait) {
+                Ok(answer) => out.answers.push(answer),
+                Err(_) => {
+                    tracing::warn!(
+                        mount_point = %entry.mount_point.display(),
+                        "a filesystem does not answer; its space is not updated"
+                    );
+                    out.interrupted = true;
+                    // Its thread stops once it has answered: nobody can
+                    // send it another list.
+                    if let Some(Thread { results, .. }) = self.thread.take() {
+                        self.stuck.push(Stuck { entry, results });
+                    }
+                    break;
                 }
-                None
             }
         }
+        out
     }
 }
 

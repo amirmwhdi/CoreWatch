@@ -1,7 +1,6 @@
 //! IP addresses per interface, from `getifaddrs(3)`.
 //!
-//! The kernel has no plain-text file with IPv4 addresses per interface, so
-//! this is the one place in the crate that calls libc directly.
+//! The kernel has no plain-text file with IPv4 addresses per interface.
 
 use std::collections::HashMap;
 use std::ffi::CStr;

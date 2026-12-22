@@ -1,22 +1,46 @@
 //! Running the system's own tools and reading what they print.
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long a tool may take. `vmstat` measures for three seconds; one that
+/// asks a dead device or driver would never end.
+const PATIENCE: Duration = Duration::from_secs(15);
 
 /// What a tool printed, or why it could not run.
 pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
+    run_for(program, args, PATIENCE)
+}
+
+fn run_for(program: &str, args: &[&str], patience: Duration) -> Result<String, String> {
+    let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!("{program} is not installed"),
             _ => format!("{program}: {e}"),
         })?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
+    // Read as it comes: a full pipe would stop the tool.
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let Some(status) = wait(&mut child, patience) else {
+        // One that hangs in the kernel does not even end when killed: its
+        // output, and it, are left behind.
+        let _ = child.kill();
+        return Err(format!("{program} did not answer"));
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err);
         let first = err.lines().next().unwrap_or("").trim();
         return Err(if first.is_empty() {
             format!("{program} failed")
@@ -24,7 +48,32 @@ pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
             format!("{program}: {first}")
         });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Everything a pipe holds, read on a thread of its own.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
+/// How the program ended; `None` when it did not in time.
+fn wait(child: &mut Child, patience: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// `Key: value` lines (lscpu, upower, iw), first one of each key.
@@ -49,7 +98,8 @@ pub fn number(text: &str) -> Option<f64> {
     text[..end].parse().ok()
 }
 
-/// `free -b`: (total, used, available, swap total, swap used).
+/// `free -b`, in bytes. What it calls used is left out: it counts otherwise
+/// than total minus available.
 #[derive(Debug, Default, PartialEq)]
 pub struct Free {
     pub total: u64,
@@ -194,6 +244,20 @@ pub fn parse_nvidia(text: &str, fields: &[&str]) -> Vec<HashMap<String, String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_that_hangs_is_given_up_on() {
+        let started = Instant::now();
+        let hung = run_for("sleep", &["30"], Duration::from_millis(100));
+        assert_eq!(hung, Err(String::from("sleep did not answer")));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(run("echo", &["hi"]), Ok(String::from("hi\n")));
+        assert!(run("false", &[]).is_err());
+        assert_eq!(
+            run("no-such-tool-here", &[]),
+            Err(String::from("no-such-tool-here is not installed"))
+        );
+    }
 
     #[test]
     fn numbers_in_tool_output() {

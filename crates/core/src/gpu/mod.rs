@@ -28,27 +28,30 @@
 //! when the card has been idle for a few seconds, so the card can go back
 //! to sleep ([`NvmlPolicy`]). A desktop card keeps NVML open.
 
+mod card;
 pub mod discover;
 pub mod nvml;
 pub mod pci;
+mod pcie_meter;
+mod policy;
 mod reading;
 mod sysfs;
 
+pub use policy::{
+    NvmlAction, NvmlPolicy, SleepPolicy, NVML_IDLE_CLOSE, NVML_REOPEN_AFTER, REST_AFTER_IDLE,
+    REST_FOR, STAY_AWAKE_FOR,
+};
 pub use reading::{Fan, PcieLink, Reading, Specs, Temp, Throttle};
 pub use sysfs::{load_from_idle, parse_dpm_levels};
 
 use crate::helper::rapl;
 use crate::process::gpu::CardUsage;
-use crate::stamp::Stamp;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
-use discover::Found;
+use card::{driver_of, new_card, Card, Tick};
 use nvml::{NvmlLibrary, NvmlSession, NvmlUnavailable, SystemNvml};
-use pci::PciIds;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sysfs::Files;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuVendor {
@@ -271,9 +274,17 @@ impl GpuDevice {
     /// The sensor closest to its limit, as (temperature, limit); without
     /// limits, the hottest one.
     pub fn hottest(&self) -> Option<&Temp> {
-        self.temps.iter().max_by(|a, b| {
-            let margin = |t: &Temp| t.crit.map_or(f32::MAX - t.celsius, |c| c - t.celsius);
-            margin(b).total_cmp(&margin(a))
+        let left = |t: &Temp| t.crit.map(|c| c - t.celsius);
+        let nearest = self
+            .temps
+            .iter()
+            .filter_map(|t| Some((t, left(t)?)))
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(t, _)| t);
+        nearest.or_else(|| {
+            self.temps
+                .iter()
+                .max_by(|a, b| a.celsius.total_cmp(&b.celsius))
         })
     }
 
@@ -330,42 +341,6 @@ impl GpuSample {
     }
 }
 
-struct Card {
-    info: Arc<GpuInfo>,
-    /// Read through NVML (the proprietary NVIDIA driver).
-    nvidia: bool,
-    runtime_status: PathBuf,
-    files: Files,
-    /// The card's handle in the open NVML session.
-    nvml: Option<usize>,
-    /// NVML's time of the last process sample read, for the next read.
-    nvml_seen: u64,
-    /// The card sleeps when unused (`power/control` is `auto`).
-    runtime_pm: bool,
-    /// The load NVML reported last tick, to know when the card is idle.
-    last_nvml_usage: Option<f32>,
-    /// The idle counter and when it was read, for the next tick's load.
-    last_idle: Option<(u64, Stamp)>,
-    /// The energy counter (joules) and when it was read, for the power of
-    /// cards that report only energy.
-    last_energy: Option<(f64, Stamp)>,
-    /// When to leave an idle card alone so it can sleep.
-    sleep: SleepPolicy,
-    /// Whether the last load read was near zero.
-    last_idle_tick: bool,
-}
-
-impl Card {
-    /// Replace the card's facts; the samples share them until they change.
-    fn update_info(&mut self, change: impl FnOnce(&mut GpuInfo)) {
-        let mut info = (*self.info).clone();
-        change(&mut info);
-        if info != *self.info {
-            self.info = Arc::new(info);
-        }
-    }
-}
-
 pub struct GpuCollector {
     cards: Vec<Card>,
     nvml_lib: Box<dyn NvmlLibrary>,
@@ -373,150 +348,17 @@ pub struct GpuCollector {
     /// Why NVML is not there, once it failed to open for good.
     nvml_unavailable: Option<NvmlUnavailable>,
     nvml_policy: NvmlPolicy,
-    pci_ids: Option<String>,
     rediscover_every: Duration,
     next_discovery: Instant,
     /// The processor's energy counters, for the power of Intel integrated
     /// graphics; made when such a card is first read.
     rapl: Option<rapl::Reader>,
+    /// "Linux 6.12.1": every driver but NVIDIA's comes with the kernel.
+    kernel: Option<String>,
 }
 
 /// How often the list of cards is read again.
 pub const REDISCOVER_EVERY: Duration = Duration::from_secs(5);
-/// How long an NVIDIA laptop card must show no load before NVML is closed
-/// so it can sleep.
-pub const NVML_IDLE_CLOSE: Duration = Duration::from_secs(5);
-/// After closing NVML for an idle card, how long to wait before opening it
-/// again while the card stays awake (something else, an external display
-/// for one, may be keeping it awake). Also the wait after NVML failed to
-/// start.
-pub const NVML_REOPEN_AFTER: Duration = Duration::from_secs(30);
-
-/// When NVML should be open. Pure state, tested on its own.
-#[derive(Debug, Default)]
-pub struct NvmlPolicy {
-    /// Since when every NVIDIA card has shown no load.
-    idle_since: Option<Instant>,
-    /// No opening before this time.
-    closed_until: Option<Instant>,
-}
-
-/// What [`NvmlPolicy::step`] asks for.
-#[derive(Debug, PartialEq, Eq)]
-pub enum NvmlAction {
-    Open,
-    Close,
-    Keep,
-}
-
-impl NvmlPolicy {
-    /// One tick. `runtime_pm`: a laptop card that sleeps when unused.
-    /// `awake`: some NVIDIA card is awake now. `idle`: NVML is open and
-    /// every card it reads shows no load.
-    pub fn step(
-        &mut self,
-        now: Instant,
-        runtime_pm: bool,
-        awake: bool,
-        open: bool,
-        idle: bool,
-    ) -> NvmlAction {
-        if !awake {
-            self.idle_since = None;
-            return if open {
-                NvmlAction::Close
-            } else {
-                NvmlAction::Keep
-            };
-        }
-        if !open {
-            let waiting = self.closed_until.is_some_and(|until| now < until);
-            return if waiting {
-                NvmlAction::Keep
-            } else {
-                self.closed_until = None;
-                NvmlAction::Open
-            };
-        }
-        if !runtime_pm || !idle {
-            self.idle_since = None;
-            return NvmlAction::Keep;
-        }
-        let since = *self.idle_since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= NVML_IDLE_CLOSE {
-            self.idle_since = None;
-            self.closed_until = Some(now + NVML_REOPEN_AFTER);
-            NvmlAction::Close
-        } else {
-            NvmlAction::Keep
-        }
-    }
-
-    /// Do not try to open again before `now` + [`NVML_REOPEN_AFTER`].
-    pub fn back_off(&mut self, now: Instant) {
-        self.closed_until = Some(now + NVML_REOPEN_AFTER);
-    }
-}
-
-/// How long a discrete card must be idle before it is left alone.
-pub const REST_AFTER_IDLE: Duration = Duration::from_secs(5);
-/// How long it is left alone, to fall asleep if it can.
-pub const REST_FOR: Duration = Duration::from_secs(30);
-/// After a rest in which the card did not fall asleep (a display or
-/// something else keeps it awake), how long to read it without resting.
-pub const STAY_AWAKE_FOR: Duration = Duration::from_secs(600);
-
-/// When to leave an idle discrete card alone so it can fall asleep.
-///
-/// amdgpu, xe and i915 count every read of their sysfs files as use: each
-/// one starts the card's autosuspend delay over, so a card read every
-/// second never sleeps. A card that sleeps when unused (runtime power
-/// management on) and has been idle for [`REST_AFTER_IDLE`] is therefore
-/// not read for [`REST_FOR`]; only its power state is, which costs
-/// nothing. If it fell asleep, fine; if it is still awake afterwards,
-/// something keeps it awake, and it is read normally for
-/// [`STAY_AWAKE_FOR`]. NVIDIA cards have [`NvmlPolicy`] instead.
-#[derive(Debug, Default)]
-pub struct SleepPolicy {
-    idle_since: Option<Instant>,
-    resting_until: Option<Instant>,
-    awake_until: Option<Instant>,
-}
-
-impl SleepPolicy {
-    /// One tick of an awake card: whether to read it. `idle`: its last
-    /// reading showed (almost) no load.
-    pub fn read(&mut self, now: Instant, runtime_pm: bool, idle: bool) -> bool {
-        if !runtime_pm {
-            return true;
-        }
-        if let Some(until) = self.resting_until {
-            if now < until {
-                return false;
-            }
-            // Rested and still awake: it is kept awake by something else.
-            self.resting_until = None;
-            self.awake_until = Some(now + STAY_AWAKE_FOR);
-        }
-        if !idle || self.awake_until.is_some_and(|until| now < until) {
-            self.idle_since = None;
-            return true;
-        }
-        let since = *self.idle_since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= REST_AFTER_IDLE {
-            self.idle_since = None;
-            self.resting_until = Some(now + REST_FOR);
-            return false;
-        }
-        true
-    }
-
-    /// The card fell asleep: start over when it wakes.
-    pub fn asleep(&mut self) {
-        *self = Self::default();
-    }
-}
-
 impl GpuCollector {
     /// Fails when the machine has no graphics card, which disables the module.
     pub fn new(root: &SysRoot) -> Result<Self, CollectError> {
@@ -531,10 +373,13 @@ impl GpuCollector {
             nvml: None,
             nvml_unavailable: None,
             nvml_policy: NvmlPolicy::default(),
-            pci_ids: read_pci_ids(root),
             rediscover_every: REDISCOVER_EVERY,
             next_discovery: Instant::now(),
             rapl: None,
+            kernel: root
+                .read_proc("sys/kernel/osrelease")
+                .ok()
+                .map(|r| format!("Linux {}", r.trim())),
         };
         collector.discover(root);
         if collector.cards.is_empty() {
@@ -579,6 +424,8 @@ impl GpuCollector {
         self.next_discovery = Instant::now() + self.rediscover_every;
         let found = discover::find_cards(root);
         let mut cards: Vec<Card> = Vec::with_capacity(found.len());
+        // The names' list is large: read for a new card, and not kept.
+        let mut pci_ids: Option<String> = None;
         for f in found {
             let id = f.id();
             let driver = driver_of(&f);
@@ -588,11 +435,12 @@ impl GpuCollector {
             match kept {
                 Some(i) => {
                     let mut card = self.cards.swap_remove(i);
-                    card.update_info(|info| info.displays = f.displays.clone());
+                    card.refresh(&f);
                     cards.push(card);
                 }
                 None => {
-                    let mut card = self.new_card(root, &f, driver);
+                    let ids = pci_ids.get_or_insert_with(|| read_pci_ids(root).unwrap_or_default());
+                    let mut card = new_card(root, &f, driver, ids);
                     if card.nvidia {
                         if let Some(session) = self.nvml.as_mut() {
                             card.nvml = session.device(&card.info.id);
@@ -606,64 +454,6 @@ impl GpuCollector {
         self.cards = cards;
     }
 
-    fn new_card(&self, root: &SysRoot, found: &Found, driver: Option<String>) -> Card {
-        let ids_dir = found.pci.as_ref().unwrap_or(&found.dir);
-        let ids = PciIds::read(ids_dir);
-        let vendor = GpuVendor::from_pci(&ids.vendor);
-        let mut files =
-            sysfs::find_files(&found.dir, found.pci.as_deref(), vendor, driver.as_deref());
-        if found.pci.is_none() {
-            sysfs::find_soc_files(root, &found.dir, &mut files);
-        }
-        let kind = discover::kind(found, vendor, &ids.vendor, driver.as_deref(), files.amd_apu);
-        // NVML is opened on a tick, and only for a card that is awake;
-        // until then the name comes from pci.ids.
-        let pci_db = self.pci_ids.as_deref().unwrap_or_default();
-        let name = pci::model_name(pci_db, &ids)
-            .map(|model| with_vendor(vendor, &model))
-            .or_else(|| sysfs::soc_name(&found.dir, driver.as_deref()))
-            .unwrap_or_else(|| format!("{} Graphics", vendor.as_str()));
-        let on_pci = found.pci.is_some() && !ids.vendor.is_empty();
-        let pair = |a: &str, b: &str| (!a.is_empty() && !b.is_empty()).then(|| format!("{a}:{b}"));
-        // A board made by the chip's maker has nothing to add.
-        let board_vendor = (on_pci && ids.subsystem_vendor != ids.vendor)
-            .then(|| pci::vendor_name(pci_db, &ids.subsystem_vendor))
-            .flatten();
-        let power = found.pci.as_ref().unwrap_or(&found.dir).join("power");
-        let runtime_pm =
-            fs::read_to_string(power.join("control")).is_ok_and(|c| c.trim() == "auto");
-        Card {
-            nvidia: driver.as_deref() == Some("nvidia"),
-            runtime_pm,
-            runtime_status: power.join("runtime_status"),
-            info: Arc::new(GpuInfo {
-                id: found.id(),
-                name,
-                vendor,
-                kind,
-                driver,
-                pci: found.pci.is_some(),
-                nodes: found.nodes.clone(),
-                displays: found.displays.clone(),
-                sleeps_when_idle: runtime_pm,
-                pci_ids: on_pci.then(|| pair(&ids.vendor, &ids.device)).flatten(),
-                board_ids: on_pci
-                    .then(|| pair(&ids.subsystem_vendor, &ids.subsystem_device))
-                    .flatten(),
-                board_vendor,
-                specs: None,
-            }),
-            files,
-            nvml: None,
-            nvml_seen: 0,
-            last_nvml_usage: None,
-            last_idle: None,
-            last_energy: None,
-            sleep: SleepPolicy::default(),
-            last_idle_tick: false,
-        }
-    }
-
     /// Open or close NVML for this tick; `asleep` is per card.
     fn manage_nvml(&mut self, asleep: &[bool], now: Instant) {
         if self
@@ -674,6 +464,8 @@ impl GpuCollector {
         }
         let nvidia = || self.cards.iter().zip(asleep).filter(|(c, _)| c.nvidia);
         if nvidia().next().is_none() {
+            // The last one was unplugged.
+            self.nvml = None;
             return;
         }
         let awake = nvidia().any(|(_, asleep)| !asleep);
@@ -726,25 +518,6 @@ impl GpuCollector {
     }
 }
 
-fn driver_of(found: &Found) -> Option<String> {
-    // The DRM device's driver (virtio_gpu), else the PCI device's.
-    [Some(&found.dir), found.pci.as_ref()]
-        .into_iter()
-        .flatten()
-        .find_map(|dir| fs::read_link(dir.join("driver")).ok())
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-}
-
-/// "AMD Radeon RX 580", without doubling a vendor the name already has.
-fn with_vendor(vendor: GpuVendor, model: &str) -> String {
-    let prefix = vendor.as_str();
-    if vendor == GpuVendor::Other || model.starts_with(prefix) {
-        model.to_owned()
-    } else {
-        format!("{prefix} {model}")
-    }
-}
-
 fn read_pci_ids(root: &SysRoot) -> Option<String> {
     if root.is_host() {
         pci::PCI_IDS_PATHS
@@ -775,162 +548,32 @@ impl Collector for GpuCollector {
             })
             .collect();
         self.manage_nvml(&asleep, started);
-        let nvml_missing = self.nvml_missing();
-        let crashed = crash_dumps(root);
         // Intel integrated graphics report no power of their own: the
         // processor's `uncore` energy counter has it.
-        let wants_rapl = self.cards.iter().zip(&asleep).any(|(card, asleep)| {
-            !asleep && card.info.vendor == GpuVendor::Intel && card.info.kind == GpuKind::Integrated
-        });
-        let rapl_power = wants_rapl.then(|| {
+        let wants_rapl = self
+            .cards
+            .iter()
+            .zip(&asleep)
+            .any(|(card, asleep)| !asleep && card.is_intel_igpu());
+        let rapl = wants_rapl.then(|| {
             self.rapl
                 .get_or_insert_with(|| rapl::Reader::new(root))
                 .read(root)
         });
-        // Every driver but NVIDIA's comes with the kernel.
-        let kernel = root
-            .read_proc("sys/kernel/osrelease")
-            .ok()
-            .map(|r| format!("Linux {}", r.trim()));
+        let tick = Tick {
+            root,
+            started,
+            session: self.nvml.as_deref(),
+            nvml_missing: self.nvml_missing(),
+            rapl,
+            kernel: self.kernel.as_deref(),
+            crashed: crash_dumps(root),
+        };
         let devices = self
             .cards
             .iter_mut()
             .zip(asleep)
-            .map(|(card, asleep)| {
-                if asleep {
-                    // Counters start over when it wakes.
-                    card.last_idle = None;
-                    card.last_energy = None;
-                    card.sleep.asleep();
-                }
-                let rests_here = !card.nvidia && card.info.kind == GpuKind::Discrete;
-                let resting = !asleep
-                    && rests_here
-                    && !card
-                        .sleep
-                        .read(started, card.runtime_pm, card.last_idle_tick);
-                let session = self.nvml.as_deref();
-                if !asleep && card.info.specs.is_none() {
-                    // Once, while it is awake: versions, limits, the link.
-                    let specs = match (session, card.nvml) {
-                        (Some(session), Some(device)) => Some(session.specs(device)),
-                        _ if card.nvidia => None, // until NVML is open
-                        _ => Some(sysfs::read_specs(&card.files)),
-                    };
-                    if let Some(mut specs) = specs {
-                        if specs.driver_version.is_none() {
-                            specs.driver_version = if card.nvidia {
-                                fs::read_to_string(root.sys_path("module/nvidia/version"))
-                                    .ok()
-                                    .map(|v| v.trim().to_owned())
-                            } else {
-                                kernel.clone()
-                            };
-                        }
-                        card.update_info(|info| info.specs = Some(specs));
-                    }
-                }
-                let (mut reading, mut load) = match (asleep, session, card.nvml) {
-                    (true, _, _) => (Reading::default(), Err(Missing::Asleep)),
-                    (false, _, _) if resting => (Reading::default(), Err(Missing::Resting)),
-                    (false, Some(session), Some(device)) => {
-                        let reading = session.read(device);
-                        card.last_nvml_usage = reading.usage;
-                        let load = match (reading.lost, reading.usage) {
-                            (true, _) => Err(Missing::Resetting),
-                            (false, Some(u)) => Ok(u),
-                            (false, None) => Err(Missing::NotSupported),
-                        };
-                        (reading, load)
-                    }
-                    // An NVIDIA card while NVML is closed: its files say
-                    // nothing, and reading them could keep it awake.
-                    (false, _, _) if card.nvidia => (Reading::default(), Err(nvml_missing)),
-                    (false, _, _) => {
-                        let reading = sysfs::read_files(&card.files);
-                        let load = reading.usage.ok_or(Missing::NotSupported);
-                        (reading, load)
-                    }
-                };
-                if !asleep && load == Err(Missing::NotSupported) && card.files.idle_ms.is_some() {
-                    load = card.idle_load().ok_or(Missing::Measuring);
-                }
-                if !resting && !asleep {
-                    card.last_idle_tick = load.is_ok_and(|l| l < 0.01);
-                }
-                // Cards that count energy instead of power (Intel's).
-                if let Some(energy) = reading.energy_j {
-                    let now = Stamp::now();
-                    let before = card.last_energy.replace((energy, now));
-                    if reading.power_w.is_none() {
-                        reading.power_w = before.and_then(|(then_j, then)| {
-                            let secs = now.since(&then)?.as_secs_f64();
-                            let joules = energy - then_j;
-                            // A counter that went back (reset) gives nothing.
-                            (secs > 0.1 && joules >= 0.0)
-                                .then(|| (joules / secs) as f32)
-                                .filter(|w| *w <= 5_000.0)
-                        });
-                    }
-                }
-                let intel_igpu =
-                    card.info.vendor == GpuVendor::Intel && card.info.kind == GpuKind::Integrated;
-                if !asleep && intel_igpu && reading.power_w.is_none() {
-                    reading.power_w = rapl_power.as_ref().and_then(|p| p.zone_w("uncore"));
-                }
-                // Intel's integrated graphics has no sensor of its own: it
-                // shares the processor's die, so the package temperature is
-                // its temperature too.
-                if !asleep && intel_igpu && reading.temps.is_empty() {
-                    reading.temps.extend(sysfs::cpu_package_temp(root));
-                }
-                let power_needs_root = !asleep
-                    && intel_igpu
-                    && reading.power_w.is_none()
-                    && rapl_power.as_ref().is_some_and(|p| p.needs_root);
-                let power_not_kept = !asleep
-                    && intel_igpu
-                    && reading.power_w.is_none()
-                    && rapl_power.as_ref().is_some_and(|p| p.is_stuck("uncore"));
-                GpuDevice {
-                    info: Arc::clone(&card.info),
-                    asleep,
-                    load,
-                    vram_used: reading.vram_used,
-                    vram_total: reading.vram_total,
-                    freq_mhz: reading.freq_mhz,
-                    max_freq_mhz: reading.max_freq_mhz,
-                    mem_freq_mhz: reading.mem_freq_mhz,
-                    mem_max_freq_mhz: reading.mem_max_freq_mhz,
-                    gtt_used: reading.gtt_used,
-                    memory_busy: reading.memory_busy,
-                    engines: reading.engines,
-                    temp_c: reading
-                        .temps
-                        .first()
-                        .and_then(|t| sysfs::celsius(t.celsius as i64)),
-                    temps: reading
-                        .temps
-                        .into_iter()
-                        .filter(|t| sysfs::celsius(t.celsius as i64).is_some())
-                        .collect(),
-                    crash_dump: crashed.contains(&card.info.id),
-                    power_is_package: card.info.vendor == GpuVendor::Amd
-                        && card.info.kind == GpuKind::Integrated
-                        && reading.power_w.is_some(),
-                    power_w: reading.power_w,
-                    power_cap_w: reading.power_cap_w,
-                    energy_j: reading.energy_j,
-                    fans: reading.fans,
-                    voltage_mv: reading.voltage_mv,
-                    throttle: reading.throttle,
-                    perf_state: reading.perf_state,
-                    pcie: reading.pcie,
-                    pcie_rx_tx: reading.pcie_rx_tx,
-                    power_needs_root,
-                    power_not_kept,
-                }
-            })
+            .map(|(card, asleep)| card.sample(asleep, &tick))
             .collect();
         let mut processes: Vec<(u32, CardUsage)> = Vec::new();
         if let Some(session) = self.nvml.as_deref() {
@@ -965,18 +608,6 @@ impl Collector for GpuCollector {
 /// What one card may cost per tick (SRS GPU-N-04); slower ticks are logged.
 pub const TICK_BUDGET: Duration = Duration::from_millis(5);
 
-impl Card {
-    /// The share of the time since the last tick the GT was not idle;
-    /// `None` on the first reading, or after a suspend or a long gap.
-    fn idle_load(&mut self) -> Option<f32> {
-        let idle: u64 = sysfs::read_num(&self.files.idle_ms)?;
-        let now = Stamp::now();
-        let (last_idle, then) = self.last_idle.replace((idle, now))?;
-        let wall = now.since(&then)?;
-        load_from_idle(idle.checked_sub(last_idle)?, wall)
-    }
-}
-
 /// The PCI addresses of the devices that have a crash dump waiting: amdgpu,
 /// i915 and xe write one when they reset a hung card.
 fn crash_dumps(root: &SysRoot) -> Vec<String> {
@@ -995,77 +626,6 @@ fn crash_dumps(root: &SysRoot) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nvml_lets_a_laptop_card_sleep() {
-        let t0 = Instant::now();
-        let at = |secs: u64| t0 + Duration::from_secs(secs);
-        let mut p = NvmlPolicy::default();
-        // Asleep at start: NVML is not opened.
-        assert_eq!(p.step(at(0), true, false, false, false), NvmlAction::Keep);
-        // A game wakes the card: open, and keep it open while it works.
-        assert_eq!(p.step(at(1), true, true, false, false), NvmlAction::Open);
-        assert_eq!(p.step(at(2), true, true, true, false), NvmlAction::Keep);
-        // The game ends: idle for a few seconds, then closed.
-        assert_eq!(p.step(at(3), true, true, true, true), NvmlAction::Keep);
-        assert_eq!(p.step(at(7), true, true, true, true), NvmlAction::Keep);
-        assert_eq!(p.step(at(8), true, true, true, true), NvmlAction::Close);
-        // Still awake (autosuspend delay): not opened again right away.
-        assert_eq!(p.step(at(9), true, true, false, false), NvmlAction::Keep);
-        assert_eq!(p.step(at(37), true, true, false, false), NvmlAction::Keep);
-        // Something else keeps it awake: open again after the pause.
-        assert_eq!(p.step(at(38), true, true, false, false), NvmlAction::Open);
-    }
-
-    #[test]
-    fn nvml_closes_when_the_card_falls_asleep() {
-        let now = Instant::now();
-        let mut p = NvmlPolicy::default();
-        assert_eq!(p.step(now, true, false, true, false), NvmlAction::Close);
-    }
-
-    #[test]
-    fn nvml_stays_open_on_a_desktop_card() {
-        let t0 = Instant::now();
-        let mut p = NvmlPolicy::default();
-        assert_eq!(p.step(t0, false, true, false, false), NvmlAction::Open);
-        let later = t0 + Duration::from_secs(3600);
-        assert_eq!(p.step(later, false, true, true, true), NvmlAction::Keep);
-    }
-
-    #[test]
-    fn an_idle_card_is_left_alone_to_sleep() {
-        let t0 = Instant::now();
-        let at = |secs: u64| t0 + Duration::from_secs(secs);
-        let mut p = SleepPolicy::default();
-        // Busy: read every tick.
-        assert!(p.read(at(0), true, false));
-        // Idle for a few seconds: then left alone.
-        assert!(p.read(at(1), true, true));
-        assert!(p.read(at(5), true, true));
-        assert!(!p.read(at(6), true, true));
-        assert!(!p.read(at(35), true, true));
-        // Still awake after the rest: something keeps it awake, so it is
-        // read again, idle or not, for a long while.
-        assert!(p.read(at(36), true, true));
-        assert!(p.read(at(300), true, true));
-        // A card without runtime power management is always read.
-        let mut desktop = SleepPolicy::default();
-        assert!(desktop.read(at(0), false, true));
-        assert!(desktop.read(at(100), false, true));
-    }
-
-    #[test]
-    fn vendor_is_named_once() {
-        assert_eq!(
-            with_vendor(GpuVendor::Amd, "Radeon RX 580"),
-            "AMD Radeon RX 580"
-        );
-        assert_eq!(
-            with_vendor(GpuVendor::Nvidia, "NVIDIA GeForce RTX 3060"),
-            "NVIDIA GeForce RTX 3060"
-        );
-    }
 
     #[test]
     fn engine_names_of_every_driver() {

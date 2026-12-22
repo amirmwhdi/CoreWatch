@@ -241,15 +241,21 @@ pub fn kind(
             GpuKind::DisplayOnly
         };
     };
-    // Bus 0 is the processor's own: the integrated graphics sit there.
-    let on_bus_zero = pci
+    // Integrated graphics are on the processor's own bus 0, Intel's always
+    // at 02.0 and older AMD ones at 01.x. A virtual machine puts a card that
+    // is passed through to it on bus 0 as well, at any place.
+    let slot = pci
         .file_name()
         .and_then(|n| n.to_str())
-        .and_then(|address| address.split(':').nth(1))
-        == Some("00");
+        .and_then(|address| address.split_once(":00:"))
+        .map(|(_, slot)| slot);
     let integrated = match vendor {
         GpuVendor::Amd if driver == "amdgpu" => amd_apu,
-        _ => on_bus_zero,
+        GpuVendor::Amd => slot.is_some_and(|s| s.starts_with("01.")),
+        GpuVendor::Intel => slot == Some("02.0"),
+        // On PCI NVIDIA's are cards of their own.
+        GpuVendor::Nvidia => false,
+        GpuVendor::Other => slot.is_some(),
     };
     if integrated {
         GpuKind::Integrated
@@ -293,6 +299,24 @@ mod tests {
         assert_eq!(
             kind(&arc, GpuVendor::Intel, "8086", Some("xe"), false),
             Discrete
+        );
+        // Cards passed through to a virtual machine.
+        for (vendor, id, driver) in [
+            (GpuVendor::Nvidia, "10de", "nvidia"),
+            (GpuVendor::Intel, "8086", "xe"),
+            (GpuVendor::Amd, "1002", "radeon"),
+        ] {
+            let passed = found(Some("0000:00:1e.0"), &["card0"]);
+            assert_eq!(
+                kind(&passed, vendor, id, Some(driver), false),
+                Discrete,
+                "{driver}"
+            );
+        }
+        let kaveri = found(Some("0000:00:01.0"), &["card0"]);
+        assert_eq!(
+            kind(&kaveri, GpuVendor::Amd, "1002", Some("radeon"), false),
+            Integrated
         );
         // An AMD APU sits off bus 0; its hwmon tells.
         let apu = found(Some("0000:c4:00.0"), &["card0"]);

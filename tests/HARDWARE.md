@@ -28,10 +28,17 @@ flatpak run io.github.amirmwhdi.Corewatch --dump-hardware
 ```
 
 This writes `~/corewatch-hardware-<date>.tar.gz`: the `/proc` and `/sys`
-files Corewatch reads, and nothing else. It holds no processes (so no
-program names or users), no serial numbers, UUIDs or WWIDs, no network
-addresses and no monitor EDIDs. `src/dump.rs` in `corewatch-core` lists
-exactly what is copied and what is left out.
+files Corewatch reads, and nothing else. It holds no processes, serial
+numbers, asset tags, UUIDs, WWIDs, hardware or network addresses, no
+monitor EDIDs, and no names of people, computers, servers, or the folders
+and volumes they named. Where such a value sits inside something useful it
+becomes a stand-in (`02:00:00:00:00:01`, `SERIAL3`, `name2`), the same one
+everywhere in the copy. `src/dump.rs` in `corewatch-core` lists what is
+copied, and `src/dump/scrub.rs` what is taken out and how.
+
+New hardware brings new attributes: before you attach the archive to a
+public issue, open it and look for anything you would not post. When you
+find something, tell us which file it was in (not what it said).
 
 Run it once as your user. For the files only root can read (the processor's
 energy counters), run it once more with `sudo` and send both.

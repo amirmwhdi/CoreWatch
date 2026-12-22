@@ -343,6 +343,7 @@ fn kind_label(kind: InterfaceKind) -> String {
     match kind {
         InterfaceKind::Ethernet => String::from("Ethernet"),
         InterfaceKind::WiFi => String::from("Wi-Fi"),
+        InterfaceKind::Stacked => String::from("Bridge, bond or VLAN"),
         InterfaceKind::Vpn => String::from("VPN"),
         InterfaceKind::Other => String::from("Network"),
     }

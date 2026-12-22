@@ -1,8 +1,10 @@
 //! Which block devices are whole physical disks, and what they are.
 
 use super::DiskKind;
+use crate::sensors::slow;
 use crate::SysRoot;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Software devices that stack on real disks or live in RAM. Counting them
 /// would show the same I/O twice. They also lack a `device` link, which is the
@@ -22,6 +24,14 @@ pub(crate) fn physical_size(root: &SysRoot, name: &str) -> Option<u64> {
     // the same chip, not disks.
     if name.starts_with("mmcblk")
         && (name.contains("boot") || name.ends_with("rpmb") || name.contains("gp"))
+    {
+        return None;
+    }
+    // One path to an NVMe drive reached over several (nvme0c1n1): the
+    // drive's own entry (nvme0n1) counts the same requests.
+    if name
+        .strip_prefix("nvme")
+        .is_some_and(|rest| rest.contains('c'))
     {
         return None;
     }
@@ -45,7 +55,20 @@ pub(crate) struct DeviceInfo {
     pub kind: DiskKind,
     /// The drive's own temperature sensor (`temp1_input` of its hwmon chip:
     /// "Composite" on NVMe, the drivetemp sensor on SATA).
-    pub temp_path: Option<PathBuf>,
+    pub temp: Option<TempSensor>,
+}
+
+/// A drive's sensor, and how often it may be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TempSensor {
+    path: PathBuf,
+    every: Duration,
+}
+
+impl TempSensor {
+    pub fn read(&self) -> Option<f32> {
+        slow::milli(&self.path, self.every)
+    }
 }
 
 /// The temperature sensor of a disk: the hwmon chip whose `device` is the
@@ -53,7 +76,7 @@ pub(crate) struct DeviceInfo {
 /// NVMe it is the controller: with native multipath, which most
 /// distributions enable, `/sys/block/nvme0n1/device` is the NVMe subsystem,
 /// and the controllers (`nvme0`) are links inside it.
-fn temp_path(root: &SysRoot, name: &str) -> Option<PathBuf> {
+fn temp_sensor(root: &SysRoot, name: &str) -> Option<TempSensor> {
     let device = root.sys_path(&format!("block/{name}/device"));
     let mut candidates: Vec<PathBuf> = device.canonicalize().into_iter().collect();
     if let Ok(entries) = std::fs::read_dir(&device) {
@@ -80,8 +103,18 @@ fn temp_path(root: &SysRoot, name: &str) -> Option<PathBuf> {
                 .canonicalize()
                 .is_ok_and(|d| candidates.contains(&d))
         })
-        .map(|chip| chip.join("temp1_input"))
-        .find(|p| p.is_file())
+        .find_map(|chip| {
+            let driver = std::fs::read_to_string(chip.join("name")).unwrap_or_default();
+            // The same path the Sensors collector reads, so that the drive
+            // is asked once for both.
+            let path = chip.canonicalize().ok()?.join("temp1_input");
+            // Another drive may have had this place before.
+            slow::forget(&path);
+            path.is_file().then(|| TempSensor {
+                path,
+                every: slow::drive(driver.trim()),
+            })
+        })
 }
 
 pub(crate) fn read_info(root: &SysRoot, name: &str) -> DeviceInfo {
@@ -123,6 +156,6 @@ pub(crate) fn read_info(root: &SysRoot, name: &str) -> DeviceInfo {
     DeviceInfo {
         model,
         kind,
-        temp_path: temp_path(root, name),
+        temp: temp_sensor(root, name),
     }
 }

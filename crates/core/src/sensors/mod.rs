@@ -15,12 +15,21 @@
 //! the unwired ones read a fixed nonsense value (−128, 0, 127 °C) and the
 //! empty fan headers 0 RPM. [`plausible`] drops such temperatures, and a fan
 //! is shown only once it has turned.
+//!
+//! Some sensors cost something to read: a drive answers with its SMART log,
+//! a battery through the laptop's embedded controller. Those are read every
+//! few seconds ([`slow`]), and what a graphics card's or a battery's own
+//! page reads and shows itself is not read here a second time.
 
 mod extra;
+pub(crate) mod slow;
 
 use crate::{CollectError, Collector, Snapshot, SysRoot};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Chips are rarely added (a USB drive with a sensor); look for new ones once
 /// every this many ticks.
@@ -58,6 +67,16 @@ pub enum Home {
     Sensors,
 }
 
+/// Whether a chip's page shows a measure of `kind` itself (see
+/// [`Chip::measure_shown_by_page`]).
+fn page_shows(chip: ChipKind, driver: &str, kind: MeasureKind) -> bool {
+    match chip {
+        ChipKind::Gpu => matches!(kind, MeasureKind::Power | MeasureKind::FanControl),
+        ChipKind::Battery => driver.starts_with("BAT"),
+        _ => false,
+    }
+}
+
 impl Chip {
     /// Whether temperature `index` is one the chip's page already shows on
     /// its own: every sensor of a graphics card on its Graphics page, and
@@ -80,11 +99,7 @@ impl Chip {
     /// graphics card's power and fan control on its Graphics page, a
     /// battery's voltage, current and power on the Battery page.
     pub fn measure_shown_by_page(&self, kind: MeasureKind) -> bool {
-        match self.kind {
-            ChipKind::Gpu => matches!(kind, MeasureKind::Power | MeasureKind::FanControl),
-            ChipKind::Battery if self.driver.starts_with("BAT") => true,
-            _ => false,
-        }
+        page_shows(self.kind, &self.driver, kind)
     }
 
     /// Where the sensor with `label` on this chip belongs. A motherboard
@@ -184,45 +199,40 @@ pub struct SensorSample {
 }
 
 impl SensorSample {
-    /// The processor temperature, from the first processor chip: its die
-    /// or package sensor when the driver labels one, otherwise its first
-    /// sensor. Without a processor chip, a motherboard sensor labeled for
-    /// the processor (`CPUTIN`, `CPU Temperature`).
+    /// The processor temperature: a chip's die or package sensor when the
+    /// driver labels one, otherwise its first sensor; the hottest of them
+    /// on a computer with several processors, or with a sensor for each
+    /// cluster (ARM big.LITTLE zones). Without a processor chip, a
+    /// motherboard sensor labeled for the processor (`CPUTIN`,
+    /// `CPU Temperature`).
     ///
     /// `Tdie` comes before `Tctl`: on some Ryzen and Threadripper models
     /// `Tctl` is the die temperature plus 10 to 27 °C, an offset for the fan
     /// curve, and only `Tdie` is the real one.
     pub fn cpu_celsius(&self) -> Option<f32> {
-        let preferred = ["Tdie", "Tctl", "Package id 0", "Package"];
-        let by_label = |temps: &[Temperature]| {
+        // The second processor's package is "Package id 1".
+        let preferred = ["Tdie", "Tctl", "Package"];
+        let whole = |temps: &[Temperature]| {
             preferred.iter().find_map(|p| {
                 temps
                     .iter()
-                    .find(|t| t.label.as_deref() == Some(p))
+                    .find(|t| t.label.as_deref().is_some_and(|l| l.starts_with(p)))
                     .map(|t| t.celsius)
             })
         };
-        if let Some(chip) = self
-            .chips
-            .iter()
-            .find(|c| c.kind == ChipKind::Cpu && !c.temperatures.is_empty())
-        {
-            return by_label(&chip.temperatures).or_else(|| {
-                // Several clusters (ARM big.LITTLE zones): the hottest.
+        let processors = || self.chips.iter().filter(|c| c.kind == ChipKind::Cpu);
+        let hottest = |temps: &mut dyn Iterator<Item = f32>| temps.max_by(f32::total_cmp);
+        hottest(&mut processors().filter_map(|c| whole(&c.temperatures)))
+            .or_else(|| {
+                hottest(&mut processors().filter_map(|c| Some(c.temperatures.first()?.celsius)))
+            })
+            .or_else(|| {
                 self.chips
                     .iter()
-                    .filter(|c| c.kind == ChipKind::Cpu)
-                    .flat_map(|c| c.temperatures.first())
-                    .map(|t| t.celsius)
-                    .max_by(f32::total_cmp)
-            });
-        }
-        self.chips
-            .iter()
-            .filter(|c| c.home(None) != Home::Cpu)
-            .flat_map(|c| c.temperatures.iter().map(move |t| (c, t)))
-            .find(|(c, t)| c.home(t.label.as_deref()) == Home::Cpu)
-            .map(|(_, t)| t.celsius)
+                    .flat_map(|c| c.temperatures.iter().map(move |t| (c, t)))
+                    .find(|(c, t)| c.home(t.label.as_deref()) == Home::Cpu)
+                    .map(|(_, t)| t.celsius)
+            })
     }
 
     /// The highest temperature of any sensor.
@@ -284,6 +294,11 @@ pub fn plausible(kind: ChipKind, celsius: f32) -> bool {
         }
         _ => MAX_C,
     };
+    // A chip Corewatch does not know may be a motherboard's all the same:
+    // 127 and 127.5 °C are its unwired inputs.
+    if kind == ChipKind::Other && (126.9..=128.0).contains(&celsius) {
+        return false;
+    }
     // Exactly 0 is an unwired input or a sensor not read yet; nothing
     // inside a running computer is at or below freezing.
     celsius > 0.5 && celsius <= max
@@ -291,7 +306,9 @@ pub fn plausible(kind: ChipKind, celsius: f32) -> bool {
 
 #[derive(Debug, Clone)]
 struct ChipPlan {
-    /// The chip's directory, which identifies it across rescans.
+    /// The chip's directory, which identifies it across rescans: under its
+    /// device, not `class/hwmon/hwmonN`, a number that goes to another chip
+    /// when drivers are loaded again.
     path: PathBuf,
     driver: String,
     kind: ChipKind,
@@ -299,16 +316,28 @@ struct ChipPlan {
     temps: Vec<Input>,
     fans: Vec<Input>,
     measures: Vec<MeasureInput>,
+    /// How often its temperatures and measures are read; zero: every tick.
+    every: Duration,
 }
 
 pub struct SensorCollector {
     plan: Vec<ChipPlan>,
+    /// The names in `class/hwmon` at the last scan.
+    listed: BTreeSet<OsString>,
     rescan_countdown: u32,
+}
+
+/// The names of the hwmon chips there are now.
+fn listing(root: &SysRoot) -> BTreeSet<OsString> {
+    fs::read_dir(root.sys_path("class/hwmon"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default()
 }
 
 impl SensorCollector {
     /// Fails when there is no hwmon chip at all, which disables the module.
     pub fn new(root: &SysRoot) -> Result<Self, CollectError> {
+        let listed = listing(root);
         let plan = scan(root)?;
         if plan.is_empty() {
             return Err(CollectError::Io {
@@ -318,6 +347,7 @@ impl SensorCollector {
         }
         Ok(Self {
             plan,
+            listed,
             rescan_countdown: RESCAN_EVERY,
         })
     }
@@ -329,7 +359,11 @@ impl Collector for SensorCollector {
     }
 
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
-        if self.rescan_countdown == 0 {
+        // A chip that came or went shows in the listing at once; a chip that
+        // changed under the same number only in a scan.
+        let listed = listing(root);
+        if self.rescan_countdown == 0 || listed != self.listed {
+            self.listed = listed;
             // A failed rescan keeps the chips already known, and what was
             // learned about their fans.
             if let Ok(mut plan) = scan(root) {
@@ -360,7 +394,7 @@ impl Collector for SensorCollector {
                     .temps
                     .iter()
                     .filter_map(|t| {
-                        let celsius = read_drive_temp(&t.path)? * t.scale;
+                        let celsius = slow::milli(&t.path, chip.every)? * t.scale;
                         plausible(chip.kind, celsius).then(|| Temperature {
                             label: t.label.clone(),
                             index: t.index,
@@ -397,7 +431,7 @@ impl Collector for SensorCollector {
                     // A fan's control shows while the fan does.
                     .filter(|m| m.fan.is_none_or(|n| fans.contains(&n)))
                     .filter_map(|m| {
-                        let raw = read_trimmed(&m.path)?.parse::<f64>().ok()?;
+                        let raw = slow::text(&m.path, plan.every)?.parse::<f64>().ok()?;
                         let value = (raw + m.offset) * m.scale;
                         plausible_measure(c.kind, m.kind, value).then(|| Measure {
                             kind: m.kind,
@@ -424,7 +458,7 @@ impl Collector for SensorCollector {
     }
 }
 
-/// Every chip with at least one temperature or fan input.
+/// Every chip with something to show that no page reads by itself.
 fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
     let dir = root.sys_path("class/hwmon");
     let entries = fs::read_dir(&dir).map_err(|source| CollectError::Io {
@@ -433,7 +467,7 @@ fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
     })?;
     let mut chips: Vec<ChipPlan> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter_map(|path| scan_chip(&path))
+        .filter_map(|path| scan_chip(&path.canonicalize().unwrap_or(path)))
         .collect();
     chips.extend(extra::scan(
         root,
@@ -446,8 +480,40 @@ fn scan(root: &SysRoot) -> Result<Vec<ChipPlan>, CollectError> {
             .into_iter()
             .filter(|z| !zone_repeats(&z.driver, &hwmon)),
     );
+    for chip in &mut chips {
+        leave_to_its_page(chip);
+    }
+    chips.retain(|c| !(c.temps.is_empty() && c.fans.is_empty() && c.measures.is_empty()));
     chips.sort_by(|a, b| (a.kind, &a.driver).cmp(&(b.kind, &b.driver)));
     Ok(chips)
+}
+
+/// Drop what the graphics and battery collectors read themselves. Besides
+/// costing twice, it would undo their care: any read of a graphics card's
+/// files wakes it or restarts the wait before it sleeps, so a card that may
+/// sleep (`power/control` is `auto`) is not touched here at all.
+fn leave_to_its_page(chip: &mut ChipPlan) {
+    if chip.kind == ChipKind::Gpu {
+        chip.temps.clear();
+        chip.fans.clear();
+        let may_sleep = read_trimmed(&chip.path.join("device/power/control"));
+        if may_sleep.as_deref() == Some("auto") {
+            chip.measures.clear();
+        }
+    }
+    chip.measures
+        .retain(|m| !page_shows(chip.kind, &chip.driver, m.kind));
+}
+
+/// How often a chip's values are read (see [`slow`]).
+fn read_every(kind: ChipKind, driver: &str) -> Duration {
+    match kind {
+        ChipKind::Storage => slow::drive(driver),
+        // Not a USB-C port, which is a battery chip here too.
+        ChipKind::Battery if driver.starts_with("BAT") => slow::BATTERY,
+        ChipKind::Ambient => slow::AMBIENT,
+        _ => Duration::ZERO,
+    }
 }
 
 fn scan_chip(dir: &Path) -> Option<ChipPlan> {
@@ -541,6 +607,7 @@ fn scan_chip(dir: &Path) -> Option<ChipPlan> {
         .filter(|m| !m.is_empty());
     Some(ChipPlan {
         path: dir.to_path_buf(),
+        every: read_every(kind, &driver),
         driver,
         kind,
         model,
@@ -623,6 +690,7 @@ fn scan_zones(root: &SysRoot) -> Vec<ChipPlan> {
             Some(ChipPlan {
                 path: dir.clone(),
                 kind: chip_kind(&driver),
+                every: Duration::ZERO,
                 driver,
                 model: None,
                 temps: vec![Input {
@@ -697,7 +765,24 @@ pub fn chip_kind(driver: &str) -> ChipKind {
             ChipKind::Network
         }
         d if d.starts_with("nct")
-            || d.starts_with("it87")
+            // The it87 driver names its chips it8603, it8728...
+            || d.starts_with("it8")
+            // Winbond, Fintek, SMSC, Analog Devices, VIA and National
+            // chips of older and industrial boards.
+            || d.starts_with("w83")
+            || d.starts_with("f71")
+            || d.starts_with("f75")
+            || d.starts_with("f81")
+            || d.starts_with("sch5")
+            || d.starts_with("sch311")
+            || d.starts_with("smsc47")
+            || d.starts_with("dme1737")
+            || d.starts_with("adt74")
+            || d.starts_with("vt1211")
+            || d.starts_with("vt8231")
+            || d.starts_with("pc87")
+            || matches!(d, "lm78" | "lm79" | "lm85" | "lm87" | "lm93" | "lm96000")
+            || d.starts_with("gigabyte_wmi")
             || d.starts_with("asus")
             || d.starts_with("thinkpad")
             || d.starts_with("dell")
@@ -728,43 +813,6 @@ fn read_milli(path: &Path) -> Option<f32> {
     read_number(path).map(|v| v as f32 / 1000.0)
 }
 
-/// How often a SATA drive's temperature (drivetemp) is read. Each read is
-/// a SMART command, and the kernel's drivetemp documentation warns that it
-/// may reset a hard disk's spin-down timer: read once a minute, not every
-/// second, so a disk can still go to sleep.
-pub const DRIVETEMP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// A temperature file read at most every [`DRIVETEMP_EVERY`] when it
-/// belongs to a drivetemp chip, else every time. Shared by the Sensors and
-/// Disks collectors, which read the same file.
-pub fn read_drive_temp(path: &Path) -> Option<f32> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
-    type Readings = HashMap<PathBuf, (Instant, Option<f32>)>;
-    static LAST: OnceLock<Mutex<Readings>> = OnceLock::new();
-
-    let drivetemp = path
-        .parent()
-        .and_then(|chip| read_trimmed(&chip.join("name")))
-        .is_some_and(|n| n == "drivetemp");
-    if !drivetemp {
-        return read_milli(path);
-    }
-    let cache = LAST.get_or_init(Mutex::default);
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((at, value)) = cache.get(path) {
-        if at.elapsed() < DRIVETEMP_EVERY {
-            return *value;
-        }
-    }
-    let value = read_milli(path);
-    cache.insert(path.to_path_buf(), (Instant::now(), value));
-    value
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +833,44 @@ mod tests {
         assert_eq!(chip_kind("spd5118"), ChipKind::Memory);
         assert_eq!(chip_kind("nzxtsmart2"), ChipKind::Cooling);
         assert_eq!(chip_kind("corsairpsu"), ChipKind::PowerSupply);
+    }
+
+    #[test]
+    fn older_motherboards_chips_are_motherboards() {
+        for driver in [
+            "it8728",
+            "w83627ehf",
+            "f71882fg",
+            "sch5636",
+            "lm78",
+            "gigabyte_wmi",
+        ] {
+            assert_eq!(chip_kind(driver), ChipKind::Board, "{driver}");
+        }
+        // An unwired input on a chip nobody listed.
+        assert!(!plausible(ChipKind::Other, 127.0));
+        assert!(plausible(ChipKind::Other, 90.0));
+    }
+
+    #[test]
+    fn the_hotter_of_two_processors() {
+        let chip = |label: &str, celsius| Chip {
+            driver: String::from("coretemp"),
+            kind: ChipKind::Cpu,
+            model: None,
+            temperatures: vec![Temperature {
+                label: Some(label.into()),
+                index: 1,
+                celsius,
+                critical: None,
+            }],
+            fans: vec![],
+            measures: vec![],
+        };
+        let sample = SensorSample {
+            chips: vec![chip("Package id 0", 40.0), chip("Package id 1", 95.0)],
+        };
+        assert_eq!(sample.cpu_celsius(), Some(95.0));
     }
 
     #[test]

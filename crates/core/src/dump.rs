@@ -6,51 +6,58 @@
 //! turned into a test fixture as it is. Symbolic links inside `/sys` stay
 //! links, pointing inside the copy.
 //!
-//! What it leaves out, so the copy can be shared:
-//! - every process (`/proc/<pid>`), and so every program name and user;
-//! - serial numbers, UUIDs, WWIDs and MAC addresses ([`PRIVATE`]);
+//! What it leaves out, so the copy can be shared ([`scrub`] does the work):
+//! - every process (`/proc/<pid>`), and so every program name;
+//! - serial numbers, UUIDs, WWIDs, asset tags and hardware addresses, in
+//!   files, in file names and in what links point to;
+//! - the names of people, of the computer, of folders and volumes they
+//!   named, and of the servers mounted;
 //! - binary files (ROMs, EDIDs, PCI config space) and anything larger
 //!   than [`MAX_FILE`];
-//! - files only root may read, and write-only files.
+//! - write-only files. Files only root may read are left out too, unless
+//!   the dump is made as root.
 //!
 //! Reading a sysfs file has no side effect for the attributes copied here:
 //! only regular readable files are read, never `rescan`, `remove` and the
 //! like (they are write-only).
 
+mod scrub;
+
 use crate::SysRoot;
+use scrub::{is_private, Scrubber};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-/// The largest file copied, in bytes.
+/// The largest file copied from `/sys`, in bytes.
 pub const MAX_FILE: u64 = 256 * 1024;
 
-/// File names never copied: they identify a machine or a person.
-pub const PRIVATE: &[&str] = &[
-    "serial",
-    "serial-number",
-    "serial_number",
-    "board_serial",
-    "product_serial",
-    "chassis_serial",
-    "product_uuid",
-    "uuid",
-    "wwid",
-    "eui",
-    "nguid",
-    "address",
-    "perm_addr",
-    "broadcast",
-    "phys_port_id",
-    "phys_switch_id",
-    "unique_id",
-    "edid",
-    "rom",
-    "config",
-    "vbios.bin",
-];
+/// The largest file copied from `/proc`: `cpuinfo` takes about 2 KB for
+/// each thread, and servers have hundreds.
+const MAX_PROC_FILE: u64 = 8 * 1024 * 1024;
+
+/// Make a new folder in `parent` that only this user can enter, for the
+/// files of a dump on their way into the archive. An existing one is never
+/// used: in `/tmp`, someone else could have put it (and links in it) there.
+pub fn private_dir(parent: &Path) -> io::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..16 {
+        // Seeded by the system for each process, and not the same twice.
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let dir = parent.join(format!("corewatch-{random:016x}"));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
 
 /// `/proc` files the collectors read.
 const PROC_FILES: &[&str] = &[
@@ -88,6 +95,7 @@ const SYS_DIRS: &[(&str, usize)] = &[
     ("firmware/devicetree/base", 0),
     ("devices/cpu_core", 0),
     ("devices/cpu_atom", 0),
+    ("devices/cpu_lowpower", 0),
 ];
 
 /// What a dump copied.
@@ -103,6 +111,7 @@ struct Walker<'a> {
     out: PathBuf,
     seen: HashSet<PathBuf>,
     stats: DumpStats,
+    scrub: Scrubber,
 }
 
 /// Copy what Corewatch reads from `root` into `out` (created).
@@ -113,6 +122,7 @@ pub fn dump(root: &SysRoot, out: &Path) -> io::Result<DumpStats> {
         out: out.to_path_buf(),
         seen: HashSet::new(),
         stats: DumpStats::default(),
+        scrub: Scrubber::new(root),
     };
     for rel in PROC_FILES {
         w.copy_file(&root.proc_path(rel), &Path::new("proc").join(rel));
@@ -120,14 +130,14 @@ pub fn dump(root: &SysRoot, out: &Path) -> io::Result<DumpStats> {
     for (rel, depth) in SYS_DIRS {
         w.walk(&root.sys_path(rel), *depth);
     }
-    // udev's facts about the firmware (memory modules), without serial
-    // numbers and asset tags.
+    // udev's facts about the firmware (the memory modules).
     if let Ok(text) = fs::read_to_string(root.run_path("udev/data/+dmi:id")) {
         let kept: String = text
             .lines()
             .filter(|l| !l.contains("SERIAL") && !l.contains("ASSET_TAG") && !l.contains("UUID"))
             .map(|l| format!("{l}\n"))
             .collect();
+        let kept = w.scrub.text(Path::new("run/udev"), &kept);
         let target = out.join("run/udev/data/+dmi:id");
         if target
             .parent()
@@ -142,9 +152,19 @@ pub fn dump(root: &SysRoot, out: &Path) -> io::Result<DumpStats> {
 
 impl Walker<'_> {
     /// Where `path` (under the root's `sys`) goes in the copy.
-    fn target(&self, path: &Path) -> Option<PathBuf> {
+    fn target(&mut self, path: &Path) -> Option<PathBuf> {
         let rel = path.strip_prefix(self.root.sys_path("")).ok()?;
-        Some(Path::new("sys").join(rel))
+        Some(Path::new("sys").join(self.scrub_path(rel)))
+    }
+
+    /// A path with every name in it as the copy has it.
+    fn scrub_path(&mut self, path: &Path) -> PathBuf {
+        path.components()
+            .map(|c| match c {
+                Component::Normal(name) => PathBuf::from(self.scrub.name(&name.to_string_lossy())),
+                other => PathBuf::from(other.as_os_str()),
+            })
+            .collect()
     }
 
     /// Copy the directory `dir` under sys: its files, its links (as links,
@@ -198,6 +218,7 @@ impl Walker<'_> {
                 if let Some(parent) = out_dest.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
+                let raw = self.scrub_path(&raw);
                 if raw.is_relative() && symlink(&raw, &out_dest).is_ok() {
                     self.stats.links += 1;
                 }
@@ -209,7 +230,7 @@ impl Walker<'_> {
             self.stats.skipped += 1;
             return;
         };
-        let link_target = Path::new("sys").join(inside);
+        let link_target = Path::new("sys").join(self.scrub_path(inside));
         let out_dest = self.out.join(dest);
         if let Some(parent) = out_dest.parent() {
             let _ = fs::create_dir_all(parent);
@@ -239,20 +260,21 @@ impl Walker<'_> {
     }
 
     fn copy_file(&mut self, path: &Path, dest: &Path) {
-        let name = dest
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if PRIVATE.contains(&name.as_str()) {
+        let limit = if dest.starts_with("proc") {
+            MAX_PROC_FILE
+        } else {
+            MAX_FILE
+        };
+        if is_private(dest) {
             self.stats.skipped += 1;
             return;
         }
         let Ok(meta) = fs::metadata(path) else {
             return;
         };
-        // Only files whose owner may read them; sysfs's size is 4096 for
-        // every attribute, so the length is checked after reading.
-        if meta.permissions().mode() & 0o444 == 0 || meta.len() > MAX_FILE {
+        // Not the write-only ones; sysfs's size is 4096 for every
+        // attribute, so the length is checked after reading.
+        if meta.permissions().mode() & 0o444 == 0 || meta.len() > limit {
             self.stats.skipped += 1;
             return;
         }
@@ -260,15 +282,17 @@ impl Walker<'_> {
             self.stats.skipped += 1;
             return;
         };
-        if bytes.len() as u64 > MAX_FILE || std::str::from_utf8(&bytes).is_err() {
+        let text = std::str::from_utf8(&bytes).ok();
+        let Some(text) = text.filter(|t| t.len() as u64 <= limit) else {
             self.stats.skipped += 1;
             return;
-        }
+        };
+        let text = self.scrub.text(dest, text);
         let out = self.out.join(dest);
         if let Some(parent) = out.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if fs::write(&out, &bytes).is_ok() {
+        if fs::write(&out, text).is_ok() {
             self.stats.files += 1;
         }
     }

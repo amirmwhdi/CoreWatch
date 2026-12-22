@@ -6,7 +6,7 @@
 use corewatch_core::{
     battery::BatteryCollector, cpu::CpuCollector, disk::DiskCollector, gpu::GpuCollector,
     memory::MemoryCollector, network::NetworkCollector, process::ProcessCollector,
-    process::ProcessSource, sensors::SensorCollector,
+    process::ProcessSource, sensors::SensorCollector, system::SystemCollector,
 };
 use corewatch_core::{Sampler, SysRoot};
 use std::sync::atomic::AtomicBool;
@@ -47,6 +47,8 @@ fn main() {
         Err(e) => eprintln!("processes disabled: {e}"),
     }
 
+    sampler.add(Box::new(SystemCollector));
+
     let (tx, rx) = async_channel::bounded(1);
     let _handle = match sampler.spawn(tx) {
         Ok(handle) => handle,
@@ -58,6 +60,9 @@ fn main() {
 
     for _ in 0..5 {
         let Ok(snap) = rx.recv_blocking() else { break };
+        if let Some(system) = &snap.system {
+            println!("SYS {system:?}");
+        }
         if let Some(cpu) = &snap.cpu {
             let cores: Vec<String> = cpu
                 .cores

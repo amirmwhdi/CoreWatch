@@ -161,7 +161,13 @@ fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
         .map_or_else(|_| String::from("now"), |s| s.to_string());
     let name = format!("corewatch-hardware-{stamp}");
     let file = file.unwrap_or_else(|| glib::home_dir().join(format!("{name}.tar.gz")));
-    let work = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let work = match corewatch_core::dump::private_dir(&std::env::temp_dir()) {
+        Ok(work) => work,
+        Err(error) => {
+            eprintln!("corewatch: cannot make a temporary folder: {error}");
+            return glib::ExitCode::FAILURE;
+        }
+    };
     let dir = work.join(&name);
     let result =
         corewatch_core::dump::dump(&corewatch_core::SysRoot::host(), &dir).and_then(|stats| {
