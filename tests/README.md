@@ -11,13 +11,19 @@ Testing on real hardware, with copies of real machines' files, is in
 
 | Job | What |
 | --- | --- |
-| Ubuntu 24.04 (floor), Debian 13, Fedora, Arch | every file names the same version (`scripts/version.sh check`), `cargo fmt --check`, Clippy with warnings as errors, `cargo test` under a virtual display (so the template test builds the real window), the desktop entry and metainfo, and a release build. Ubuntu 24.04 has the oldest GTK (4.14) and libadwaita (1.5) TuxVitals supports, Arch the newest |
+| Ubuntu 24.04 (floor), Debian 13, Fedora, Arch | every file names the same version (`scripts/version.sh check`), `cargo fmt --check`, Clippy with warnings as errors, `cargo test` under a virtual display, the desktop entry and metainfo, a release build, and `scripts/smoke-test.sh`: the real program opens every page and dialog on nine machines, and any complaint of GTK's or its own is a failure. Ubuntu 24.04 has the oldest GTK (4.14) and libadwaita (1.5) TuxVitals supports, Arch the newest |
 | Oldest Rust | everything builds with the `rust-version` in `Cargo.toml` |
 | ARM (aarch64) | the tests of the data collection and the service |
-| Dependencies | no crate has a known vulnerability or a license that does not fit (`deny.toml`), and each brings its license text for the packages |
-| Shell scripts | ShellCheck |
+| Memory errors | the same tests under AddressSanitizer, for the code that talks to C and the kernel |
+| Dependencies | no crate has a known vulnerability or a license that does not fit (`deny.toml`), each brings its license text, and `packaging/flatpak/cargo-sources.json` lists exactly the crates in `Cargo.lock` |
+| Scripts, workflows, spelling | ShellCheck, actionlint, zizmor and typos |
+| Documentation of the code | `cargo doc` without a broken link |
 | System service (systemd) | the service installed as the packages install it, on a machine booted with systemd: it runs as its own user with only its two capabilities, reads another user's process, answers every request, and refuses a user outside the administrator groups |
-| Flatpak (GNOME 49) | `packaging/flatpak/cargo-sources.json` lists exactly the crates in `Cargo.lock`, and the Flatpak builds |
+| Packages | every package builds, installs, runs, takes the place of the last one under the old name, and can be removed; the AppImage and the Flatpak run |
+| **CI passed** | every job above passed, and none was skipped. The one to require before a merge |
+
+A test that would skip itself for want of a display or a kernel feature fails
+on CI instead (`TUXVITALS_NO_SKIPS`).
 
 A failed run shows in the commit's checks on GitHub and in the Actions tab.
 
@@ -30,6 +36,7 @@ cargo test --workspace
 cargo test -p tuxvitals-core           # fast, needs no GTK
 cargo test -p tuxvitals-core cpu::     # with a filter
 scripts/run-with-display.sh cargo test --workspace   # under Xvfb, as CI
+scripts/run-with-display.sh scripts/smoke-test.sh target/debug/tuxvitals   # use the real program
 ```
 
 Without a display (and without Xvfb) the template test skips itself.

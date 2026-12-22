@@ -1,0 +1,10 @@
+# What zizmor, which looks for security holes in the workflows, may pass over.
+rules:
+  unpinned-images:
+    # Fedora's and Arch's newest are what these jobs are there to test.
+    ignore: [ci.yml, packages.yml]
+  artipacked:
+    # Its job pushes a commit with these credentials.
+    ignore: [release.yml]
+  self-repository:
+    disable: true
