@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 use tools::run;
 
 /// Read every resource like the app does, then the system's tools, and
-/// compare. `samples` readings a second apart come first, so speeds and
-/// power have two readings to work from.
+/// compare. Four readings a second apart come first, so speeds and power
+/// have two readings to work from.
 pub fn check(root: &SysRoot) -> Vec<Check> {
     static ACTIVE: AtomicBool = AtomicBool::new(true);
     let mut collectors: Vec<Box<dyn Collector>> = Vec::new();

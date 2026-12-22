@@ -19,7 +19,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 .map_err(Clone::clone)
         };
         if let Some(shown) = &iface.mac {
-            r.text(
+            r.word(
                 S,
                 format!("{} hardware address", iface.name),
                 Some(shown),

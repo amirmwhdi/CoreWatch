@@ -121,8 +121,9 @@ impl Report {
         });
     }
 
-    /// Text that should name the same thing: equal once spaces, case and
-    /// `(R)`/`(TM)` marks are set aside, or one holding the other.
+    /// A name for the same thing: equal once spaces, case and `(R)`/`(TM)`
+    /// marks are set aside, or one holding the other (a model with and
+    /// without its maker). For names only: see [`Report::word`].
     pub(super) fn text(
         &mut self,
         section: &'static str,
@@ -140,6 +141,36 @@ impl Report {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        self.words(section, item, shown, reference, source, |s, r| {
+            let (a, b) = (norm(s), norm(r));
+            a == b || (!a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a)))
+        });
+    }
+
+    /// One of a few words, or an address: it has to be the same one.
+    /// "discharging" holds "charging" and is its opposite.
+    pub(super) fn word(
+        &mut self,
+        section: &'static str,
+        item: impl Into<String>,
+        shown: Option<&str>,
+        reference: Result<Option<String>, String>,
+        source: &str,
+    ) {
+        self.words(section, item, shown, reference, source, |s, r| {
+            s.trim().eq_ignore_ascii_case(r.trim())
+        });
+    }
+
+    fn words(
+        &mut self,
+        section: &'static str,
+        item: impl Into<String>,
+        shown: Option<&str>,
+        reference: Result<Option<String>, String>,
+        source: &str,
+        same: impl Fn(&str, &str) -> bool,
+    ) {
         let shown_text = shown.unwrap_or("(not shown)").to_owned();
         let (reference_text, verdict) = match reference {
             Err(why) => (String::from("—"), Verdict::NoReference(why)),
@@ -150,18 +181,8 @@ impl Report {
             Ok(Some(r)) => {
                 let verdict = match shown {
                     None => Verdict::NotShown,
-                    Some(s) => {
-                        let (a, b) = (norm(s), norm(&r));
-                        if a == b
-                            || (!a.is_empty()
-                                && !b.is_empty()
-                                && (a.contains(&b) || b.contains(&a)))
-                        {
-                            Verdict::Match
-                        } else {
-                            Verdict::Differs
-                        }
-                    }
+                    Some(s) if same(s, &r) => Verdict::Match,
+                    Some(_) => Verdict::Differs,
                 };
                 (r, verdict)
             }
@@ -332,5 +353,15 @@ mod tests {
             ]
         );
         assert!(render(&r.checks).contains("1 differ"));
+    }
+
+    #[test]
+    fn opposite_words_differ_though_one_holds_the_other() {
+        let mut r = Report::default();
+        let reference = || Ok(Some(String::from("discharging")));
+        r.word("S", "a", Some("charging"), reference(), "t");
+        r.word("S", "b", Some("Discharging"), reference(), "t");
+        assert_eq!(r.checks[0].verdict, Verdict::Differs);
+        assert_eq!(r.checks[1].verdict, Verdict::Match);
     }
 }

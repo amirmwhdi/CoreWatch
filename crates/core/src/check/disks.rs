@@ -68,7 +68,8 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
             disk.temp_c.map(f64::from),
             reference,
             source,
-            moving(2.0, 0.0),
+            // Read up to 10 seconds ago (a minute for SATA).
+            moving(5.0, 0.0),
         );
     }
     // Only these mounts, one at a time: a dead network mount elsewhere would

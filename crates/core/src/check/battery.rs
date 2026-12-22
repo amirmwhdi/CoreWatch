@@ -19,14 +19,18 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         }
     };
     if let Some(online) = b.ac_online {
-        let line = paths.lines().find(|p| p.contains("line_power"));
-        let reference = match line {
-            Some(p) => r
-                .tool("upower", &["-i", p])
-                .map(|t| fields(&t).get("online").cloned()),
-            None => Ok(None),
-        };
-        r.text(
+        // Any supply will do, as for Corewatch: USB-C laptops have one for
+        // each port.
+        let mut reference = Ok(None);
+        for path in paths.lines().filter(|p| p.contains("line_power")) {
+            reference = r
+                .tool("upower", &["-i", path])
+                .map(|t| fields(&t).get("online").cloned());
+            if matches!(&reference, Ok(Some(online)) if online == "yes") {
+                break;
+            }
+        }
+        r.word(
             S,
             "On mains power",
             Some(if online { "yes" } else { "no" }),
@@ -75,7 +79,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 }
             })
         });
-        r.text(
+        r.word(
             S,
             format!("{n} state"),
             Some(state),

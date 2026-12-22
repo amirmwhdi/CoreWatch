@@ -28,14 +28,17 @@ pub(super) fn compare(
         field("Model name"),
         "lscpu",
     );
-    let nproc = r.tool("nproc", &["--all"]).map(|t| number(&t));
+    // Those switched on, as Corewatch counts them.
+    let online = r
+        .tool("getconf", &["_NPROCESSORS_ONLN"])
+        .map(|t| number(&t));
     r.number(
         S,
         "Logical processors",
         "",
         Some(cpu.info.logical as f64),
-        nproc,
-        "nproc --all",
+        online,
+        "getconf _NPROCESSORS_ONLN",
         EXACT,
     );
     let physical = r.tool("lscpu", &["-p=CORE,SOCKET"]).map(|t| {

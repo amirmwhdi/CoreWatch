@@ -61,7 +61,15 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
                 f64::from(t.celsius),
                 name,
                 "°C",
-                moving(2.0, 0.0),
+                // A drive's was read up to 10 seconds ago.
+                moving(
+                    if chip.kind == ChipKind::Storage {
+                        5.0
+                    } else {
+                        2.0
+                    },
+                    0.0,
+                ),
             );
         }
         for f in &chip.fans {

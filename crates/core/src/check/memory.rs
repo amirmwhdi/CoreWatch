@@ -9,7 +9,9 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
     let Some(m) = &snap.memory else { return };
     const S: &str = "Memory";
     let free = r.tool("free", &["-b"]).map(|t| tools::parse_free(&t));
-    let get = |f: fn(&tools::Free) -> u64| {
+    // What ZFS caches is available too, which `free` does not know.
+    let cache = m.zfs_cache.unwrap_or(0);
+    let get = |f: &dyn Fn(&tools::Free) -> u64| {
         free.as_ref()
             .map(|v| v.as_ref().map(|v| f(v) as f64))
             .map_err(Clone::clone)
@@ -19,7 +21,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         "Total",
         "B",
         Some(m.total as f64),
-        get(|f| f.total),
+        get(&|f| f.total),
         "free -b",
         margin(MIB, 0.0),
     );
@@ -28,7 +30,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         "Available",
         "B",
         Some(m.available as f64),
-        get(|f| f.available),
+        get(&|f| f.available + cache),
         "free -b",
         moving(64.0 * MIB, 0.02),
     );
@@ -37,7 +39,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         "Used (total − available)",
         "B",
         Some(m.used as f64),
-        get(|f| f.total.saturating_sub(f.available)),
+        get(&|f| f.total.saturating_sub(f.available + cache)),
         "free -b",
         moving(64.0 * MIB, 0.02),
     );
@@ -46,7 +48,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         "Swap total",
         "B",
         Some(m.swap_total as f64),
-        get(|f| f.swap_total),
+        get(&|f| f.swap_total),
         "free -b",
         margin(MIB, 0.0),
     );
@@ -55,7 +57,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         "Swap used",
         "B",
         Some(m.swap_used as f64),
-        get(|f| f.swap_used),
+        get(&|f| f.swap_used),
         "free -b",
         moving(16.0 * MIB, 0.02),
     );
