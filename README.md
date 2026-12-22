@@ -129,7 +129,8 @@ and Wi-Fi signal strength.
   and threads, current frequency; on hybrid processors (Intel 12th
   generation and later, ARM big.LITTLE) which cores are performance and
   which efficient.
-- **Memory:** used, available, cache and buffers, swap, and a usage graph.
+- **Memory:** used, available, cache and buffers, swap, compressed memory
+  (zram and zswap), and a usage graph.
 - **Pressure:** how much of the time tasks waited for the processor,
   memory or disks (the kernel's pressure stall information), on the
   Overview and on each of those pages: a better answer to "why is it slow"
@@ -139,18 +140,18 @@ and Wi-Fi signal strength.
   fans, voltage, PCIe link, slowdowns, the processes on the card, and its
   specifications. Warnings when a card nears its temperature limit, fills
   its video memory or stays slowed down. Cards plugged in later (an eGPU)
-  show up on their own.
+  show up on their own, and go when they are unplugged.
 - **Disks:** activity graph, read and write speed, temperature and SMART
   health of each drive (hard disks, SATA SSDs and NVMe): a health
   percentage, and, opened, life left, bad sectors, power-on time, power
   cycles, unsafe shutdowns, data written and the last self-test; and the
   space left on each mounted filesystem.
 - **Network:** download and upload graph per interface, addresses, link
-  speed, Wi-Fi signal.
+  speed, Wi-Fi signal. Bridges, bonds and VLANs show when they have an
+  address, and are not counted twice.
 - **Sensors:** temperatures and fan speeds appear on the page they belong to
-  (the CPU temperature, on Intel the average of its cores, and the CPU fan on
-  the Processor page, drive temperatures on
-  Disks, and so on); everything else, like motherboard sensors and case
+  (the CPU temperature and the CPU fan on the Processor page, drive
+  temperatures on Disks, and so on); everything else, like motherboard sensors and case
   fans, is on the Sensors page.
 - **Battery:** charge level graph and the charge over the last day (from
   UPower), charging status, time remaining, health,
@@ -161,10 +162,11 @@ and Wi-Fi signal strength.
   watching in the background after its window closes.
 - **Smooth graphs** that scroll continuously, like GNOME System Monitor. You
   can turn this off to save power, and it pauses by itself while the
-  system's Power Saver mode is on. Corewatch itself takes about 2% of one
-  core with the Processor page open (measured on a debug build drawing in
-  software, the slowest case); a collector that takes longer than 250 ms
-  is named in the log, since it would hold up every page.
+  system's Power Saver mode or its reduced motion setting is on. Where
+  nothing was measured, as while the computer slept, the line breaks.
+- **One slow part does not stop the rest:** every resource is read on a
+  thread of its own, so a drive or driver that does not answer leaves only
+  its own page without data.
 - **Keyboard shortcuts:** Ctrl+1 to Ctrl+9 open the pages, Ctrl+F searches
   the processes, Delete ends the selected one; Ctrl+? lists them all.
 - **Fits any screen:** the layout adapts down to 360 pixels wide.
@@ -213,7 +215,8 @@ management controller) are listed on the overview, without a page.
   runs on, with its graphics memory; inside Flatpak only NVIDIA cards
   report it.
 - Download and upload speeds per process count TCP traffic, not UDP or QUIC
-  (video calls, games, and HTTP/3 in browsers go uncounted). A container
+  (video calls, games, and HTTP/3 in browsers go uncounted), nor a
+  connection that opens and closes between two updates. A container
   with a network of its own (Docker, Podman) is counted whole, UDP
   included, on its first process. For other users' processes and
   containers they are only shown with administrator access.
@@ -223,6 +226,10 @@ management controller) are listed on the overview, without a page.
 - SATA drives show a temperature through UDisks when the kernel's
   `drivetemp` module is not loaded. Drive health comes from UDisks too, so
   it needs UDisks running. UDisks refreshes both about every ten minutes.
+- ZFS shows one line per pool, adding up its mounted datasets; snapshots and
+  datasets that are not mounted are not in it.
+- Inside Flatpak only the drives the sandbox sees are listed on the Disks
+  page, by their device.
 - NVMe drives and most SSDs report their own life left. Hard disks do not,
   so their percentage (shown as "~92%") is an estimate: it drops by one
   point per bad sector, and to the lowest margin of the drive's
@@ -308,6 +315,9 @@ meson compile -C build
 sudo meson install -C build
 ```
 
+As root this also creates the user the [system service](#administrator-access)
+runs as.
+
 `meson test -C build` validates the desktop entry and the metainfo when
 `desktop-file-validate` and `appstreamcli` are installed.
 
@@ -352,12 +362,17 @@ The service does not run as root: it runs as its own `corewatch` user
 capabilities it reads with (`CAP_SYS_PTRACE` to read other users'
 `/proc/<pid>`, `CAP_DAC_READ_SEARCH` for root-only files such as the energy
 counters), limited by systemd to local sockets and the system calls of an
-ordinary service. It cannot write to any system file. It only reads, and only what a
-fixed set of requests names; no request takes a path, and of a process's
-open files it reads only the graphics cards' (`/dev/dri/*`). It answers only
+ordinary service. These are strong capabilities all the same, so the service
+is kept small: it only reads, and only what a fixed set of requests names.
+No request takes a path. Of a process's open files it tells which are
+sockets, by number, and what the graphics cards' (`/dev/dri/*`) say about
+their use; never the name of any other file. The energy counters are read at
+most five times a second, whoever asks: read much faster, they would give
+away what other programs compute. It answers only
 root and members of the `wheel`, `sudo` or `admin` group, checked from the
 connection's credentials, which the kernel provides, and checked again every
-minute while a connection stays open. It logs who connected to the journal
+minute while a connection stays open. Any program running as such a user can
+ask it too. It logs who connected to the journal
 (`journalctl -u corewatch-daemon`). Packages restart it when they upgrade
 it; if a different version still runs, Preferences offers to restart it. The protocol is
 described in `crates/core/src/helper/mod.rs`.
@@ -408,7 +423,7 @@ running, and which modules were enabled or disabled and why. Logs never leave
 your computer unless you attach them yourself.
 
 To see whether Corewatch reads your machine right, compare every value it
-shows with what the system's own tools report (`lscpu`, `free`, `df`,
+shows with what the system's own tools report (`lscpu`, `getconf`, `free`, `df`,
 `lsblk`, `sensors`, `ip`, `iw`, `ethtool`, `upower`, `nvidia-smi`,
 `smartctl`, `dmidecode`, `ps`):
 
@@ -428,62 +443,24 @@ system files Corewatch reads:
 corewatch --dump-hardware
 ```
 
-It saves `~/corewatch-hardware-<date>.tar.gz`, without processes, serial
-numbers or network addresses, which lets the bug be reproduced and turned
-into a test ([tests/HARDWARE.md](tests/HARDWARE.md)).
+It saves `~/corewatch-hardware-<date>.tar.gz`, which lets the bug be
+reproduced and turned into a test ([tests/HARDWARE.md](tests/HARDWARE.md)).
+Processes are left out, and serial numbers, network addresses, UUIDs and the
+names of people, computers and folders are replaced. Issues are public, so
+look through it before you attach it.
+
+> [!WARNING]
+> Do not share a copy made by Corewatch 0.7.0 or older: it holds serial
+> numbers, your Wi-Fi card's address and your user name.
 
 ## Contributing
 
-### Project layout
+Bug reports, readings from unusual hardware, ideas and patches are all
+welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to report a problem, set
+up the code, test a change and send it, and how the project is laid out.
+Report a security problem privately, as [SECURITY.md](SECURITY.md) says.
 
-```
-crates/core       corewatch-core: reads /proc and /sys, no GTK
-crates/app        corewatch: the GTK app
-crates/daemon     corewatch-daemon: the optional system service (administrator access)
-data/ui/stable    Blueprint files for the UI, compiled into the binary
-data              desktop entry, metainfo, icon (installed by Meson)
-packaging         Flatpak manifest, Arch PKGBUILD, Debian and RPM packaging
-tests             the checks and tests CI used to run, on your machine
-release           build the release packages and publish them on GitHub
-```
-
-The UI layout is written in
-[Blueprint](https://gnome.pages.gitlab.gnome.org/blueprint-compiler/).
-`crates/app/build.rs` compiles it with `blueprint-compiler` and embeds it in
-the binary together with `data/style.css`, so `cargo build` alone produces a
-complete program.
-
-Every resource is a **module**: one `Collector` in `corewatch-core` that
-fills one field of `Snapshot`, and one `ResourcePage` in the app that shows
-it. Modules are registered in one place, `crates/app/src/modules/mod.rs`.
-
-### Testing
-
-Every push and pull request runs the CI workflow on GitHub
-(`.github/workflows/ci.yml`): formatting, Clippy, the tests, the desktop
-entry and metainfo and a release build on Ubuntu 24.04 (the oldest GTK and
-libadwaita), Debian 13, Fedora and Arch; the system service under a real
-systemd; and the Flatpak. On your own machine:
-
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-[`tests/README.md`](tests/README.md) has the details: what each CI job
-checks, and where the tests and the fake `/proc` and `/sys` trees are.
-
-### Adding a module
-
-1. `crates/core/src/<name>/`: parser with unit tests, `<Name>Sample`, `<Name>Collector`
-2. `crates/core/src/lib.rs` and `snapshot.rs`: `pub mod <name>;` and one `Snapshot` field
-3. `crates/app/src/modules/<name>.rs`: the page and `pub const MODULE`
-4. `crates/app/src/modules/mod.rs`: `pub mod <name>;` and `<name>::MODULE` in `all()`
-
-The window and the sampler never change when a module is added.
-
-### Releasing
+## Releasing
 
 The version is written in Cargo, Meson, the metainfo and every packaging
 recipe. `scripts/version.sh` moves them all at once, and CI fails when
@@ -505,12 +482,12 @@ git tag v0.7.0
 git push && git push origin v0.7.0
 ```
 
-The Release workflow (`.github/workflows/release.yml`) then builds every
-package on GitHub, for x86_64 and ARM: `.deb` and AppImage on Ubuntu
-24.04, `.rpm` on Fedora, the Arch package and the Flatpak. It publishes
-them as a GitHub release with a `SHA256SUMS` (a pre-release when the
-version has a `-`), and fills in the tag's commit in the Flathub manifest
-on `main`; then update the Flathub repository
+The Release workflow (`.github/workflows/release.yml`) then runs the CI
+workflow, and builds every package on GitHub, for x86_64 and ARM: `.deb` and AppImage on Ubuntu
+24.04, `.rpm` on Fedora, the Arch package and the Flatpak. When all of it passed, it publishes
+them as a GitHub release with a `SHA256SUMS` and an attestation of where they
+were built, and fills in the tag's commit in the Flathub manifest and its
+checksum in the PKGBUILD on `main`; then update the Flathub repository
 (`packaging/flathub/README.md`). Run the workflow by hand (Actions →
 Release → Run workflow) to build the packages without publishing them.
 

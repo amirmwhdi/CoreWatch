@@ -92,7 +92,7 @@ COREWATCH_SYSROOT=crates/core/tests/fixtures/laptop \
 crates/core      reads /proc and /sys into plain numbers; knows nothing of GTK
 crates/app       the GTK app: pages, widgets, alerts, settings
 crates/daemon    the optional system service ("administrator access")
-data/ui/stable   the UI layout, in Blueprint
+data/ui/stable   the UI layout, in Blueprint (the Graphics pages are built in code)
 packaging        Flatpak, Arch, Debian and RPM recipes
 ```
 
@@ -101,6 +101,8 @@ field of `Snapshot`, and a `ResourcePage` in `crates/app` that shows it.
 
 - Each collector runs on a thread of its own, once per tick. The snapshot is
   the only thing that crosses to the UI.
+- A page's `record` runs with every snapshot and keeps the graphs' history.
+  Its `update` writes the values, and runs only while the page is on screen.
 - The core gives raw units (bytes, °C, shares from 0.0 to 1.0). Only the app
   formats them, in `format.rs`.
 - Every file is read through `SysRoot`, which is what lets the tests run on
@@ -187,7 +189,8 @@ each one is more to trust, build and ship.
    in `Snapshot`, and its line in `new` and `merge`.
 3. `crates/app/src/modules/<name>.rs`: the page and `pub const MODULE`.
 4. `crates/app/src/modules/mod.rs`: `pub mod <name>;` and `<name>::MODULE` in
-   `all()`.
+   `all()`. Pages that come and go with the hardware use the module's `sync`,
+   as the graphics cards' do.
 
 The window and the sampler do not change.
 
