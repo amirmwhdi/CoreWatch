@@ -13,7 +13,7 @@ use gtk::prelude::*;
 /// GTK 4.18 deprecates `GtkShortcutsWindow` in favour of `AdwShortcutsDialog`,
 /// which only arrives with libadwaita 1.8. At the floor the GTK window is the
 /// one that exists.
-#[allow(deprecated)]
+#[allow(deprecated, reason = "the replacement needs libadwaita 1.8")]
 pub fn show_shortcuts(parent: &gtk::Window, groups: Vec<Group>) {
     let section = gtk::ShortcutsSection::builder()
         .section_name("main")

@@ -1,0 +1,4 @@
+# Words that look like typos and are none.
+[default.extend-words]
+als = "als"   # ambient light sensor, as the kernel names it
+gud = "gud"   # the kernel's USB display driver

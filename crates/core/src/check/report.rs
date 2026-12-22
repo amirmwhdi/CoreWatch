@@ -70,7 +70,10 @@ pub(super) struct Report {
 }
 
 impl Report {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one line of the report, told in one call"
+    )]
     pub(super) fn number(
         &mut self,
         section: &'static str,

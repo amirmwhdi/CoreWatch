@@ -324,7 +324,7 @@ impl CardView {
                 self.memory.set(
                     &format::size(used),
                     &total.map_or_else(String::new, |t| of(format::size(t))),
-                )
+                );
             }
             (_, _, Some(gtt)) => self.memory.set(
                 &format::size(gtt),
@@ -363,7 +363,7 @@ impl CardView {
         match (d.power_w, d.power_needs_root) {
             // An APU's sensor counts the processor too.
             (Some(w), _) if d.power_is_package => {
-                self.power.set(&watts(w), "Whole processor package")
+                self.power.set(&watts(w), "Whole processor package");
             }
             (Some(w), _) => self.power.set(
                 &watts(w),
@@ -373,7 +373,7 @@ impl CardView {
                 .power
                 .set("—", "Turn on Administrator Access in Preferences"),
             (None, false) if d.power_not_kept => {
-                self.power.set("—", "Not reported by this processor")
+                self.power.set("—", "Not reported by this processor");
             }
             (None, false) => self.power.show(false),
         }

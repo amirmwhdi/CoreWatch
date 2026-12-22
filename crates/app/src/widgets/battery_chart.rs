@@ -253,7 +253,7 @@ impl Colors {
 
 fn colors(widget: &impl IsA<gtk::Widget>) -> Colors {
     let fg = widget.color();
-    #[allow(deprecated)]
+    #[allow(deprecated, reason = "GTK 4.14 has no other way to read a theme color")]
     let success = widget
         .style_context()
         .lookup_color("success_color")

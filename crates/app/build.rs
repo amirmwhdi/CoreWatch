@@ -70,8 +70,10 @@ fn write_release(metainfo: &Path, out: &Path) {
     let between = |text: &str, start: &str, end: &str| -> String {
         text.split_once(start)
             .and_then(|(_, rest)| rest.split_once(end))
-            .map(|(inner, _)| inner.to_owned())
-            .unwrap_or_else(|| panic!("no {start}…{end} in {}", metainfo.display()))
+            .map_or_else(
+                || panic!("no {start}…{end} in {}", metainfo.display()),
+                |(inner, _)| inner.to_owned(),
+            )
     };
     let release = between(&text, "<release ", "</release>");
     let version = between(&release, "version=\"", "\"");

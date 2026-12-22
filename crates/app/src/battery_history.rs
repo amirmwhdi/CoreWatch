@@ -119,7 +119,7 @@ pub async fn history(name: &str, span: Duration) -> Result<Vec<Sample>, String> 
             "org.freedesktop.UPower.Device",
             "GetHistory",
             Some(&("charge", span.as_secs() as u32, points).into()),
-            Some(glib::VariantTy::new("(a(udu))").expect("valid type")),
+            glib::VariantTy::new("(a(udu))").ok(),
             gio::DBusCallFlags::NONE,
             5000,
         )

@@ -273,7 +273,7 @@ mod tests {
         Found {
             pci: pci.map(|_| dir.clone()),
             dir,
-            nodes: nodes.iter().map(|n| n.to_string()).collect(),
+            nodes: nodes.iter().map(std::string::ToString::to_string).collect(),
             displays: Vec::new(),
         }
     }

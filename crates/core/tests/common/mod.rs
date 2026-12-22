@@ -1,7 +1,6 @@
 //! Fake machines, shared by the test files.
 
-// Each test file uses its own part of this.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test file uses its own part of this")]
 
 use tuxvitals_core::SysRoot;
 
