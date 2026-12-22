@@ -11,8 +11,10 @@ mod format;
 mod logging;
 mod modules;
 mod preferences;
+mod sampling;
 mod settings;
 mod shortcuts;
+mod toast;
 mod widgets;
 mod window;
 
@@ -261,6 +263,7 @@ mod tests {
             std::rc::Rc::new(std::cell::RefCell::new(None)),
             &pages,
         );
+        super::modules::processes::check_list();
         for module in super::modules::all() {
             let page = (module.page)();
             let frame = super::widgets::PageFrame::new(&page.widget());

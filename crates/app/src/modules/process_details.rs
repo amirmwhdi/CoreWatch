@@ -6,8 +6,9 @@
 //! already has (CPU, memory, GPU) come from its row; the rest is read for
 //! this one process only (`corewatch_core::process::details`).
 
+use super::processes::guard::{self, Act, Verdict};
 use super::processes::{confirm_end, row::ProcessRow};
-use crate::format;
+use crate::{format, toast};
 use adw::prelude::*;
 use corewatch_core::process::net::{tcp_connections, Connection, TcpState};
 use corewatch_core::process::{
@@ -23,9 +24,13 @@ use std::time::{Duration, Instant};
 /// only be made nicer, so the list starts at "Normal".
 const PRIORITIES: [(&str, i32); 4] = [("Normal", 0), ("Low", 5), ("Very Low", 10), ("Lowest", 19)];
 
+/// The value of a row before its first reading.
+const WAITING: &str = "…";
+
 /// Everything the window updates.
 struct Window {
-    pid: u32,
+    process: ProcessRow,
+    source: ProcessSource,
     dialog: adw::Dialog,
     toasts: adw::ToastOverlay,
     banner: adw::Banner,
@@ -43,7 +48,8 @@ struct Window {
     disk_write: adw::ActionRow,
     connections: adw::PreferencesGroup,
     connection_rows: RefCell<Vec<adw::ActionRow>>,
-    shown_connections: RefCell<Option<Vec<Connection>>>,
+    /// What the connection rows show; `None` before the first reading.
+    shown_connections: RefCell<Option<Connections>>,
     suspend: gtk::Button,
     end: gtk::Button,
     /// The last disk counters and when they were read, for the speeds.
@@ -55,77 +61,54 @@ struct Window {
     /// Set while the priority row is being filled, not changed by the user.
     filling: Cell<bool>,
     suspended: Cell<bool>,
+    /// The process could not be read, and that was said.
+    failed: Cell<bool>,
+}
+
+/// The process's TCP connections, as far as they can be known.
+#[derive(Debug, Clone, PartialEq)]
+enum Connections {
+    /// Another user's process: its sockets are out of reach.
+    Unreadable,
+    /// In a network namespace of its own, which cannot be looked into.
+    OwnNetwork,
+    List(Vec<Connection>),
 }
 
 /// Open the details window of `process` over `parent`.
 pub fn show(parent: &gtk::Widget, process: &ProcessRow) {
-    let (pid, start_ticks) = process.key();
-    let source = ProcessSource::detect(&SysRoot::from_env());
     let window = Rc::new(build(process));
 
-    // Suspend / Resume.
+    // The window's widgets live in `window`: what they call holds it weakly,
+    // or it would never be freed.
     window.suspend.connect_clicked(glib::clone!(
-        #[strong]
+        #[weak]
         window,
         move |_| {
-            let signal = if window.suspended.get() {
-                ProcessSignal::Resume
+            if window.suspended.get() {
+                window.signal(ProcessSignal::Resume);
             } else {
-                ProcessSignal::Suspend
-            };
-            let window = window.clone();
-            glib::spawn_future_local(async move {
-                let result =
-                    gio::spawn_blocking(move || send_signal(source, pid, start_ticks, signal))
-                        .await;
-                match result {
-                    Ok(Ok(())) => {
-                        refresh(&window, source, pid, start_ticks).await;
-                    }
-                    Ok(Err(e)) => window.toast(&error_text(&e, "Could not change the process")),
-                    Err(_) => window.toast("Could not change the process"),
-                }
-            });
+                window.ask_to_suspend();
+            }
         }
     ));
-
-    // Priority.
     window.priority.connect_selected_notify(glib::clone!(
-        #[strong]
+        #[weak]
         window,
         move |row| {
             if window.filling.get() {
                 return;
             }
-            let Some(&(_, nice)) = PRIORITIES.get(row.selected() as usize) else {
-                return;
-            };
-            if nice == window.nice.get() {
-                return;
+            if let Some(&(_, nice)) = PRIORITIES.get(row.selected() as usize) {
+                window.change_priority(nice);
             }
-            let window = window.clone();
-            glib::spawn_future_local(async move {
-                let result =
-                    gio::spawn_blocking(move || set_priority(source, pid, start_ticks, nice)).await;
-                match result {
-                    Ok(Ok(())) => window.nice.set(nice),
-                    Ok(Err(e)) => {
-                        window.toast(&error_text(&e, "Could not change the priority"));
-                        window.fill_priority(window.nice.get());
-                    }
-                    Err(_) => window.fill_priority(window.nice.get()),
-                }
-            });
         }
     ));
-
     // End Process…: the same dialog as in the list.
     window.end.connect_clicked(glib::clone!(
-        #[strong]
+        #[weak]
         window,
-        #[strong]
-        process,
-        move |button| confirm_end(button.upcast_ref(), &window.toasts, &process)
+        move |button| confirm_end(button.upcast_ref(), &window.toasts, &window.process)
     ));
 
     window.dialog.present(Some(parent));
@@ -139,54 +122,54 @@ pub fn show(parent: &gtk::Widget, process: &ProcessRow) {
         closed,
         move |_| closed.set(true)
     ));
-    let process = process.clone();
     glib::spawn_future_local(async move {
-        loop {
-            if closed.get() {
-                break;
-            }
-            window.live(&process);
-            // Closed while the details were read: show nothing more.
-            if !refresh(&window, source, pid, start_ticks).await || closed.get() {
-                break;
+        let mut first = true;
+        while !closed.get() {
+            // Nothing to show while Corewatch only runs in the background.
+            if std::mem::take(&mut first) || window.dialog.is_mapped() {
+                window.live();
+                // Closed while the details were read: show nothing more.
+                if !window.refresh().await || closed.get() {
+                    break;
+                }
             }
             glib::timeout_future(Duration::from_secs(1)).await;
         }
     });
 }
 
-/// Read the process's details and show them; `false` once it has ended.
-async fn refresh(window: &Window, source: ProcessSource, pid: u32, start_ticks: u64) -> bool {
-    let read = gio::spawn_blocking(move || {
-        let found = details(source, pid, start_ticks)?;
-        // Connections only when its sockets are known and it has some.
-        let connections = match &found.sockets {
-            Some(sockets) if !sockets.is_empty() => {
-                let all = tcp_connections().unwrap_or_default();
-                Some(
-                    sockets
-                        .iter()
-                        .filter_map(|inode| all.get(inode).cloned())
-                        .collect::<Vec<_>>(),
-                )
-            }
-            Some(_) => Some(Vec::new()),
-            None => None,
-        };
-        Ok::<_, std::io::Error>((found, connections))
-    })
-    .await;
-    match read {
-        Ok(Ok((found, connections))) => {
-            window.show_details(&found);
-            window.show_connections(connections);
-            true
+/// Read a process's details and connections.
+fn read(
+    source: ProcessSource,
+    pid: u32,
+    start_ticks: u64,
+) -> std::io::Result<(Details, Connections)> {
+    let found = details(source, pid, start_ticks)?;
+    let connections = match &found.sockets {
+        None => Connections::Unreadable,
+        // Connections only when it has sockets.
+        Some(sockets) if sockets.is_empty() => Connections::List(Vec::new()),
+        Some(_) if source == ProcessSource::Direct && own_network(pid) => Connections::OwnNetwork,
+        Some(sockets) => {
+            let all = tcp_connections().unwrap_or_default();
+            Connections::List(
+                sockets
+                    .iter()
+                    .filter_map(|inode| all.get(inode).cloned())
+                    .collect(),
+            )
         }
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            window.ended();
-            false
-        }
-        _ => true,
+    };
+    Ok((found, connections))
+}
+
+/// Whether the process is in another network namespace than Corewatch (a
+/// container's): the kernel lists only the connections of one's own.
+fn own_network(pid: u32) -> bool {
+    let namespace = |of: &str| std::fs::read_link(format!("/proc/{of}/ns/net"));
+    match (namespace(&pid.to_string()), namespace("self")) {
+        (Ok(its), Ok(ours)) => its != ours,
+        _ => false,
     }
 }
 
@@ -194,7 +177,9 @@ fn build(process: &ProcessRow) -> Window {
     let row = |title: &str| {
         adw::ActionRow::builder()
             .title(title)
-            .subtitle("…")
+            .subtitle(WAITING)
+            // Command lines and paths are full of "&" and "<".
+            .use_markup(false)
             .subtitle_selectable(true)
             .css_classes(["property"])
             .build()
@@ -215,7 +200,7 @@ fn build(process: &ProcessRow) -> Window {
     let threads = row("Threads");
     let priority = adw::ComboRow::builder()
         .title("Priority")
-        .subtitle("Low priority lets other programs run first")
+        .subtitle("Low priority lets other programs run first. Raising it again may need administrator rights.")
         .model(&gtk::StringList::new(&PRIORITIES.map(|(name, _)| name)))
         .build();
     let process_group = group(
@@ -279,7 +264,8 @@ fn build(process: &ProcessRow) -> Window {
         .build();
 
     Window {
-        pid: process.pid(),
+        process: process.clone(),
+        source: ProcessSource::detect(&SysRoot::from_env()),
         dialog,
         toasts,
         banner,
@@ -305,16 +291,136 @@ fn build(process: &ProcessRow) -> Window {
         nice: Cell::new(0),
         filling: Cell::new(false),
         suspended: Cell::new(false),
+        failed: Cell::new(false),
     }
 }
 
 impl Window {
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
+        self.toasts.add_toast(toast::plain(text));
+    }
+
+    /// Read the process's details and show them; `false` once it has ended.
+    async fn refresh(&self) -> bool {
+        let ((pid, start_ticks), source) = (self.process.key(), self.source);
+        let found = gio::spawn_blocking(move || read(source, pid, start_ticks)).await;
+        match found {
+            Ok(Ok((found, connections))) => {
+                self.failed.set(false);
+                self.show_details(&found);
+                self.show_connections(connections);
+                true
+            }
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.ended();
+                false
+            }
+            Ok(Err(e)) => {
+                self.unreadable(&e.to_string());
+                true
+            }
+            Err(_) => {
+                self.unreadable("the reading stopped");
+                true
+            }
+        }
+    }
+
+    /// The details could not be read: say so once, and leave no row waiting.
+    fn unreadable(&self, why: &str) {
+        if self.failed.replace(true) {
+            return;
+        }
+        tracing::warn!(pid = self.process.pid(), why, "cannot read the process");
+        self.toast("Could not read the process's details");
+        for row in [
+            &self.command,
+            &self.executable,
+            &self.ids,
+            &self.state,
+            &self.started,
+            &self.threads,
+            &self.disk_read,
+            &self.disk_write,
+        ] {
+            if row.subtitle().as_deref() == Some(WAITING) {
+                row.set_subtitle("Not readable");
+            }
+        }
+    }
+
+    /// Suspend the process, after a warning when much depends on it.
+    fn ask_to_suspend(self: &Rc<Self>) {
+        let warning = match guard::check(Act::Suspend, &self.process) {
+            Verdict::Fine => return self.signal(ProcessSignal::Suspend),
+            Verdict::Refuse(why) => return self.toast(why),
+            Verdict::Warn(warning) => warning,
+        };
+        let heading = format::fmt("Suspend “{name}”?", &[("name", &self.process.name())]);
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(warning));
+        dialog.add_responses(&[("cancel", "_Cancel"), ("suspend", "_Suspend")]);
+        dialog.set_response_appearance("suspend", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let window = Rc::downgrade(self);
+        dialog.choose(
+            Some(&self.dialog),
+            gio::Cancellable::NONE,
+            move |response| {
+                if let Some(window) = window.upgrade().filter(|_| response == "suspend") {
+                    window.signal(ProcessSignal::Suspend);
+                }
+            },
+        );
+    }
+
+    /// Suspend or resume, off the main thread, and show what came of it.
+    fn signal(self: &Rc<Self>, signal: ProcessSignal) {
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            let ((pid, start_ticks), source) = (window.process.key(), window.source);
+            let result =
+                gio::spawn_blocking(move || send_signal(source, pid, start_ticks, signal)).await;
+            match result {
+                Ok(Ok(())) => {
+                    window.refresh().await;
+                }
+                Ok(Err(e)) => window.toast(error_text(
+                    e.kind(),
+                    "Only your own processes can be suspended",
+                    "Could not change the process",
+                )),
+                Err(_) => window.toast("Could not change the process"),
+            }
+        });
+    }
+
+    fn change_priority(self: &Rc<Self>, nice: i32) {
+        if nice == self.nice.get() {
+            return;
+        }
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            let ((pid, start_ticks), source) = (window.process.key(), window.source);
+            let result =
+                gio::spawn_blocking(move || set_priority(source, pid, start_ticks, nice)).await;
+            match result {
+                Ok(Ok(())) => return window.nice.set(nice),
+                Ok(Err(e)) => window.toast(error_text(
+                    e.kind(),
+                    "Only your own processes can be changed, and only to a lower priority",
+                    "Could not change the priority",
+                )),
+                Err(_) => window.toast("Could not change the priority"),
+            }
+            // Back to what it is.
+            window.fill_priority(window.nice.get());
+        });
     }
 
     /// The numbers the process list already has.
-    fn live(&self, process: &ProcessRow) {
+    fn live(&self) {
+        let process = &self.process;
         set(&self.cpu, &process.cpu_text());
         set(
             &self.memory,
@@ -354,10 +460,11 @@ impl Window {
     fn show_details(&self, d: &Details) {
         set(
             &self.command,
-            if d.command_line.is_empty() {
-                "None (a kernel thread)"
-            } else {
-                &d.command_line
+            match d.command_line.as_str() {
+                "" if self.process.is_kernel_thread() => "None (a kernel thread)",
+                "" if d.state == 'Z' => "None (it has ended)",
+                "" => "None",
+                line => line,
             },
         );
         set(
@@ -368,7 +475,7 @@ impl Window {
             &self.ids,
             &format::fmt(
                 "{pid} · parent {ppid}",
-                &[("pid", &self.pid), ("ppid", &d.ppid)],
+                &[("pid", &self.process.pid()), ("ppid", &d.ppid)],
             ),
         );
         set(&self.state, state_text(d.state));
@@ -380,6 +487,11 @@ impl Window {
         } else {
             "_Suspend"
         });
+        self.suspend.set_tooltip_text(Some(if d.state == 'T' {
+            "Let the process run again"
+        } else {
+            "Freeze the process until it is resumed"
+        }));
         if d.nice != self.nice.get() || self.priority.selected() == gtk::INVALID_LIST_POSITION {
             self.fill_priority(d.nice);
         }
@@ -387,10 +499,16 @@ impl Window {
         self.pss.set(d.pss);
     }
 
-    /// Select the level of `nice`, or the nearest one below.
+    /// Select the level of `nice`, or the nearest one below. A process that
+    /// runs ahead of the others has no level here: its title says so.
     fn fill_priority(&self, nice: i32) {
         self.filling.set(true);
         self.nice.set(nice);
+        self.priority.set_title(&if nice < 0 {
+            format::fmt("Priority (now high, {nice})", &[("nice", &nice)])
+        } else {
+            String::from("Priority")
+        });
         let index = PRIORITIES
             .iter()
             .rposition(|(_, level)| *level <= nice)
@@ -436,23 +554,28 @@ impl Window {
         set(&self.disk_write, &text(speeds.map(|s| s.1), now.1));
     }
 
-    fn show_connections(&self, connections: Option<Vec<Connection>>) {
-        if *self.shown_connections.borrow() == connections {
+    fn show_connections(&self, connections: Connections) {
+        if self.shown_connections.borrow().as_ref() == Some(&connections) {
             return;
         }
         for row in self.connection_rows.take() {
             self.connections.remove(&row);
         }
         let rows: Vec<adw::ActionRow> = match &connections {
-            None => vec![note("Not readable for another user's process without Administrator Access (Preferences)")],
-            Some(list) if list.is_empty() => vec![note("No TCP connections")],
-            Some(list) => list.iter().map(connection_row).collect(),
+            Connections::Unreadable => vec![note(
+                "Not readable for another user's process without Administrator Access (Preferences)",
+            )],
+            Connections::OwnNetwork => vec![note(
+                "In a network of its own (a container): its connections cannot be listed",
+            )],
+            Connections::List(list) if list.is_empty() => vec![note("No TCP connections")],
+            Connections::List(list) => list.iter().map(connection_row).collect(),
         };
         for row in &rows {
             self.connections.add(row);
         }
         *self.connection_rows.borrow_mut() = rows;
-        *self.shown_connections.borrow_mut() = connections;
+        *self.shown_connections.borrow_mut() = Some(connections);
     }
 
     fn ended(&self) {
@@ -515,7 +638,8 @@ fn state_text(state: char) -> &'static str {
         'R' => "Running",
         'S' => "Sleeping",
         'D' => "Waiting for the disk",
-        'T' | 't' => "Suspended",
+        'T' => "Suspended",
+        't' => "Stopped by a debugger",
         'Z' => "Ended, waiting for its parent (zombie)",
         'I' => "Idle",
         _ => "Unknown",
@@ -533,23 +657,72 @@ fn started_text(started_secs: f64) -> String {
     let Ok(at) = now.add_seconds(started_secs - uptime) else {
         return String::from("Unknown");
     };
-    let same_day = at.ymd() == now.ymd();
-    let pattern = if same_day {
-        "Today at %H:%M"
+    let time = format!("{:02}:{:02}", at.hour(), at.minute());
+    if at.ymd() == now.ymd() {
+        format::fmt("Today at {time}", &[("time", &time)])
     } else {
-        "%e %b %Y at %H:%M"
-    };
-    at.format(pattern)
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_else(|_| String::from("Unknown"))
+        // Not from `format`, whose month names follow the system's language.
+        let (year, month, day) = at.ymd();
+        format::fmt(
+            "{day} {month} {year} at {time}",
+            &[
+                ("day", &day),
+                ("month", &month_name(month)),
+                ("year", &year),
+                ("time", &time),
+            ],
+        )
+    }
 }
 
-fn error_text(e: &std::io::Error, otherwise: &str) -> String {
-    match e.kind() {
-        std::io::ErrorKind::PermissionDenied => {
-            String::from("Only your own processes can be changed, and only to a lower priority")
-        }
-        std::io::ErrorKind::NotFound => String::from("The process has already ended"),
-        _ => otherwise.to_owned(),
+fn month_name(month: i32) -> &'static str {
+    const NAMES: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    usize::try_from(month - 1)
+        .ok()
+        .and_then(|i| NAMES.get(i))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// What to say about a change that failed; `denied`: when it is not allowed.
+fn error_text<'a>(kind: std::io::ErrorKind, denied: &'a str, otherwise: &'a str) -> &'a str {
+    match kind {
+        std::io::ErrorKind::PermissionDenied => denied,
+        std::io::ErrorKind::NotFound => "The process has already ended",
+        _ => otherwise,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_in_english() {
+        assert_eq!(month_name(1), "Jan");
+        assert_eq!(month_name(12), "Dec");
+        assert_eq!(month_name(0), "");
+        assert!(started_text(0.0).contains(" at ") || started_text(0.0) == "Unknown");
+    }
+
+    #[test]
+    fn errors_say_what_was_refused() {
+        use std::io::ErrorKind;
+        assert_eq!(error_text(ErrorKind::PermissionDenied, "no", "x"), "no");
+        assert_eq!(error_text(ErrorKind::Other, "no", "x"), "x");
+    }
+
+    #[test]
+    fn this_process_shares_its_own_network() {
+        assert!(!own_network(std::process::id()));
+        let me = std::process::id();
+        let stat = std::fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
+        let start = corewatch_core::process::parse_proc_stat(stat.trim_end())
+            .unwrap()
+            .start_ticks;
+        let (_, connections) = read(ProcessSource::Direct, me, start).unwrap();
+        assert!(matches!(connections, Connections::List(_)));
     }
 }
