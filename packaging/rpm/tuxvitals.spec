@@ -9,10 +9,9 @@ URL:            https://github.com/amirmwhdi/TuxVitals
 # COPR enable "Internet access during builds" for this package.
 Source0:        %{url}/archive/v%{version}/TuxVitals-%{version}.tar.gz
 
-# The release profile keeps the function names, for the log's backtraces, and
-# nothing else to split off.
+# No debuginfo package. rpm takes the debug information out of the program and
+# leaves the function names, for the log's backtraces.
 %global debug_package %{nil}
-%global __strip /bin/true
 
 BuildRequires:  cargo
 BuildRequires:  rust
