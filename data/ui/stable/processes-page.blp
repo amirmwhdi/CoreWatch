@@ -4,73 +4,130 @@ using Adw 1;
 // Processes page: a search bar and buttons above a sortable table. The
 // table's columns and model are set up in processes.rs.
 template $CwProcessesPage: Adw.Bin {
-  child: Adw.ToastOverlay toasts {
-    child: Box {
-      orientation: vertical;
+  child: Adw.BreakpointBin {
+    width-request: 344;
+    height-request: 150;
 
-      Box {
-        spacing: 6;
+    // A narrow window: what a right click or Enter on the table does too
+    // leaves the toolbar.
+    Adw.Breakpoint {
+      condition ("max-width: 460px")
 
-        styles [
-          "cw-toolbar",
-        ]
+      setters {
+        columns_button.visible: false;
+        details_button.visible: false;
+        end_button.label: "End…";
+      }
+    }
 
-        SearchEntry search {
-          placeholder-text: "Search by name or ID";
-          hexpand: true;
-        }
+    child: Adw.ToastOverlay toasts {
+      child: Box {
+        orientation: vertical;
 
-        ToggleButton group {
-          icon-name: "view-app-grid-symbolic";
-          tooltip-text: "Group by App";
-        }
-
-        ToggleButton gpu_only {
-          icon-name: "video-display-symbolic";
-          tooltip-text: "Only Processes Using a Graphics Card";
-        }
-
-        ToggleButton mine {
-          icon-name: "avatar-default-symbolic";
-          tooltip-text: "Only My Processes";
-        }
-
-        Button details_button {
-          icon-name: "help-about-symbolic";
-          tooltip-text: "Details";
-          sensitive: false;
-        }
-
-        Button end_button {
-          label: "End Process…";
-          sensitive: false;
+        Box {
+          spacing: 6;
 
           styles [
-            "destructive-action",
+            "cw-toolbar",
           ]
+
+          SearchEntry search {
+            placeholder-text: "Search by name, user or ID";
+            // Room for a short word at least; it grows with the window.
+            width-chars: 6;
+            hexpand: true;
+          }
+
+          ToggleButton group {
+            icon-name: "view-app-grid-symbolic";
+            tooltip-text: "Group by App";
+          }
+
+          ToggleButton gpu_only {
+            icon-name: "video-display-symbolic";
+            tooltip-text: "Only Processes Using a Graphics Card";
+          }
+
+          ToggleButton mine {
+            icon-name: "avatar-default-symbolic";
+            tooltip-text: "Only My Processes";
+          }
+
+          MenuButton columns_button {
+            icon-name: "view-more-symbolic";
+            tooltip-text: "Columns";
+          }
+
+          Button details_button {
+            icon-name: "help-about-symbolic";
+            tooltip-text: "Details";
+            sensitive: false;
+          }
+
+          Button end_button {
+            label: "End Process…";
+            sensitive: false;
+
+            styles [
+              "destructive-action",
+            ]
+          }
         }
-      }
 
-      // Shown while other users' processes show no graphics, network or
-      // disk use and the system service could read them (processes.rs).
-      Adw.Banner admin_banner {
-        title: "Other users' processes show no graphics, network or disk use without administrator access";
-        button-label: "Preferences";
-        action-name: "app.preferences";
-        revealed: false;
-      }
+        // Shown while other users' processes show no graphics, network or
+        // disk use and the system service could read them (processes.rs), until
+        // it is closed.
+        Revealer admin_note {
+          reveal-child: false;
 
-      ScrolledWindow {
-        vexpand: true;
+          child: Box {
+            spacing: 6;
 
-        child: ColumnView columns {
-          reorderable: false;
+            styles [
+              "cw-toolbar",
+            ]
 
-          styles [
-            "data-table",
-          ]
-        };
-      }
+            Label {
+              label: "Other users' processes show no graphics, network or disk use without administrator access";
+              wrap: true;
+              xalign: 0;
+              hexpand: true;
+
+              styles [
+                "dim-label",
+              ]
+            }
+
+            Button {
+              label: "Preferences";
+              action-name: "app.preferences";
+              valign: center;
+            }
+
+            Button admin_note_close {
+              icon-name: "window-close-symbolic";
+              tooltip-text: "Do Not Show Again";
+              valign: center;
+
+              styles [
+                "flat",
+              ]
+            }
+          };
+        }
+
+        ScrolledWindow {
+          vexpand: true;
+
+          child: ColumnView columns {
+            reorderable: false;
+
+            styles [
+              "data-table",
+            ]
+          };
+        }
+      };
     };
   };
 }

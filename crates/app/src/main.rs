@@ -3,6 +3,7 @@
 mod admin;
 mod alerts;
 mod app_icons;
+mod autostart;
 mod battery_history;
 mod compat;
 mod config;
@@ -12,38 +13,91 @@ mod logging;
 mod modules;
 mod pages;
 mod preferences;
+mod sampling;
 mod settings;
 mod shortcuts;
+mod toast;
 mod widgets;
 mod window;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::path::PathBuf;
 
 fn main() -> glib::ExitCode {
     english_only();
 
-    // Our own flags are handled here, before GApplication sees the arguments.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let has = |short: &str, long: &str| args.iter().any(|a| a == short || a == long);
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match command(&args) {
+        Ok(Command::Run {
+            verbose,
+            background,
+        }) => run(verbose, background),
+        Ok(Command::Version) => {
+            println!("corewatch {}", config::VERSION);
+            glib::ExitCode::SUCCESS
+        }
+        Ok(Command::Help) => {
+            print_help();
+            glib::ExitCode::SUCCESS
+        }
+        Ok(Command::CheckReadings) => check_readings(),
+        Ok(Command::DumpHardware(file)) => dump_hardware(file),
+        Err(problem) => {
+            eprintln!("corewatch: {problem}\nTry 'corewatch --help' for the options.");
+            glib::ExitCode::from(2)
+        }
+    }
+}
 
-    if has("-V", "--version") {
-        println!("corewatch {}", config::VERSION);
-        return glib::ExitCode::SUCCESS;
-    }
-    if has("-h", "--help") {
-        print_help();
-        return glib::ExitCode::SUCCESS;
-    }
-    if has("", "--check-readings") {
-        return check_readings();
-    }
-    if let Some(i) = args.iter().position(|a| a == "--dump-hardware") {
-        return dump_hardware(args.get(i + 1).map(std::path::PathBuf::from));
-    }
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Run { verbose: bool, background: bool },
+    Version,
+    Help,
+    CheckReadings,
+    DumpHardware(Option<PathBuf>),
+}
 
+/// Read the arguments. All of them are Corewatch's own: GApplication sees
+/// none.
+fn command(args: &[std::ffi::OsString]) -> Result<Command, String> {
+    let (mut verbose, mut background) = (false, false);
+    let mut other = None;
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let asked = match arg.to_str().unwrap_or_default() {
+            "-v" | "--verbose" => {
+                verbose = true;
+                continue;
+            }
+            autostart::BACKGROUND_FLAG => {
+                background = true;
+                continue;
+            }
+            "-V" | "--version" => Command::Version,
+            "-h" | "--help" => Command::Help,
+            "--check-readings" => Command::CheckReadings,
+            // The file, unless another option follows.
+            "--dump-hardware" => Command::DumpHardware(
+                args.next_if(|a| !a.to_string_lossy().starts_with('-'))
+                    .map(PathBuf::from),
+            ),
+            _ => return Err(format!("unknown option '{}'", arg.to_string_lossy())),
+        };
+        other = other.or(Some(asked));
+    }
+    Ok(other.unwrap_or(Command::Run {
+        verbose,
+        background,
+    }))
+}
+
+/// Run the app. `background`: without its window, to send alerts.
+fn run(verbose: bool, background: bool) -> glib::ExitCode {
     // Logging starts before anything else; the guard flushes the log file on exit.
-    let _log_guard = logging::init(has("-v", "--verbose"));
+    let _log_guard = logging::init(verbose);
 
     // The UI (Blueprint templates, style.css) is compiled into the binary by build.rs.
     if let Err(error) = register_resources() {
@@ -59,16 +113,31 @@ fn main() -> glib::ExitCode {
     // GTK takes the text direction from the system language's script, not
     // from translations: keep the English interface left to right.
     app.connect_startup(|_| gtk::Widget::set_default_direction(gtk::TextDirection::Ltr));
-    app.connect_activate(window::present);
+    // The first activation is this process's own; a later one comes from a
+    // Corewatch started again, which wants to see the window.
+    let hidden = std::cell::Cell::new(background);
+    app.connect_activate(move |app| {
+        if !hidden.take() {
+            window::present(app);
+        } else if !window::start_hidden(app) {
+            tracing::warn!("not started: Keep Watching in the Background is off in Preferences");
+        }
+    });
     // One Corewatch per session: when one runs already, this process only
     // asks it to show its window and exits. Say so, or a Corewatch that is
     // stuck, hidden or on another display looks like one that never starts.
     match app.register(gio::Cancellable::NONE) {
+        Ok(()) if app.is_remote() && background => {
+            tracing::info!("already running: nothing to start in the background");
+            return glib::ExitCode::SUCCESS;
+        }
         Ok(()) if app.is_remote() => already_running(&app),
         Ok(()) => {}
         Err(error) => {
-            // GTK then runs without the session bus, as its own instance.
+            // Running would register again and end the same way: go without
+            // the session bus's say, as an instance of its own.
             tracing::warn!(%error, "cannot register on the session bus");
+            app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
         }
     }
     let code = app.run_with_args::<&str>(&[]);
@@ -128,8 +197,6 @@ fn english_only() {
     std::env::set_var("LANGUAGE", "en");
 }
 
-/// `--dump-hardware`: copy what Corewatch reads into a `.tar.gz` that a
-/// bug report can carry, and that tests can read back.
 /// `--check-readings`: what Corewatch reads, next to what the system's own
 /// tools report, for this machine. Fails when a value differs.
 fn check_readings() -> glib::ExitCode {
@@ -155,6 +222,8 @@ fn check_readings() -> glib::ExitCode {
     }
 }
 
+/// `--dump-hardware`: copy what Corewatch reads into a `.tar.gz` that a
+/// bug report can carry, and that tests can read back.
 fn dump_hardware(file: Option<std::path::PathBuf>) -> glib::ExitCode {
     let stamp = glib::DateTime::now_local()
         .and_then(|d| d.format("%Y%m%d-%H%M%S"))
@@ -230,6 +299,9 @@ fn print_help() {
 
 Options:
   -v, --verbose   Detailed logs in the terminal and the log file
+      --background
+                  Start without a window, to send alerts (needs Preferences >
+                  Keep Watching in the Background)
       --check-readings
                   Compare every reading with what the system's own tools
                   report (sensors, free, df, upower, iw, nvidia-smi, ...)
@@ -267,10 +339,9 @@ mod tests {
             .build();
         let _window = super::window::Window::new(&app);
         let pages = [("cpu".to_owned(), "Processor".to_owned())];
-        let _pref = super::preferences::PreferencesDialog::new(
-            std::rc::Rc::new(std::cell::RefCell::new(None)),
-            &pages,
-        );
+        let _pref = super::preferences::PreferencesDialog::new(&pages);
+        super::window::check_sidebar(&app);
+        super::modules::processes::check_list();
         for module in super::modules::all() {
             let page = (module.page)();
             let frame = super::widgets::PageFrame::new(&page.widget());
@@ -281,5 +352,36 @@ mod tests {
             assert!(!frame.set_has_data(true));
         }
         super::modules::checks::run();
+    }
+
+    #[test]
+    fn the_command_line() {
+        use super::{command, Command};
+        let read = |args: &[&str]| {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            command(&args)
+        };
+        let run = |verbose, background| {
+            Ok(Command::Run {
+                verbose,
+                background,
+            })
+        };
+        assert_eq!(read(&[]), run(false, false));
+        assert_eq!(read(&["-v"]), run(true, false));
+        assert_eq!(read(&["--background", "--verbose"]), run(true, true));
+        assert_eq!(read(&["-v", "--version"]), Ok(Command::Version));
+        assert_eq!(read(&["--dump-hardware"]), Ok(Command::DumpHardware(None)));
+        assert_eq!(
+            read(&["--dump-hardware", "a.tar.gz"]),
+            Ok(Command::DumpHardware(Some("a.tar.gz".into())))
+        );
+        // An option is no file name.
+        assert_eq!(
+            read(&["--dump-hardware", "--verbose"]),
+            Ok(Command::DumpHardware(None))
+        );
+        assert_eq!(read(&["--verbos"]), Err("unknown option '--verbos'".into()));
+        assert_eq!(read(&[""]), Err("unknown option ''".into()));
     }
 }

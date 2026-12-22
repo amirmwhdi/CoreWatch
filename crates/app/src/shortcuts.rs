@@ -3,7 +3,7 @@
 
 /// One row of the Keyboard Shortcuts window.
 pub struct Shortcut {
-    /// Translated title shown in the window.
+    /// Title shown in the window.
     pub title: String,
     /// Accelerators as GTK parses them, e.g. `"<primary>q"`. The first one is
     /// shown; a range like `"<primary>1...<primary>9"` is only shown.

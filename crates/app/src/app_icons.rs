@@ -18,8 +18,9 @@ pub const FALLBACK: &str = "application-x-executable";
 /// The same icon in one colour, for an icon theme without the full-colour one.
 const FALLBACK_SYMBOLIC: &str = "application-x-executable-symbolic";
 
-/// Process name (lowercase) to icon.
+/// Icons and names of the installed apps.
 pub struct AppIcons {
+    /// Process name (lowercase) to icon.
     icons: HashMap<String, gio::Icon>,
     /// Desktop ID (lowercase) to the app's name and icon.
     apps: HashMap<String, (String, gio::Icon)>,
@@ -151,10 +152,11 @@ fn add_icon_paths(dirs: &[PathBuf]) {
         return;
     };
     let theme = gtk::IconTheme::for_display(&display);
+    let known = theme.search_path();
     for dir in dirs {
         for sub in ["icons", "pixmaps"] {
             let path = dir.join(sub);
-            if path.is_dir() {
+            if path.is_dir() && !known.contains(&path) {
                 theme.add_search_path(&path);
             }
         }
@@ -184,9 +186,10 @@ fn read_desktop(
     if get("Type").as_deref() != Some("Application") {
         return;
     }
-    let Some(icon) = get("Icon").filter(|i| !i.is_empty()) else {
-        return;
-    };
+    // An app without an icon still has a name for its group.
+    let icon = get("Icon")
+        .filter(|i| !i.is_empty())
+        .unwrap_or_else(|| FALLBACK.to_owned());
     // A host path; inside Flatpak the host's /usr is under /run/host.
     let icon = match icon.strip_prefix("/usr/") {
         Some(rest) if flatpak => format!("/run/host/usr/{rest}"),
@@ -229,7 +232,9 @@ fn read_desktop(
 
 /// The program an `Exec` line starts: `env A=B foo %U` gives `foo`,
 /// `flatpak run --command=foo org.App` gives `foo`, and `flatpak run
-/// org.example.App` gives `app` (matched through the app id).
+/// org.example.App` gives `app` (matched through the app id). An app that a
+/// script runner starts (`python3 /usr/bin/foo`) gives the script: the
+/// runner starts many programs, and none of them is this app.
 pub fn exec_program(exec: &str) -> Option<String> {
     let mut words = exec.split_whitespace().map(|w| w.trim_matches('"'));
     let mut program = words.next()?;
@@ -244,7 +249,43 @@ pub fn exec_program(exec: &str) -> Option<String> {
         let app = rest.iter().find(|w| !w.starts_with('-') && **w != "run")?;
         return app.rsplit('.').next().map(str::to_owned);
     }
+    if is_runner(base(program)) {
+        // The script, not an option or the text of `sh -c`.
+        let script = words.next().filter(|w| !w.starts_with('-'))?;
+        return Some(base(script).to_owned());
+    }
     Some(base(program).to_owned())
+}
+
+/// Whether `program` only runs what its arguments name: a script's
+/// interpreter, or a launcher.
+fn is_runner(program: &str) -> bool {
+    const RUNNERS: &[&str] = &[
+        "sh",
+        "bash",
+        "dash",
+        "zsh",
+        "fish",
+        "ksh",
+        "python",
+        "perl",
+        "ruby",
+        "node",
+        "gjs",
+        "java",
+        "mono",
+        "wine",
+        "lua",
+        "php",
+        "pkexec",
+        "sudo",
+        "xdg-open",
+        "gtk-launch",
+        "electron",
+    ];
+    // python3, python3.13, electron37
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    RUNNERS.contains(&name)
 }
 
 fn base(path: &str) -> &str {
@@ -274,5 +315,23 @@ mod tests {
             exec_program("flatpak run org.gnome.Calculator").as_deref(),
             Some("Calculator")
         );
+    }
+
+    #[test]
+    fn a_script_runner_is_not_the_app() {
+        assert_eq!(
+            exec_program("python3 /usr/bin/hplip-toolbox --x").as_deref(),
+            Some("hplip-toolbox")
+        );
+        assert_eq!(exec_program("sh -c \"foo --bar\"").as_deref(), None);
+        assert_eq!(
+            exec_program("env A=1 python3.13 /opt/a/main.py").as_deref(),
+            Some("main.py")
+        );
+        assert_eq!(
+            exec_program("electron37 /usr/lib/code/code.js").as_deref(),
+            Some("code.js")
+        );
+        assert_eq!(exec_program("shotwell %U").as_deref(), Some("shotwell"));
     }
 }

@@ -26,7 +26,11 @@ mod imp {
         #[template_child]
         pub columns: TemplateChild<gtk::ColumnView>,
         #[template_child]
-        pub admin_banner: TemplateChild<adw::Banner>,
+        pub columns_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub admin_note: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub admin_note_close: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]

@@ -43,6 +43,8 @@ thread_local! {
     /// How far back every graph reaches, in µs (Preferences, "Graph
     /// History").
     static SPAN: Cell<i64> = const { Cell::new(60_000_000) };
+    /// How often a value comes, in µs, as the sampler was last told.
+    static EXPECTED: Cell<i64> = const { Cell::new(DEFAULT_INTERVAL_US) };
     /// Whether graphs scroll between samples (Preferences, "Smooth Graphs").
     static SMOOTH: Cell<bool> = const { Cell::new(true) };
     /// The system's power saver mode is on: no scrolling, whatever SMOOTH says.
@@ -122,6 +124,13 @@ pub fn set_span(minutes: u32) {
         graph.imp().forget_old();
         graph.imp().changed();
     });
+}
+
+/// Values now come every `interval`: less often while Corewatch watches from
+/// the background, which is no break in the line.
+pub fn set_interval(interval: Duration) {
+    let us = i64::try_from(interval.as_micros()).unwrap_or(DEFAULT_INTERVAL_US);
+    EXPECTED.with(|e| e.set(us));
 }
 
 /// Start the timer that moves the graphs, unless it runs.
@@ -223,6 +232,8 @@ mod imp {
         pub announced: RefCell<String>,
         /// Time between values, measured and smoothed, in µs.
         pub interval: Cell<i64>,
+        /// [`EXPECTED`] when the last value came.
+        pub expected: Cell<i64>,
         /// The time at the right edge when last drawn.
         pub drawn_at: Cell<i64>,
         /// The value at the top edge: 1.0, or on its way to `target`.
@@ -245,6 +256,7 @@ mod imp {
                 captions: Cell::new(false),
                 announced: RefCell::default(),
                 interval: Cell::new(DEFAULT_INTERVAL_US),
+                expected: Cell::new(DEFAULT_INTERVAL_US),
                 drawn_at: Cell::new(0),
                 top: Cell::new(1.0),
                 target: Cell::new(1.0),
@@ -299,7 +311,14 @@ mod imp {
             let now = clock_us(true);
             let mut points = self.points.borrow_mut();
             let elapsed = points.back().map(|last| now - last.t);
-            let after_gap = elapsed.is_some_and(|e| series::is_gap(e, self.interval.get()));
+            // The wait for this value may have begun at the interval before.
+            let expected = EXPECTED.with(Cell::get);
+            let longest = self
+                .interval
+                .get()
+                .max(expected)
+                .max(self.expected.replace(expected));
+            let after_gap = elapsed.is_some_and(|e| series::is_gap(e, longest));
             if let (Some(elapsed), false) = (elapsed, after_gap) {
                 let measured = elapsed.clamp(MIN_INTERVAL_US, MAX_INTERVAL_US);
                 // Smooth out timer jitter; follow a new update speed in a
