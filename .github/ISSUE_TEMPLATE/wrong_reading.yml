@@ -1,0 +1,42 @@
+name: A wrong or missing value
+description: A temperature, speed, name or size that is not right on your hardware
+labels: [bug, hardware]
+body:
+  - type: textarea
+    id: value
+    attributes:
+      label: Which value?
+      description: What does Corewatch show, what should it be, and how do you know?
+      placeholder: The Graphics page shows no fan; `sensors` says 1200 RPM.
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      description: The part it is about, and the computer's model.
+      placeholder: Radeon RX 6800 in a desktop with an ASUS B550 board
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version, distribution and kernel
+      placeholder: Corewatch 0.7.0, Arch Linux, kernel 6.18
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of `corewatch --check-readings`
+      render: text
+  - type: textarea
+    id: dump
+    attributes:
+      label: Hardware copy
+      description: >-
+        `corewatch --dump-hardware` saves the system files Corewatch reads,
+        which lets us turn your machine into a test. Issues are public: look
+        through it before you attach it. **Not from version 0.7.0 or older**:
+        those copies hold serial numbers, your Wi-Fi card's address and your
+        user name.

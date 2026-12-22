@@ -1,0 +1,22 @@
+name: An idea
+description: Something Corewatch should do or show
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to find out or do?
+      description: The need behind the idea; there may be more than one way to meet it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should Corewatch do?
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Does another program do it well?
+      description: A screenshot or a link helps.

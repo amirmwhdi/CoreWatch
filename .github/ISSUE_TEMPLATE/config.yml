@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/amirmwhdi/CoreWatch/security/advisories/new
+    about: Report it privately, not as an issue.
+  - name: How to contribute
+    url: https://github.com/amirmwhdi/CoreWatch/blob/main/CONTRIBUTING.md
+    about: Setting up, code style and tests.
