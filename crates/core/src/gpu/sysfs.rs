@@ -27,8 +27,11 @@ pub struct Files {
     /// Intel GT clock in MHz, now and at most.
     pub act_mhz: Option<PathBuf>,
     pub max_mhz: Option<PathBuf>,
-    /// Intel: milliseconds the GT has spent idle (in RC6) since boot.
-    pub idle_ms: Option<PathBuf>,
+    /// The card's hwmon folder.
+    pub hwmon: Option<PathBuf>,
+    /// Intel: milliseconds each GT has spent idle (in RC6) since boot: the
+    /// main one, then, from Meteor Lake on, the media engines'.
+    pub idle_ms: Vec<PathBuf>,
     /// hwmon temperature channels (`temp1`, `temp2`, …), the first one
     /// (amdgpu's edge sensor) first.
     pub temps: Vec<PathBuf>,
@@ -88,8 +91,11 @@ pub fn find_files(
     driver: Option<&str>,
 ) -> Files {
     let existing = |p: PathBuf| p.is_file().then_some(p);
-    let mut files = Files::default();
-    if let Some(hwmon) = first_child(&dir.join("hwmon"), "hwmon") {
+    let mut files = Files {
+        hwmon: hwmon_dir(dir),
+        ..Files::default()
+    };
+    if let Some(hwmon) = files.hwmon.clone() {
         let h = |f: &str| existing(hwmon.join(f));
         files.temps = (1..=32)
             .filter(|i| hwmon.join(format!("temp{i}_input")).is_file())
@@ -142,7 +148,10 @@ pub fn find_files(
             files.act_mhz = existing(gt.join("freq0/act_freq"));
             files.max_mhz = existing(gt.join("freq0/max_freq"));
             files.rp0_mhz = existing(gt.join("freq0/rp0_freq"));
-            files.idle_ms = existing(gt.join("gtidle/idle_residency_ms"));
+            files.idle_ms = ["tile0/gt0", "tile0/gt1"]
+                .iter()
+                .filter_map(|gt| existing(dir.join(gt).join("gtidle/idle_residency_ms")))
+                .collect();
             files.throttle = existing(gt.join("freq0/throttle/reasons")).map(ThrottleSource::Xe);
         }
         (GpuVendor::Intel, _) => {
@@ -164,13 +173,18 @@ pub fn find_files(
                     .find(|dir| dir.join("throttle_reason_status").is_file())
                     .map(ThrottleSource::I915);
                 // RC6 counts idle time only while it is enabled.
-                files.idle_ms = [card.join("gt/gt0"), card.join("power")]
+                let counter = |dir: PathBuf| {
+                    let off =
+                        fs::read_to_string(dir.join("rc6_enable")).is_ok_and(|s| s.trim() == "0");
+                    existing(dir.join("rc6_residency_ms")).filter(|_| !off)
+                };
+                let main = [card.join("gt/gt0"), card.join("power")]
                     .into_iter()
                     .find(|dir| dir.join("rc6_residency_ms").is_file())
-                    .filter(|dir| {
-                        fs::read_to_string(dir.join("rc6_enable")).map_or(true, |s| s.trim() != "0")
-                    })
-                    .map(|dir| dir.join("rc6_residency_ms"));
+                    .and_then(counter);
+                // The media GT says something only beside the main one.
+                let media = main.as_ref().and_then(|_| counter(card.join("gt/gt1")));
+                files.idle_ms = main.into_iter().chain(media).collect();
             }
         }
         _ => {}
@@ -291,6 +305,11 @@ fn link_device(pci: &Path, vendor: GpuVendor) -> PathBuf {
         link = parent.to_owned();
     }
     link
+}
+
+/// The hwmon chip of the device `dir`.
+pub fn hwmon_dir(dir: &Path) -> Option<PathBuf> {
+    first_child(&dir.join("hwmon"), "hwmon")
 }
 
 /// The first entry of `dir` whose name starts with `prefix`, by name.
@@ -436,7 +455,7 @@ pub fn read_specs(f: &Files) -> Specs {
     }
 }
 
-/// Why Intel's GT runs slower than it could.
+/// Why the card runs slower than it could.
 fn read_throttle(source: &ThrottleSource) -> Option<Vec<Throttle>> {
     let names: Vec<String> = match source {
         ThrottleSource::AmdMetrics(file) => {
@@ -565,7 +584,6 @@ fn read_temp(channel: &Path) -> Option<Temp> {
     })
 }
 
-/// A temperature in °C, or `None` outside [`TEMP_RANGE_C`].
 /// The label of [`cpu_package_temp`]'s reading.
 pub const SHARED_PACKAGE: &str = "shared-package";
 
@@ -575,7 +593,7 @@ pub fn cpu_package_temp(root: &crate::SysRoot) -> Option<Temp> {
     let dir = fs::read_dir(root.sys_path("class/hwmon")).ok()?;
     for chip in dir.flatten() {
         let path = chip.path();
-        if fs::read_to_string(path.join("name")).ok()?.trim() != "coretemp" {
+        if !fs::read_to_string(path.join("name")).is_ok_and(|n| n.trim() == "coretemp") {
             continue;
         }
         for n in 1..=4 {
@@ -602,6 +620,7 @@ pub fn cpu_package_temp(root: &crate::SysRoot) -> Option<Temp> {
     None
 }
 
+/// A temperature in °C, or `None` outside [`TEMP_RANGE_C`].
 pub fn celsius(c: i64) -> Option<u32> {
     TEMP_RANGE_C
         .contains(&c)

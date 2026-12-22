@@ -471,3 +471,135 @@ mod sensors {
         assert_eq!(shown, [("nct6798", 30.0)]);
     }
 }
+
+mod graphics {
+    use super::*;
+    use corewatch_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
+    use corewatch_core::gpu::{GpuCollector, GpuDevice, Missing, Reading};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct NoNvml;
+    impl NvmlLibrary for NoNvml {
+        fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+            Err(NvmlUnavailable::Missing)
+        }
+    }
+
+    /// Counts the sessions that are open.
+    struct CountedNvml(Arc<AtomicUsize>);
+    struct CountedSession(Arc<AtomicUsize>);
+    impl NvmlLibrary for CountedNvml {
+        fn open(&self) -> Result<Box<dyn NvmlSession>, NvmlUnavailable> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(CountedSession(Arc::clone(&self.0))))
+        }
+    }
+    impl NvmlSession for CountedSession {
+        fn device(&mut self, _: &str) -> Option<usize> {
+            Some(0)
+        }
+        fn name(&self, _: usize) -> Option<String> {
+            None
+        }
+        fn read(&self, _: usize) -> Reading {
+            Reading::default()
+        }
+        fn processes(&self, _: usize, since: u64) -> (Vec<NvmlProcess>, u64) {
+            (Vec::new(), since)
+        }
+    }
+    impl Drop for CountedSession {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn collector(root: &SysRoot) -> GpuCollector {
+        GpuCollector::with_nvml(root, Box::new(NoNvml))
+            .unwrap()
+            .rediscover_every(Duration::ZERO)
+    }
+
+    fn read(c: &mut GpuCollector, root: &SysRoot) -> Vec<GpuDevice> {
+        let mut snap = Snapshot::new();
+        c.collect(root, &mut snap).unwrap();
+        snap.gpu.unwrap().devices
+    }
+
+    #[test]
+    fn a_card_allowed_to_sleep_later_on_is_seen_to() {
+        let t = Tree::new("gpu-power-control");
+        let card = t.pci("0000:03:00.0", "1002", "030000", "amdgpu");
+        t.write(&format!("{card}/gpu_busy_percent"), "0\n");
+        // On the charger, a power tool keeps the card on.
+        t.write(&format!("{card}/power/control"), "on\n");
+        let root = t.root();
+        let mut c = collector(&root);
+        assert!(!read(&mut c, &root)[0].info.sleeps_when_idle);
+        t.write(&format!("{card}/power/control"), "auto\n");
+        assert!(read(&mut c, &root)[0].info.sleeps_when_idle);
+    }
+
+    #[test]
+    fn sensors_that_show_up_after_the_card_are_found() {
+        let t = Tree::new("gpu-late-hwmon");
+        let card = t.pci("0000:03:00.0", "1002", "030000", "amdgpu");
+        t.write(&format!("{card}/gpu_busy_percent"), "10\n");
+        let root = t.root();
+        let mut c = collector(&root);
+        assert_eq!(read(&mut c, &root)[0].temp_c, None);
+        t.write(&format!("{card}/hwmon/hwmon4/temp1_input"), "61000\n");
+        let device = read(&mut c, &root).remove(0);
+        assert_eq!(device.temp_c, Some(61));
+        assert_eq!(device.load, Ok(0.1));
+    }
+
+    /// Meteor Lake and later have the video engines on a GT of their own.
+    #[test]
+    fn a_video_keeps_the_media_engines_busy() {
+        let t = Tree::new("gpu-media-gt");
+        let card = t.pci("0000:00:02.0", "8086", "030000", "xe");
+        let idle = |gt: u32, ms: u64| {
+            t.write(
+                &format!("{card}/tile0/gt{gt}/gtidle/idle_residency_ms"),
+                &format!("{ms}\n"),
+            );
+        };
+        idle(0, 1_000_000);
+        idle(1, 0);
+        let root = t.root();
+        let mut c = collector(&root);
+        assert_eq!(read(&mut c, &root)[0].load, Err(Missing::Measuring));
+        // The 3D engine idles all the time. The media GT's counter stands
+        // at zero: it may not be kept at all, and is not believed.
+        std::thread::sleep(Duration::from_millis(100));
+        idle(0, 1_001_000);
+        assert_eq!(read(&mut c, &root)[0].load, Ok(0.0));
+        // It moved, by far less than the time that passed: busy.
+        std::thread::sleep(Duration::from_millis(200));
+        idle(0, 1_002_000);
+        idle(1, 1);
+        let load = read(&mut c, &root)[0].load.unwrap();
+        assert!(load > 0.9, "{load}");
+    }
+
+    #[test]
+    fn nvml_is_closed_when_the_last_nvidia_card_is_gone() {
+        let t = Tree::new("gpu-nvml-gone");
+        t.pci("0000:07:00.0", "10de", "030000", "nvidia");
+        let intel = t.pci("0000:00:02.0", "8086", "030000", "i915");
+        t.node("card0", &intel);
+        let root = t.root();
+        let open = Arc::new(AtomicUsize::new(0));
+        let mut c = GpuCollector::with_nvml(&root, Box::new(CountedNvml(Arc::clone(&open))))
+            .unwrap()
+            .rediscover_every(Duration::ZERO);
+        assert_eq!(read(&mut c, &root).len(), 2);
+        assert_eq!(open.load(Ordering::Relaxed), 1);
+        std::fs::remove_file(t.0.join("sys/bus/pci/devices/0000:07:00.0")).unwrap();
+        assert_eq!(read(&mut c, &root).len(), 1);
+        assert_eq!(open.load(Ordering::Relaxed), 0);
+    }
+}
