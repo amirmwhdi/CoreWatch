@@ -1904,3 +1904,45 @@ fn every_kind_of_sensor_is_read() {
         .iter()
         .any(|c| c.driver.starts_with("ucsi")));
 }
+
+/// `exec` keeps the pid and the start time, and a desktop moves an app into
+/// its own unit after it started: both are followed.
+#[test]
+fn a_process_that_becomes_another_program_is_renamed() {
+    use corewatch_core::process::{ProcessCollector, ProcessSource};
+    static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    let t = Tree::new("process-exec");
+    let basic = fixture("basic");
+    t.write("proc/stat", &basic.read_proc("stat").unwrap());
+    let become_program = |name: &str, unit: &str| {
+        t.write(
+            "proc/4242/stat",
+            &format!("4242 ({name}) S 1 4242 4242 0 -1 0 0 0 0 0 10 5 0 0 20 0 3 0 777 0 0\n"),
+        );
+        t.write("proc/4242/statm", "500 300 100 1 0 9 0\n");
+        t.write("proc/4242/cmdline", &format!("/usr/bin/{name}\0"));
+        t.write(
+            "proc/4242/cgroup",
+            &format!("0::/user.slice/user@1000.service/app.slice/{unit}\n"),
+        );
+    };
+    let root = t.root();
+    become_program("launcher", "session-2.scope");
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &SHOWN).unwrap();
+    let mut seen = || {
+        let mut snap = Snapshot::new();
+        collector.collect(&root, &mut snap).unwrap();
+        let sample = snap.processes.unwrap();
+        let p = &sample.processes[0];
+        (p.name.to_string(), p.group.as_deref().map(str::to_owned))
+    };
+    assert_eq!(seen(), ("launcher".into(), Some("launcher".into())));
+    become_program("browser", "session-2.scope");
+    assert_eq!(seen(), ("browser".into(), Some("browser".into())));
+    become_program("browser", "app-gnome-org.example.Browser-7.scope");
+    assert_eq!(
+        seen(),
+        ("browser".into(), Some("org.example.Browser".into()))
+    );
+}
