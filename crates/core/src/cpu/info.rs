@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuInfo {
     /// Marketing name, e.g. "AMD Ryzen 7 5800X 8-Core Processor"; on ARM
-    /// the cores and the board, e.g. "4 × Cortex-A76 + 4 × Cortex-A55".
+    /// the cores, e.g. "4 × Cortex-A76 + 4 × Cortex-A55".
     pub model: String,
     /// The board or system on a chip, from the device tree (ARM, RISC-V):
     /// "Raspberry Pi 5 Model B Rev 1.0".
@@ -33,11 +33,13 @@ pub struct CpuInfo {
 }
 
 const UNKNOWN_MODEL: &str = "Unknown processor";
+const UNKNOWN_CORE: &str = "unknown core";
 
 /// Parse `/proc/cpuinfo`. Never fails: missing fields fall back to defaults.
 pub fn parse_cpuinfo(text: &str) -> CpuInfo {
     let mut model: Option<String> = None;
     let mut board: Option<String> = None;
+    let mut soc: Option<String> = None;
     let mut logical = 0;
     let mut cores = HashSet::new();
     let mut package: Option<String> = None;
@@ -64,10 +66,12 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
                     _ => value.to_owned(),
                 });
             }
-            // 32-bit ARM and older kernels: the board or the SoC.
-            "Model" | "Hardware" | "machine" if board.is_none() && !value.is_empty() => {
+            // 32-bit ARM and older kernels: the board, or only the chip on
+            // it, which comes first in the file and says less.
+            "Model" | "machine" if board.is_none() && !value.is_empty() => {
                 board = Some(value.to_owned());
             }
+            "Hardware" if soc.is_none() && !value.is_empty() => soc = Some(value.to_owned()),
             "CPU implementer" => implementer = hex(value),
             "CPU part" => {
                 if let (Some(imp), Some(part)) = (implementer, hex(value)) {
@@ -88,6 +92,7 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
     }
 
     let model = model.or_else(|| arm_model(&arm_cores));
+    let board = board.or(soc);
     CpuInfo {
         model: model
             .or_else(|| board.clone())
@@ -102,12 +107,16 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
 }
 
 /// "4 × Cortex-A76 + 4 × Cortex-A55", biggest cores first as the kernel
-/// lists them last; `None` when no core is known.
+/// lists them last; `None` when no core is known. One that is newer than
+/// [`arm_core_name`] is counted as "unknown core" beside those that are.
 fn arm_model(cores: &[(u32, u32)]) -> Option<String> {
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (i, (imp, part)) in cores.iter().enumerate() {
-        let name = arm_core_name(*imp, *part)?;
+        let name = arm_core_name(*imp, *part).unwrap_or_else(|| UNKNOWN_CORE.to_owned());
         counts.entry(name).or_insert((0, i)).0 += 1;
+    }
+    if counts.keys().all(|name| name == UNKNOWN_CORE) {
+        return None;
     }
     let mut list: Vec<(String, (usize, usize))> = counts.into_iter().collect();
     // The kernel lists little cores first: the last-listed first here.
@@ -169,10 +178,17 @@ pub fn arm_core_name(implementer: u32, part: u32) -> Option<String> {
         (0x41, 0xd80) => "Cortex-A520",
         (0x41, 0xd81) => "Cortex-A720",
         (0x41, 0xd82) => "Cortex-X4",
+        (0x41, 0xd83) => "Neoverse-V3AE",
         (0x41, 0xd84) => "Neoverse-V3",
         (0x41, 0xd85) => "Cortex-X925",
         (0x41, 0xd87) => "Cortex-A725",
+        (0x41, 0xd88) => "Cortex-A520AE",
+        (0x41, 0xd89) => "Cortex-A720AE",
+        (0x41, 0xd8a) => "C1-Nano",
+        (0x41, 0xd8b) => "C1-Pro",
+        (0x41, 0xd8c) => "C1-Ultra",
         (0x41, 0xd8e) => "Neoverse-N3",
+        (0x41, 0xd90) => "C1-Premium",
         (0x42, 0x516) => "Broadcom Vulcan",
         (0x43, 0x0af) => "ThunderX2",
         (0x46, 0x001) => "Fujitsu A64FX",
@@ -345,9 +361,13 @@ Model\t\t: Raspberry Pi 4 Model B Rev 1.4
     #[test]
     fn arm_without_model_name() {
         let info = parse_cpuinfo(ARM);
-        // A Raspberry Pi 4 without part numbers: the board.
-        assert_eq!(info.model, "BCM2835");
-        assert_eq!(info.board.as_deref(), Some("BCM2835"));
+        // A Raspberry Pi 4 without part numbers: the board, not the family
+        // of its chip.
+        assert_eq!(info.model, "Raspberry Pi 4 Model B Rev 1.4");
+        assert_eq!(
+            info.board.as_deref(),
+            Some("Raspberry Pi 4 Model B Rev 1.4")
+        );
         assert_eq!(info.logical, 2);
         assert_eq!(info.physical, None);
     }
@@ -366,6 +386,15 @@ Model\t\t: Raspberry Pi 4 Model B Rev 1.4
             arm_core_name(0x51, 0x001).as_deref(),
             Some("Qualcomm Oryon")
         );
+    }
+
+    #[test]
+    fn a_core_newer_than_the_table_does_not_hide_the_others() {
+        let core =
+            |part: &str| format!("processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: {part}\n\n");
+        let info = parse_cpuinfo(&(core("0xd05") + &core("0xfff") + &core("0xfff")));
+        assert_eq!(info.model, "2 × unknown core + Cortex-A55");
+        assert_eq!(parse_cpuinfo(&core("0xfff")).model, UNKNOWN_MODEL);
     }
 
     #[test]

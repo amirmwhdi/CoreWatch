@@ -49,7 +49,9 @@ pub struct MemoryHardware {
 impl MemoryHardware {
     /// All installed memory, in bytes.
     pub fn installed(&self) -> u64 {
-        self.modules.iter().map(|m| m.size).sum()
+        self.modules
+            .iter()
+            .fold(0, |sum: u64, m| sum.saturating_add(m.size))
     }
 
     /// Soldered to the board (no slots to fill).
@@ -180,12 +182,12 @@ pub fn parse_udev(text: &str) -> Option<MemoryHardware> {
         .collect();
     let get = |key: &str| props.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let mut hw = MemoryHardware {
-        // One board array normally; with several, the first one's count.
         slots: get("MEMORY_ARRAY_NUM_DEVICES").and_then(|v| v.parse().ok()),
         max_capacity: get("MEMORY_ARRAY_MAX_CAPACITY").and_then(|v| v.parse().ok()),
         modules: Vec::new(),
     };
     let mut any = hw.slots.is_some();
+    let mut described: u32 = 0;
     for n in 0.. {
         let field = |name: &str| get(&format!("MEMORY_DEVICE_{n}_{name}"));
         let Some(present) = field("PRESENT").or_else(|| field("SIZE").map(|_| "1")) else {
@@ -196,6 +198,7 @@ pub fn parse_udev(text: &str) -> Option<MemoryHardware> {
             continue;
         };
         any = true;
+        described = described.saturating_add(1);
         let size = field("SIZE").and_then(|v| v.parse().ok()).unwrap_or(0);
         if present == "0"
             || size == 0
@@ -220,6 +223,13 @@ pub fn parse_udev(text: &str) -> Option<MemoryHardware> {
             part: text("PART_NUMBER"),
             rank: field("RANK").and_then(|v| v.parse().ok()),
         });
+    }
+    // Servers have several arrays, and udev keeps the count and capacity of
+    // only one: the places described tell the slots, and nothing the
+    // capacity.
+    if hw.slots.is_some_and(|slots| described > slots) {
+        hw.slots = Some(described);
+        hw.max_capacity = None;
     }
     any.then_some(hw)
 }
@@ -262,8 +272,11 @@ fn type_name(code: u8) -> Option<&'static str> {
 fn form_name(code: u8) -> Option<&'static str> {
     Some(match code {
         0x03 => "SIMM",
-        0x05 => "DIP",
-        0x08 => "RIMM",
+        0x04 => "SIP",
+        0x05 => "Chip",
+        0x06 => "DIP",
+        0x07 => "ZIP",
+        0x08 => "Proprietary card",
         0x09 => "DIMM",
         0x0A => "TSOP",
         0x0B => "Row of chips",
@@ -325,10 +338,14 @@ pub fn parse_smbios(table: &[u8]) -> Option<MemoryHardware> {
                     Some(kb) => Some(u64::from(kb) * 1024),
                     None => None,
                 };
-                hw.max_capacity =
-                    Some(hw.max_capacity.unwrap_or(0) + max.unwrap_or(0)).filter(|&m| m > 0);
+                hw.max_capacity = Some(
+                    hw.max_capacity
+                        .unwrap_or(0)
+                        .saturating_add(max.unwrap_or(0)),
+                )
+                .filter(|&m| m > 0);
                 if let Some(n) = u16_at(0x0D) {
-                    hw.slots = Some(hw.slots.unwrap_or(0) + u32::from(n));
+                    hw.slots = Some(hw.slots.unwrap_or(0).saturating_add(u32::from(n)));
                 }
             }
             17 => {

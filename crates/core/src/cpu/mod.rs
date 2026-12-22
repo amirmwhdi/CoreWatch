@@ -100,6 +100,15 @@ impl Collector for CpuCollector {
 
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
         let now = stat::parse_stat(&root.read_proc("stat")?)?;
+        // Cores switched on or off since: count and sort them again.
+        let ids = |times: &StatTimes| times.cores.iter().map(|c| c.id).collect::<Vec<_>>();
+        let online = ids(&now);
+        if online != ids(&self.prev) {
+            if let Ok(info) = info::read_info(root, &online) {
+                self.info = Arc::new(info);
+            }
+            self.topology = Arc::new(Topology::read(root, &online));
+        }
         // Without cpufreq (virtual machines), /proc/cpuinfo's "cpu MHz".
         let no_cpufreq = now
             .cores
@@ -136,12 +145,15 @@ impl Collector for CpuCollector {
 
         let power = self.rapl.read(root);
         let mut power_w = power.package_w();
-        if power_w.is_none() && !power.needs_root {
+        // Also while the energy counters need root: zenpower's sensors, on
+        // the same processors, do not.
+        if power_w.is_none() {
             let sensors = self
                 .hwmon_power
                 .get_or_insert_with(|| hwmon_power_sensors(root));
             power_w = read_hwmon_power(sensors);
         }
+        let power_needs_root = power.needs_root && power_w.is_none();
         out.cpu = Some(CpuSample {
             info: Arc::clone(&self.info),
             topology: Arc::clone(&self.topology),
@@ -150,7 +162,7 @@ impl Collector for CpuCollector {
             cores,
             pressure: pressure::read(root, Resource::Cpu),
             power_w,
-            power_needs_root: power.needs_root,
+            power_needs_root,
             power_counters: power.needs_root
                 || power.zones.iter().any(|(z, _)| z.is_package())
                 || self.hwmon_power.as_ref().is_some_and(|s| !s.is_empty()),

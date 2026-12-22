@@ -603,3 +603,184 @@ mod graphics {
         assert_eq!(open.load(Ordering::Relaxed), 0);
     }
 }
+
+mod network {
+    use super::*;
+    use corewatch_core::network::{InterfaceKind, NetInterface, NetworkCollector, ADDR_EVERY};
+
+    /// A computer that runs virtual machines: its card and a second one in
+    /// a bridge, a VLAN on top, two guests, Docker, and a VPN.
+    fn host(name: &str) -> Tree {
+        let t = Tree::new(name);
+        let names = [
+            "enp3s0", "br0", "br0.20", "vnet0", "tap5", "docker0", "veth1", "tap0",
+        ];
+        let mut dev = String::from("a\nb\n");
+        for name in names {
+            let dir = if name == "enp3s0" {
+                format!("sys/devices/pci0000:00/0000:03:00.0/net/{name}")
+            } else {
+                format!("sys/devices/virtual/net/{name}")
+            };
+            t.write(&format!("{dir}/type"), "1\n");
+            t.write(&format!("{dir}/operstate"), "up\n");
+            t.write(&format!("{dir}/address"), "02:00:00:00:00:01\n");
+            t.link(&format!("sys/class/net/{name}"), &dir);
+            dev.push_str(&format!("{name}: 1000 0 0 0 0 0 0 0 500 0 0 0 0 0 0 0\n"));
+        }
+        let v = "sys/devices/virtual/net";
+        t.link(&format!("{v}/br0/lower_enp3s0"), "sys/class/net/enp3s0");
+        t.link(&format!("{v}/br0/lower_vnet0"), "sys/class/net/vnet0");
+        t.link(&format!("{v}/br0.20/lower_br0"), "sys/class/net/br0");
+        t.link(&format!("{v}/docker0/lower_veth1"), "sys/class/net/veth1");
+        t.write(&format!("{v}/vnet0/tun_flags"), "0x1002\n");
+        t.write(&format!("{v}/tap5/tun_flags"), "0x1002\n");
+        t.link(&format!("{v}/tap5/master"), &format!("{v}/br0"));
+        t.write(&format!("{v}/tap0/tun_flags"), "0x1002\n");
+        t.write("proc/net/dev", &dev);
+        t
+    }
+
+    fn read(c: &mut NetworkCollector, root: &SysRoot) -> Vec<NetInterface> {
+        let mut snap = Snapshot::new();
+        c.collect(root, &mut snap).unwrap();
+        snap.network.unwrap().interfaces
+    }
+
+    #[test]
+    fn bridges_of_a_card_are_shown_and_guests_are_not_vpns() {
+        let t = host("net-bridges");
+        let root = t.root();
+        let mut c = NetworkCollector::new(&root).unwrap();
+        let mut snap = Snapshot::new();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        t.write(
+            "proc/net/dev",
+            &std::fs::read_to_string(root.proc_path("net/dev"))
+                .unwrap()
+                .replace(": 1000 ", ": 9000 "),
+        );
+        c.collect(&root, &mut snap).unwrap();
+        let net = snap.network.unwrap();
+        let kinds: Vec<_> = net
+            .interfaces
+            .iter()
+            .map(|i| (i.name.as_str(), i.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("enp3s0", InterfaceKind::Ethernet),
+                ("br0", InterfaceKind::Stacked),
+                ("br0.20", InterfaceKind::Stacked),
+                ("tap0", InterfaceKind::Vpn),
+            ]
+        );
+        // The same bytes pass the card, the bridge and the VLAN: once.
+        assert_eq!(net.rx_bps(), net.interfaces[0].rx_bps.unwrap());
+        assert!(net.rx_bps() > 0);
+    }
+
+    #[test]
+    fn a_hardware_address_that_changes_is_read_again() {
+        let t = host("net-address");
+        let root = t.root();
+        let mut c = NetworkCollector::new(&root).unwrap();
+        read(&mut c, &root);
+        t.write(
+            "sys/devices/pci0000:00/0000:03:00.0/net/enp3s0/address",
+            "02:00:00:00:00:99\n",
+        );
+        for _ in 0..ADDR_EVERY {
+            read(&mut c, &root);
+        }
+        let mac = read(&mut c, &root)[0].mac.clone();
+        assert_eq!(mac.as_deref(), Some("02:00:00:00:00:99"));
+    }
+}
+
+mod processor_and_memory {
+    use super::*;
+    use corewatch_core::battery::BatteryCollector;
+    use corewatch_core::cpu::{CoreKind, CpuCollector};
+    use corewatch_core::memory::{dmi, MemoryCollector};
+
+    #[test]
+    fn cores_switched_on_later_are_counted_and_sorted() {
+        let t = Tree::new("cpu-online");
+        let machine = |cores: usize| {
+            let mut stat = String::from("cpu  1 0 1 10 0 0 0 0\n");
+            let mut info = String::new();
+            for i in 0..cores {
+                stat.push_str(&format!("cpu{i} 1 0 1 10 0 0 0 0\n"));
+                info.push_str(&format!("processor\t: {i}\nmodel name\t: Test\n\n"));
+            }
+            t.write("proc/stat", &stat);
+            t.write("proc/cpuinfo", &info);
+        };
+        // Arrow Lake: performance, efficient and low-power cores.
+        t.write("sys/devices/cpu_core/cpus", "0-1\n");
+        t.write("sys/devices/cpu_atom/cpus", "2\n");
+        t.write("sys/devices/cpu_lowpower/cpus", "3\n");
+        machine(2);
+        let root = t.root();
+        let mut c = CpuCollector::new(&root).unwrap();
+        let mut snap = Snapshot::new();
+        c.collect(&root, &mut snap).unwrap();
+        assert_eq!(snap.cpu.as_ref().unwrap().info.logical, 2);
+        machine(4);
+        c.collect(&root, &mut snap).unwrap();
+        let cpu = snap.cpu.unwrap();
+        assert_eq!(cpu.info.logical, 4);
+        assert_eq!(cpu.cores[3].kind, Some(CoreKind::Efficient));
+        assert_eq!(cpu.topology.efficient_cores, 2);
+    }
+
+    #[test]
+    fn only_zram_that_is_swap_is_compressed_swap() {
+        let t = Tree::new("mem-zram");
+        t.write("proc/meminfo", "MemTotal: 1000 kB\nMemAvailable: 500 kB\n");
+        t.write(
+            "proc/swaps",
+            "Filename Type Size Used Priority\n/dev/zram0 partition 100 0 100\n",
+        );
+        t.write("sys/block/zram0/mm_stat", "3000 900 1000 0 0 0 0 0 0\n");
+        t.write("sys/block/zram1/mm_stat", "9000 900 9000 0 0 0 0 0 0\n");
+        let root = t.root();
+        let mut snap = Snapshot::new();
+        MemoryCollector::default()
+            .collect(&root, &mut snap)
+            .unwrap();
+        let zram = snap.memory.unwrap().zram.unwrap();
+        assert_eq!((zram.original, zram.in_ram), (3000, 1000));
+    }
+
+    #[test]
+    fn a_server_with_two_memory_arrays() {
+        let mut text =
+            String::from("E:MEMORY_ARRAY_NUM_DEVICES=1\nE:MEMORY_ARRAY_MAX_CAPACITY=17179869184\n");
+        for n in 0..2 {
+            text.push_str(&format!("E:MEMORY_DEVICE_{n}_SIZE=8589934592\n"));
+        }
+        let hw = dmi::parse_udev(&text).unwrap();
+        assert_eq!(hw.slots, Some(2));
+        assert_eq!(hw.max_capacity, None);
+    }
+
+    /// `online` is 2 while a USB-C charger adjusts its voltage (PPS).
+    #[test]
+    fn a_programmable_charger_is_mains_power() {
+        let t = Tree::new("battery-pps");
+        t.write("sys/class/power_supply/BAT0/type", "Battery\n");
+        t.write("sys/class/power_supply/BAT0/capacity", "50\n");
+        t.write("sys/class/power_supply/ucsi/type", "USB\n");
+        t.write("sys/class/power_supply/ucsi/online", "2\n");
+        let root = t.root();
+        let mut snap = Snapshot::new();
+        BatteryCollector::new(&root)
+            .unwrap()
+            .collect(&root, &mut snap)
+            .unwrap();
+        assert_eq!(snap.battery.unwrap().ac_online, Some(true));
+    }
+}
