@@ -1,4 +1,4 @@
-//! The `CwProcessesPage` template from `data/ui/stable/processes-page.blp`.
+//! The `TvProcessesPage` template from `data/ui/stable/processes-page.blp`.
 
 use adw::subclass::prelude::*;
 use gtk::{glib, CompositeTemplate, TemplateChild};
@@ -7,7 +7,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/processes-page.ui")]
+    #[template(resource = "/io/github/amirmwhdi/TuxVitals/ui/processes-page.ui")]
     pub struct ProcessesView {
         #[template_child]
         pub toasts: TemplateChild<adw::ToastOverlay>,
@@ -35,7 +35,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ProcessesView {
-        const NAME: &'static str = "CwProcessesPage";
+        const NAME: &'static str = "TvProcessesPage";
         type Type = super::ProcessesView;
         type ParentType = adw::Bin;
 

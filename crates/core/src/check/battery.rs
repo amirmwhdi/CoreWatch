@@ -19,7 +19,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
         }
     };
     if let Some(online) = b.ac_online {
-        // Any supply will do, as for Corewatch: USB-C laptops have one for
+        // Any supply will do, as for TuxVitals: USB-C laptops have one for
         // each port.
         let mut reference = Ok(None);
         for path in paths.lines().filter(|p| p.contains("line_power")) {
@@ -122,7 +122,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
             "upower -i",
             margin(1.0, 0.0),
         );
-        // Corewatch smooths the rate over its last readings.
+        // TuxVitals smooths the rate over its last readings.
         r.number(
             S,
             format!("{n} power"),

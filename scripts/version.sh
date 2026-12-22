@@ -1,5 +1,5 @@
 #!/bin/sh
-# The version of Corewatch is written in many files. This script keeps them
+# The version of TuxVitals is written in many files. This script keeps them
 # in step.
 #
 #   scripts/version.sh                 print the current version
@@ -27,11 +27,11 @@ cd "$(dirname "$0")/.."
 cargo_toml=Cargo.toml
 cargo_lock=Cargo.lock
 meson=meson.build
-metainfo=data/io.github.amirmwhdi.Corewatch.metainfo.xml
+metainfo=data/io.github.amirmwhdi.TuxVitals.metainfo.xml
 pkgbuild=packaging/arch/PKGBUILD
 deb_changelog=packaging/debian/changelog
-spec=packaging/rpm/corewatch.spec
-flathub=packaging/flathub/io.github.amirmwhdi.Corewatch.json
+spec=packaging/rpm/tuxvitals.spec
+flathub=packaging/flathub/io.github.amirmwhdi.TuxVitals.json
 readme=README.md
 
 maintainer='Amirmahdi <amirmwhdi@users.noreply.github.com>'
@@ -48,7 +48,7 @@ current() {
 # Every place a version is written, one "file: version" line each.
 found() {
     printf '%s: %s\n' "$meson" "$(sed -n "s/^  version: '\(.*\)',$/\1/p" "$meson")"
-    for crate in corewatch corewatch-core corewatch-daemon; do
+    for crate in tuxvitals tuxvitals-core tuxvitals-daemon; do
         printf '%s (%s): %s\n' "$cargo_lock" "$crate" "$(awk -v name="$crate" '
             $0 == "name = \"" name "\"" { getline; gsub(/version = |"/, ""); print; exit }
         ' "$cargo_lock")"
@@ -58,19 +58,19 @@ found() {
     sed -n 's|.*raw.githubusercontent.com/[^/]*/[^/]*/v\([^/]*\)/.*|\1|p' "$metainfo" |
         sort -u | sed "s|^|$metainfo (screenshots): |"
     printf '%s: %s\n' "$pkgbuild" "$(sed -n 's/^pkgver=//p' "$pkgbuild")"
-    printf '%s: %s\n' "$deb_changelog" "$(sed -n '1s/^corewatch (\(.*\)-[0-9]*).*/\1/p' "$deb_changelog")"
+    printf '%s: %s\n' "$deb_changelog" "$(sed -n '1s/^tuxvitals (\(.*\)-[0-9]*).*/\1/p' "$deb_changelog")"
     printf '%s: %s\n' "$spec" "$(sed -n 's/^Version: *//p' "$spec")"
     printf '%s (changelog): %s\n' "$spec" \
         "$(sed -n 's/^\* .* - \(.*\)-[0-9]*$/\1/p' "$spec" | head -n 1)"
     printf '%s: %s\n' "$flathub" "$(flathub_tag)"
-    sed -n 's/.*corewatch[-_]\([0-9][0-9.]*[0-9]\)[-_].*/\1/p' "$readme" |
+    sed -n 's/.*tuxvitals[-_]\([0-9][0-9.]*[0-9]\)[-_].*/\1/p' "$readme" |
         sort -u | sed "s|^|$readme (install commands): |"
 }
 
-# The tag of Corewatch's own source in the Flathub manifest: the "tag" line
+# The tag of TuxVitals's own source in the Flathub manifest: the "tag" line
 # right after its url (the manifest also builds blueprint-compiler from a tag).
 flathub_tag() {
-    awk '/"url": "https:\/\/github.com\/amirmwhdi\/CoreWatch.git"/ { getline; gsub(/.*"v|",$/, ""); print; exit }' "$flathub"
+    awk '/"url": "https:\/\/github.com\/amirmwhdi\/TuxVitals.git"/ { getline; gsub(/.*"v|",$/, ""); print; exit }' "$flathub"
 }
 
 check() {
@@ -121,7 +121,7 @@ bump() {
 
     # Cargo.lock: the workspace's crates, not a dependency of that version.
     awk -v v="$new" '
-        /^name = "corewatch(-core|-daemon)?"$/ { print; getline; $0 = "version = \"" v "\"" }
+        /^name = "tuxvitals(-core|-daemon)?"$/ { print; getline; $0 = "version = \"" v "\"" }
         1' "$cargo_lock" >"$tmp/f" && cat "$tmp/f" >"$cargo_lock"
 
     sed -i "s/^  version: '.*',$/  version: '$new',/" "$meson"
@@ -143,7 +143,7 @@ bump() {
         -e "s/^sha256sums=.*/sha256sums=('SKIP')/" "$pkgbuild"
 
     {
-        echo "corewatch ($new-1) unstable; urgency=medium"
+        echo "tuxvitals ($new-1) unstable; urgency=medium"
         echo
         echo "$notes" | sed 's/^/  * /'
         echo
@@ -165,13 +165,13 @@ bump() {
 
     # The commit is known only after tagging.
     awk -v v="$new" '
-        /"url": "https:\/\/github.com\/amirmwhdi\/CoreWatch.git"/ { own = 1 }
+        /"url": "https:\/\/github.com\/amirmwhdi\/TuxVitals.git"/ { own = 1 }
         own && /"tag": / { sub(/"v[^"]*"/, "\"v" v "\"") }
         own && /"commit": / { sub(/: "[^"]*"/, ": \"FILL-IN-AFTER-TAGGING\""); own = 0 }
         1' "$flathub" >"$tmp/f" && cat "$tmp/f" >"$flathub"
 
     major_minor=$(echo "$new" | cut -d. -f1-2)
-    sed -i -e "s/\(corewatch[-_]\)$old\([-_]\)/\1$new\2/g" \
+    sed -i -e "s/\(tuxvitals[-_]\)$old\([-_]\)/\1$new\2/g" \
         -e "s/^> \*\*Status: [0-9.]*, preview\.\*\*/> **Status: $major_minor, preview.**/" "$readme"
 
     check >/dev/null

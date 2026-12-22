@@ -1,4 +1,4 @@
-//! `corewatch --check-readings`: every value Corewatch shows, next to what
+//! `tuxvitals --check-readings`: every value TuxVitals shows, next to what
 //! the system's own tools report for it (`lscpu`, `free`, `df`, `lsblk`,
 //! `sensors`, `ip`, `iw`, `upower`, `nvidia-smi`, `vmstat`, `ps`), so a
 //! wrong or missing value on a real machine shows up as such.
@@ -70,7 +70,7 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     let started = Instant::now();
     let mut snap = Snapshot::new();
     // As root, the RAPL counters around the last two readings: the same
-    // second Corewatch measures its power over.
+    // second TuxVitals measures its power over.
     let mut energy_before = None;
     let mut rapl = None;
     let mut clocks = (None, None);

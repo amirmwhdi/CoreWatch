@@ -1,0 +1,2 @@
+# The user TuxVitals's system service runs as (tuxvitals-daemon.service).
+u tuxvitals - "TuxVitals system service" - -

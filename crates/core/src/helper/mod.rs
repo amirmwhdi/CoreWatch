@@ -1,12 +1,12 @@
 //! The system service that reads what only root may read.
 //!
-//! Without root, Corewatch sees only the user's own processes' open files:
+//! Without root, TuxVitals sees only the user's own processes' open files:
 //! other users' GPU use, disk reads and writes and network speeds stay
 //! unknown, and so does the processor's energy counter (RAPL), which gives
 //! the power of the processor and of an Intel integrated GPU. The service
-//! `corewatch-daemon` runs under systemd as a user of its own, with the two
+//! `tuxvitals-daemon` runs under systemd as a user of its own, with the two
 //! capabilities it reads with: the user turns it on once from Preferences (one administrator password, asked by
-//! polkit), and from then on Corewatch reads these through it.
+//! polkit), and from then on TuxVitals reads these through it.
 //!
 //! The service only reads, and only what a fixed set of requests names:
 //! no request takes a path. It answers only root and members of an
@@ -42,10 +42,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Where the service listens.
-pub const SOCKET: &str = "/run/corewatch/daemon.sock";
+pub const SOCKET: &str = "/run/tuxvitals/daemon.sock";
 
 /// The systemd unit that runs it.
-pub const UNIT: &str = "corewatch-daemon.service";
+pub const UNIT: &str = "tuxvitals-daemon.service";
 
 /// The protocol version in the greeting. A client refuses a service that
 /// speaks another one (an old service still running after an upgrade).
@@ -74,7 +74,7 @@ const UNIT_DIRS: &[&str] = &[
 /// Whether the service can be used, as the Preferences row shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
-    /// Corewatch itself runs as root: it reads everything already.
+    /// TuxVitals itself runs as root: it reads everything already.
     Root,
     /// Inside Flatpak: the sandbox cannot reach a system service.
     Sandboxed,
@@ -82,13 +82,13 @@ pub enum Availability {
     Running,
     /// Running, but this user is not an administrator.
     Denied,
-    /// Running, but an older or newer version than this Corewatch (after
+    /// Running, but an older or newer version than this TuxVitals (after
     /// an upgrade, until it is restarted).
     Outdated,
     /// Installed, not running.
     Stopped,
     /// This system does not run systemd (Void, Alpine, Devuan, Gentoo with
-    /// OpenRC): the service cannot be turned on from Corewatch.
+    /// OpenRC): the service cannot be turned on from TuxVitals.
     NoSystemd,
     /// Not installed (an AppImage, a build from source without it).
     NotInstalled,

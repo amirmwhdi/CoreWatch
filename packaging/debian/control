@@ -1,4 +1,4 @@
-Source: corewatch
+Source: tuxvitals
 Section: utils
 Priority: optional
 Maintainer: Amirmahdi <amirmwhdi@users.noreply.github.com>
@@ -13,18 +13,20 @@ Build-Depends: debhelper-compat (= 13),
                desktop-file-utils,
                appstream
 Standards-Version: 4.7.2
-Homepage: https://github.com/amirmwhdi/CoreWatch
+Homepage: https://github.com/amirmwhdi/TuxVitals
 Rules-Requires-Root: no
 
-Package: corewatch
+Package: tuxvitals
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Recommends: pkexec | policykit-1
+Conflicts: corewatch
+Replaces: corewatch
 Description: modern system monitor for Linux
- Corewatch is a native system monitor built with GTK 4 and libadwaita. It
+ TuxVitals is a native system monitor built with GTK 4 and libadwaita. It
  shows live graphs for the processor, memory, graphics, disks and battery,
  and follows the system light and dark style.
  .
- It comes with an optional system service, corewatch-daemon, turned off
- until it is turned on from Preferences, that reads for Corewatch what only
+ It comes with an optional system service, tuxvitals-daemon, turned off
+ until it is turned on from Preferences, that reads for TuxVitals what only
  root may: other users' processes and the processor's energy counters.

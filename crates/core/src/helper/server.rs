@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn the_energy_counters_are_not_read_on_every_request() {
-        let base = std::env::temp_dir().join(format!("corewatch-energy-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("tuxvitals-energy-{}", std::process::id()));
         let zone = base.join("sys/class/powercap/intel-rapl:0");
         std::fs::create_dir_all(&zone).unwrap();
         std::fs::write(zone.join("name"), "package-0\n").unwrap();

@@ -1,10 +1,10 @@
 //! How often the sampler thread reads: at the speed of Preferences while the
-//! window is open, slower while Corewatch only watches from the background.
+//! window is open, slower while TuxVitals only watches from the background.
 
 use crate::settings::AppSettings;
-use corewatch_core::SamplerHandle;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
+use tuxvitals_core::SamplerHandle;
 
 /// The least time between two samples while no window shows them. The alerts
 /// wait ten seconds or more, so they lose nothing.
@@ -49,7 +49,7 @@ pub fn refresh() {
     });
 }
 
-/// The window was hidden (Corewatch watches from the background) or shown.
+/// The window was hidden (TuxVitals watches from the background) or shown.
 pub fn set_hidden(hidden: bool) {
     if HIDDEN.replace(hidden) != hidden {
         refresh();
@@ -62,7 +62,7 @@ pub fn set_hidden(hidden: bool) {
 pub fn stop() {
     if let Some(handle) = HANDLE.take() {
         let spawned = std::thread::Builder::new()
-            .name("corewatch-stop".into())
+            .name("tuxvitals-stop".into())
             .spawn(move || drop(handle));
         if let Err(error) = spawned {
             tracing::warn!(%error, "cannot stop the sampler in the background");

@@ -1,4 +1,4 @@
-//! Preferences dialog for Corewatch.
+//! Preferences dialog for TuxVitals.
 //!
 //! Every row takes effect at once (`AppSettings::change`): units through
 //! `format::set_units`, the graph length through `widgets::graph::set_span`.
@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/preferences.ui")]
+    #[template(resource = "/io/github/amirmwhdi/TuxVitals/ui/preferences.ui")]
     pub struct PreferencesDialog {
         #[template_child]
         pub theme_row: TemplateChild<adw::ComboRow>,
@@ -70,7 +70,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PreferencesDialog {
-        const NAME: &'static str = "CwPreferencesDialog";
+        const NAME: &'static str = "TvPreferencesDialog";
         type Type = super::PreferencesDialog;
         type ParentType = adw::PreferencesDialog;
 
@@ -332,7 +332,7 @@ impl PreferencesDialog {
             return;
         }
         autostart.set_active(autostart::enabled());
-        // It starts without a window, which only makes sense while Corewatch
+        // It starts without a window, which only makes sense while TuxVitals
         // keeps watching without one.
         let possible = glib::clone!(
             #[weak(rename_to = alerts)]

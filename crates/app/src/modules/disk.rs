@@ -7,13 +7,13 @@ use crate::widgets::rows::{set_bar, usage_bar};
 use crate::widgets::{set_label, set_subtitle, text_row, Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::disk::{DiskCollector, DiskDevice, DiskKind, Filesystem};
-use corewatch_core::sensors::Home;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use tuxvitals_core::disk::{DiskCollector, DiskDevice, DiskKind, Filesystem};
+use tuxvitals_core::sensors::Home;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 mod health;
 
@@ -416,8 +416,8 @@ fn kind_label(kind: DiskKind) -> String {
     }
 }
 
-// The `CwDiskPage` template from `data/ui/stable/disk-page.blp`.
-page_template!(DiskView, "CwDiskPage", "/io/github/amirmwhdi/Corewatch/ui/disk-page.ui", {
+// The `TvDiskPage` template from `data/ui/stable/disk-page.blp`.
+page_template!(DiskView, "TvDiskPage", "/io/github/amirmwhdi/TuxVitals/ui/disk-page.ui", {
     sensors_group: adw::PreferencesGroup,
     disks_box: gtk::Box,
     no_disks: gtk::Label,
@@ -429,7 +429,7 @@ page_template!(DiskView, "CwDiskPage", "/io/github/amirmwhdi/Corewatch/ui/disk-p
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corewatch_core::disk::Space;
+    use tuxvitals_core::disk::Space;
 
     #[test]
     fn disks_in_the_order_people_count() {

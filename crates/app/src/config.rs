@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-pub const APP_ID: &str = "io.github.amirmwhdi.Corewatch";
+pub const APP_ID: &str = "io.github.amirmwhdi.TuxVitals";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Default time between two samples.

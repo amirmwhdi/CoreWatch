@@ -97,7 +97,7 @@ fn spawn(source: ProcessSource) -> Option<Lookups> {
     let (requests, todo) = mpsc::channel::<u32>();
     let (done, answers) = mpsc::channel();
     std::thread::Builder::new()
-        .name("corewatch-users".into())
+        .name("tuxvitals-users".into())
         .spawn(move || {
             for uid in todo {
                 let name = match source {

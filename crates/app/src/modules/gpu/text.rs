@@ -2,8 +2,8 @@
 //! reasons, units.
 
 use crate::format;
-use corewatch_core::gpu::{GpuDevice, Missing, PcieLink, Throttle};
 use std::time::Duration;
+use tuxvitals_core::gpu::{GpuDevice, Missing, PcieLink, Throttle};
 
 use super::engine_name;
 use super::usage::OnCard;
@@ -37,7 +37,7 @@ pub(super) fn nvidia_version() -> Option<String> {
 pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(String, String)> {
     let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
     match missing {
-        Missing::NeedsLibrary if corewatch_core::in_flatpak() => {
+        Missing::NeedsLibrary if tuxvitals_core::in_flatpak() => {
             let ext = nvidia_version().map_or_else(
                 || String::from("org.freedesktop.Platform.GL.nvidia-<driver version>"),
                 |v| format!("org.freedesktop.Platform.GL.nvidia-{}", v.replace('.', "-")),
@@ -56,7 +56,7 @@ pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(St
             Some("nouveau") => pair(
                 "The open nouveau driver reports no load",
                 "It does not read NVIDIA cards' counters. NVIDIA's own driver does, \
-                 and Corewatch reads it through NVML.",
+                 and TuxVitals reads it through NVML.",
             ),
             Some("radeon") => pair(
                 "The older radeon driver reports no load",
@@ -73,7 +73,7 @@ pub(super) fn missing_text(missing: Missing, driver: Option<&str>) -> Option<(St
         },
         Missing::Asleep => pair(
             "Asleep, saving power",
-            "Corewatch does not wake it. Live values return when an app uses it.",
+            "TuxVitals does not wake it. Live values return when an app uses it.",
         ),
         Missing::Resting => pair(
             "Idle, left alone so it can sleep",
@@ -171,7 +171,7 @@ pub(super) fn fans_text(d: &GpuDevice) -> Option<String> {
     if d.fans.is_empty() {
         return None;
     }
-    let one = |f: &corewatch_core::gpu::Fan| {
+    let one = |f: &tuxvitals_core::gpu::Fan| {
         // Cards stop their fans at low load (zero RPM).
         if f.rpm == Some(0) {
             return String::from("Stopped");

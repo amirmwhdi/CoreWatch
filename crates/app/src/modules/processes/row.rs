@@ -1,15 +1,15 @@
-//! `CwProcessRow`: one table row. Numbers are kept for sorting, text for
+//! `TvProcessRow`: one table row. Numbers are kept for sorting, text for
 //! display; both are set only when they change.
 
 use super::KERNEL;
 use crate::app_icons::AppIcons;
 use crate::format;
 use adw::prelude::*;
-use corewatch_core::process::ProcessInfo;
 use glib::subclass::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use tuxvitals_core::process::ProcessInfo;
 
 /// What a process does on the graphics cards, as the page shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -162,7 +162,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ProcessRow {
-        const NAME: &'static str = "CwProcessRow";
+        const NAME: &'static str = "TvProcessRow";
         type Type = super::ProcessRow;
     }
 

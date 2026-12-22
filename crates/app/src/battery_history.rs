@@ -3,7 +3,7 @@
 //! and full at each point.
 //!
 //! UPower records each battery's charge and state as they change, and keeps
-//! that record (up to a week) whether Corewatch runs or not; asking it gives
+//! that record (up to a week) whether TuxVitals runs or not; asking it gives
 //! the whole history at once.
 
 use gtk::{gio, glib};

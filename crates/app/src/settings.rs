@@ -1,4 +1,4 @@
-//! Persistent user settings stored in ~/.config/corewatch/settings.ini.
+//! Persistent user settings stored in ~/.config/tuxvitals/settings.ini.
 //!
 //! [`AppSettings::load`] reads the file once; from then on the settings in
 //! memory are the ones that count. [`AppSettings::save`] takes effect at once
@@ -92,10 +92,10 @@ impl UpdateSpeed {
     }
 }
 
-/// The page shown when Corewatch starts.
+/// The page shown when TuxVitals starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartPage {
-    /// The page that was open when Corewatch was closed.
+    /// The page that was open when TuxVitals was closed.
     Last,
     /// Always this page, by id (`"overview"`, `"cpu"`, …).
     Page(String),
@@ -124,7 +124,7 @@ impl StartPage {
     }
 }
 
-/// The limits past which Corewatch sends a notification.
+/// The limits past which TuxVitals sends a notification.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlertSettings {
     pub enabled: bool,
@@ -142,7 +142,7 @@ pub struct AlertSettings {
     pub gpu_memory: bool,
     /// A graphics card slowed down for a minute.
     pub gpu_slowdown: bool,
-    /// Closing the window leaves Corewatch running, to keep watching.
+    /// Closing the window leaves TuxVitals running, to keep watching.
     pub background: bool,
 }
 
@@ -224,7 +224,7 @@ pub struct AppSettings {
     pub smooth_graphs: bool,
     pub units: Units,
     pub start_page: StartPage,
-    /// The page open when Corewatch was last closed.
+    /// The page open when TuxVitals was last closed.
     pub last_page: String,
     /// The process list groups processes by app.
     pub group_processes: bool,
@@ -321,15 +321,34 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// What TuxVitals was called up to version 0.7.
+const OLD_NAME: &str = "corewatch";
+
+/// The first start under the new name: go on with the settings of the old
+/// one. They are copied, so that a version 0.7 still installed keeps its own.
+fn take_over(old: &Path, new: &Path) {
+    if new.exists() || !old.is_file() {
+        return;
+    }
+    let copied = new
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(old, new));
+    match copied {
+        Ok(_) => tracing::info!(from = %old.display(), "settings taken over from the old name"),
+        Err(error) => tracing::warn!(%error, "cannot take over the old settings"),
+    }
+}
+
 impl AppSettings {
     /// The settings file. Tests never touch the user's own.
     fn file_path() -> PathBuf {
         let base = if cfg!(test) {
-            std::env::temp_dir().join(format!("corewatch-test-{}", std::process::id()))
+            std::env::temp_dir().join(format!("tuxvitals-test-{}", std::process::id()))
         } else {
             glib::user_config_dir()
         };
-        base.join("corewatch").join("settings.ini")
+        base.join("tuxvitals").join("settings.ini")
     }
 
     /// The settings in use; the file is read the first time only.
@@ -337,7 +356,12 @@ impl AppSettings {
         if let Some(settings) = CURRENT.with_borrow(Clone::clone) {
             return settings;
         }
-        let settings = Self::read_from(&Self::file_path());
+        let path = Self::file_path();
+        if !cfg!(test) {
+            let old = glib::user_config_dir().join(OLD_NAME).join("settings.ini");
+            take_over(&old, &path);
+        }
+        let settings = Self::read_from(&path);
         CURRENT.set(Some(settings.clone()));
         settings
     }
@@ -633,7 +657,7 @@ mod tests {
     impl Dir {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir()
-                .join(format!("corewatch-settings-{name}-{}", std::process::id()));
+                .join(format!("tuxvitals-settings-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -751,11 +775,29 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_of_the_old_name_are_taken_over_once() {
+        let dir = Dir::new("old-name");
+        let old = dir.0.join(OLD_NAME).join("settings.ini");
+        let new = dir.0.join("tuxvitals").join("settings.ini");
+        take_over(&old, &new);
+        assert!(!new.exists(), "nothing to take over");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "[General]\ntheme=dark\n").unwrap();
+        take_over(&old, &new);
+        assert_eq!(AppSettings::read_from(&new).theme, ThemeMode::Dark);
+        assert!(old.exists(), "the old program keeps its own");
+        // Later changes are not undone.
+        std::fs::write(&new, "[General]\ntheme=light\n").unwrap();
+        take_over(&old, &new);
+        assert_eq!(AppSettings::read_from(&new).theme, ThemeMode::Light);
+    }
+
+    #[test]
     fn a_write_that_fails_says_so() {
         let dir = Dir::new("denied");
         // A file where the folder should be.
-        std::fs::write(dir.0.join("corewatch"), "").unwrap();
-        let path = dir.0.join("corewatch").join("settings.ini");
+        std::fs::write(dir.0.join("tuxvitals"), "").unwrap();
+        let path = dir.0.join("tuxvitals").join("settings.ini");
         assert!(AppSettings::default().write_to(&path).is_err());
     }
 }

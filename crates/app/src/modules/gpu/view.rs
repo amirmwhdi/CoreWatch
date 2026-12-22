@@ -8,10 +8,10 @@ use crate::format;
 use crate::widgets::rows::{set_bar, usage_bar};
 use crate::widgets::{set_label, set_subtitle, text_row, Graph};
 use adw::prelude::*;
-use corewatch_core::gpu::{EngineClass, GpuDevice, GpuInfo, GpuKind, Missing, Temp};
-use corewatch_core::process::GpuAccess;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
+use tuxvitals_core::gpu::{EngineClass, GpuDevice, GpuInfo, GpuKind, Missing, Temp};
+use tuxvitals_core::process::GpuAccess;
 
 /// Every widget of a card's page.
 pub(super) struct CardView {
@@ -81,7 +81,7 @@ impl CardView {
             .build();
         let badge = gtk::Label::builder()
             .valign(gtk::Align::Center)
-            .css_classes(["caption-heading", "cw-badge"])
+            .css_classes(["caption-heading", "tv-badge"])
             .build();
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         heading.append(&title);

@@ -1,6 +1,6 @@
 //! Builds the main window from the module list and feeds it snapshots.
 //!
-//! The layout lives in `data/ui/stable/window.blp` (the `CwWindow` template).
+//! The layout lives in `data/ui/stable/window.blp` (the `TvWindow` template).
 //! This file never names a resource: the pages come from `modules::all()`
 //! through `pages.rs`.
 
@@ -9,16 +9,16 @@ use crate::settings::{AppSettings, StartPage};
 use crate::{alerts, config, logging, sampling, settings, toast};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use corewatch_core::{Sampler, Snapshot, SysRoot};
 use gtk::{gio, glib};
 use std::cell::Cell;
 use std::rc::Rc;
+use tuxvitals_core::{Sampler, Snapshot, SysRoot};
 
 mod imp {
     use super::*;
 
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/window.ui")]
+    #[template(resource = "/io/github/amirmwhdi/TuxVitals/ui/window.ui")]
     pub struct Window {
         #[template_child]
         pub toasts: TemplateChild<adw::ToastOverlay>,
@@ -36,7 +36,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Window {
-        const NAME: &'static str = "CwWindow";
+        const NAME: &'static str = "TvWindow";
         type Type = super::Window;
         type ParentType = adw::ApplicationWindow;
 
@@ -69,14 +69,14 @@ impl Window {
     }
 }
 
-/// The one window, if Corewatch has made it (it may be hidden).
+/// The one window, if TuxVitals has made it (it may be hidden).
 fn main_window(app: &adw::Application) -> Option<Window> {
     app.windows()
         .into_iter()
         .find_map(|w| w.downcast::<Window>().ok())
 }
 
-/// Show the window: a new one, or the one there is when Corewatch is opened
+/// Show the window: a new one, or the one there is when TuxVitals is opened
 /// while it runs (also when it only watches from the background).
 pub fn present(app: &adw::Application) {
     match main_window(app) {
@@ -164,7 +164,7 @@ fn apply_settings(settings: &AppSettings) {
     crate::widgets::graph::follow_power_saver();
     if let Some(display) = gtk::gdk::Display::default() {
         let theme = gtk::IconTheme::for_display(&display);
-        theme.add_resource_path("/io/github/amirmwhdi/Corewatch/icons");
+        theme.add_resource_path("/io/github/amirmwhdi/TuxVitals/icons");
     }
     gtk::Window::set_default_icon_name(config::APP_ID);
 }
@@ -281,7 +281,7 @@ fn add_app_actions(app: &adw::Application, window: &Window, pages: &Rc<Pages>) {
             move || about().present(Some(&window))
         ),
     );
-    // Quit ends Corewatch, also when it keeps watching in the background.
+    // Quit ends TuxVitals, also when it keeps watching in the background.
     add_action(
         app,
         "quit",
@@ -329,7 +329,7 @@ fn add_app_actions(app: &adw::Application, window: &Window, pages: &Rc<Pages>) {
         }
     ));
     app.add_action(&ignore);
-    // Nothing takes the alerts back, or writes the settings, once Corewatch
+    // Nothing takes the alerts back, or writes the settings, once TuxVitals
     // is gone.
     app.connect_shutdown(|app| {
         sampling::stop();
@@ -403,7 +403,7 @@ async fn feed(
         }
         pages.update(snapshot);
     }
-    // The channel closed. When Corewatch stopped the sampler this is the
+    // The channel closed. When TuxVitals stopped the sampler this is the
     // normal end; otherwise its thread died, and every page shows "Data
     // unavailable" instead of frozen numbers.
     if sampling::running() {
@@ -412,7 +412,7 @@ async fn feed(
     }
 }
 
-/// Closing the window ends Corewatch, or hides it when it is to keep
+/// Closing the window ends TuxVitals, or hides it when it is to keep
 /// watching: hidden, it reads less often, the pages draw nothing and the
 /// process list is not scanned every time.
 fn connect_close(window: &Window) {
@@ -468,15 +468,15 @@ fn save_last_page(window: &Window) {
     }
 }
 
-/// The notification that Corewatch runs without its window.
+/// The notification that TuxVitals runs without its window.
 const BACKGROUND_NOTE: &str = "background";
 
-/// The first time the window hides, say that Corewatch still runs.
+/// The first time the window hides, say that TuxVitals still runs.
 fn tell_background(window: &Window) {
     let Some(app) = window.application() else {
         return;
     };
-    let notification = gio::Notification::new("Corewatch keeps watching");
+    let notification = gio::Notification::new("TuxVitals keeps watching");
     notification.set_body(Some(
         "It runs in the background and sends alerts. Open it again to see everything, or quit it from its menu.",
     ));
@@ -489,15 +489,15 @@ fn tell_background(window: &Window) {
 /// source this build came from.
 fn about() -> adw::AboutDialog {
     let about = adw::AboutDialog::builder()
-        .application_name("Corewatch")
+        .application_name("TuxVitals")
         .application_icon(config::APP_ID)
         .version(config::VERSION)
         .copyright("© 2026 Amirmahdi and contributors")
         .license_type(gtk::License::Gpl30)
         .developer_name("Amirmahdi")
         .developers(["Amirmahdi https://github.com/amirmwhdi", "Ehsan Fazli"])
-        .website("https://github.com/amirmwhdi/CoreWatch")
-        .issue_url("https://github.com/amirmwhdi/CoreWatch/issues")
+        .website("https://github.com/amirmwhdi/TuxVitals")
+        .issue_url("https://github.com/amirmwhdi/TuxVitals/issues")
         .release_notes_version(config::RELEASE_VERSION)
         .release_notes(config::RELEASE_NOTES)
         .build();
@@ -505,7 +505,7 @@ fn about() -> adw::AboutDialog {
         about.add_link(
             "Source of This Build",
             &format!(
-                "https://github.com/amirmwhdi/CoreWatch/commit/{}",
+                "https://github.com/amirmwhdi/TuxVitals/commit/{}",
                 config::COMMIT
             ),
         );

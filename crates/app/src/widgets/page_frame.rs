@@ -16,7 +16,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/io/github/amirmwhdi/Corewatch/ui/page-frame.ui")]
+    #[template(resource = "/io/github/amirmwhdi/TuxVitals/ui/page-frame.ui")]
     pub struct PageFrame {
         #[template_child]
         pub banner: TemplateChild<adw::Banner>,
@@ -27,7 +27,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PageFrame {
-        const NAME: &'static str = "CwPageFrame";
+        const NAME: &'static str = "TvPageFrame";
         type Type = super::PageFrame;
         type ParentType = gtk::Box;
 

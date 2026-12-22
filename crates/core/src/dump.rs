@@ -1,8 +1,8 @@
-//! A copy of the `/proc` and `/sys` files Corewatch reads, for testing on
-//! hardware the developers do not have (`corewatch --dump-hardware`).
+//! A copy of the `/proc` and `/sys` files TuxVitals reads, for testing on
+//! hardware the developers do not have (`tuxvitals --dump-hardware`).
 //!
 //! The copy is a tree laid out like [`SysRoot::at`] expects (`<dir>/proc`,
-//! `<dir>/sys`), so it can be read back with `COREWATCH_SYSROOT=<dir>` or
+//! `<dir>/sys`), so it can be read back with `TUXVITALS_SYSROOT=<dir>` or
 //! turned into a test fixture as it is. Symbolic links inside `/sys` stay
 //! links, pointing inside the copy.
 //!
@@ -49,7 +49,7 @@ pub fn private_dir(parent: &Path) -> io::Result<PathBuf> {
         let random = std::collections::hash_map::RandomState::new()
             .build_hasher()
             .finish();
-        let dir = parent.join(format!("corewatch-{random:016x}"));
+        let dir = parent.join(format!("tuxvitals-{random:016x}"));
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
@@ -114,7 +114,7 @@ struct Walker<'a> {
     scrub: Scrubber,
 }
 
-/// Copy what Corewatch reads from `root` into `out` (created).
+/// Copy what TuxVitals reads from `root` into `out` (created).
 pub fn dump(root: &SysRoot, out: &Path) -> io::Result<DumpStats> {
     fs::create_dir_all(out)?;
     let mut w = Walker {

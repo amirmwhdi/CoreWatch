@@ -32,7 +32,7 @@ pub(super) fn compare(r: &mut Report, snap: &Snapshot) {
     let rss = r
         .tool("ps", &["-o", "rss=", "-p", &me.to_string()])
         .map(|t| number(&t).map(|kib| kib * 1024.0));
-    // Corewatch counts a process's own memory (not the shared libraries it
+    // TuxVitals counts a process's own memory (not the shared libraries it
     // maps), ps its resident set: more than zero and no more than that.
     if let (Some(q), Ok(Some(rss))) = (mine, &rss) {
         let shown = q.memory as f64;

@@ -181,7 +181,7 @@ fn is_block_device(name: &str) -> bool {
     })
 }
 
-/// Beginnings of interface names that say what an interface is; Corewatch
+/// Beginnings of interface names that say what an interface is; TuxVitals
 /// goes by some of them, so a stand-in keeps them.
 const INTERFACES: &[&str] = &[
     "tailscale",

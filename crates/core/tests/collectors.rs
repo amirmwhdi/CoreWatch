@@ -3,14 +3,14 @@
 mod common;
 
 use common::{fixture, Tree};
-use corewatch_core::cpu::CpuCollector;
-use corewatch_core::memory::MemoryCollector;
-use corewatch_core::{Collector, Sampler, Snapshot, SysRoot};
 use std::time::Duration;
+use tuxvitals_core::cpu::CpuCollector;
+use tuxvitals_core::memory::MemoryCollector;
+use tuxvitals_core::{Collector, Sampler, Snapshot, SysRoot};
 
 #[test]
 fn hybrid_processors_have_performance_and_efficient_cores() {
-    use corewatch_core::cpu::CoreKind::{Efficient, Performance};
+    use tuxvitals_core::cpu::CoreKind::{Efficient, Performance};
     for (name, kinds, p, e) in [
         (
             "hybrid",
@@ -142,7 +142,7 @@ fn cpu_without_cpufreq_reports_unknown_frequency() {
 
 #[test]
 fn missing_root_disables_module_instead_of_panicking() {
-    let root = SysRoot::at("/nonexistent/corewatch-test");
+    let root = SysRoot::at("/nonexistent/tuxvitals-test");
     assert!(CpuCollector::new(&root).is_err());
 
     let mut snap = Snapshot::new();
@@ -164,8 +164,8 @@ fn one_failing_collector_does_not_stop_the_others() {
             &mut self,
             _: &SysRoot,
             _: &mut Snapshot,
-        ) -> Result<(), corewatch_core::CollectError> {
-            Err(corewatch_core::CollectError::Parse {
+        ) -> Result<(), tuxvitals_core::CollectError> {
+            Err(tuxvitals_core::CollectError::Parse {
                 what: "test",
                 detail: "always fails".into(),
             })
@@ -194,7 +194,7 @@ fn a_panicking_collector_is_disabled_and_the_others_go_on() {
             &mut self,
             _: &SysRoot,
             _: &mut Snapshot,
-        ) -> Result<(), corewatch_core::CollectError> {
+        ) -> Result<(), tuxvitals_core::CollectError> {
             self.0 += 1;
             assert!(self.0 < 2, "runs only once");
             panic!("a bug in a collector");
@@ -255,12 +255,12 @@ fn sampler_set_interval_adjusts_speed() {
 
 mod disk {
     use super::fixture;
-    use corewatch_core::disk::{DiskCollector, DiskKind, Space, SpaceProbe};
-    use corewatch_core::{Collector, Snapshot, SysRoot};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+    use tuxvitals_core::disk::{DiskCollector, DiskKind, Space, SpaceProbe};
+    use tuxvitals_core::{Collector, Snapshot, SysRoot};
 
     /// Space numbers for a fixed set of mount points; counts how often it is asked.
     struct FakeProbe {
@@ -388,7 +388,7 @@ mod disk {
         let (p, calls) = probe(&["/"]);
         let mut collector = DiskCollector::with_probe(&root, p, Instant::now()).unwrap();
         let mut snap = Snapshot::new();
-        for _ in 0..(corewatch_core::disk::FS_EVERY + 1) {
+        for _ in 0..(tuxvitals_core::disk::FS_EVERY + 1) {
             collector.collect(&root, &mut snap).unwrap();
         }
         // Three local filesystems, asked on the first tick and on tick FS_EVERY.
@@ -425,7 +425,7 @@ mod disk {
 
         // A later refresh picks up the late answer.
         std::thread::sleep(Duration::from_millis(700));
-        for _ in 0..corewatch_core::disk::FS_EVERY {
+        for _ in 0..tuxvitals_core::disk::FS_EVERY {
             collector.collect(&root, &mut snap).unwrap();
         }
         assert_eq!(snap.disk.unwrap().filesystems.len(), 3);
@@ -444,7 +444,7 @@ mod disk {
 
     #[test]
     fn missing_diskstats_disables_the_module() {
-        let error = DiskCollector::new(&SysRoot::at("/nonexistent/corewatch-test"))
+        let error = DiskCollector::new(&SysRoot::at("/nonexistent/tuxvitals-test"))
             .err()
             .unwrap();
         assert_eq!(error.kind(), "io.not_found");
@@ -453,8 +453,8 @@ mod disk {
 
 #[test]
 fn battery_collector_skips_peripherals_and_reads_charge_units() {
-    use corewatch_core::battery::{BatteryCollector, BatteryState, REFRESH};
     use std::time::Instant;
+    use tuxvitals_core::battery::{BatteryCollector, BatteryState, REFRESH};
 
     let root = fixture("laptop");
     let mut collector = BatteryCollector::new(&root).unwrap();
@@ -485,8 +485,8 @@ fn battery_collector_skips_peripherals_and_reads_charge_units() {
 
 #[test]
 fn two_batteries_count_as_one_and_a_usb_c_charger_is_power() {
-    use corewatch_core::battery::{BatteryCollector, BatteryState};
     use std::time::Instant;
+    use tuxvitals_core::battery::{BatteryCollector, BatteryState};
 
     let t = Tree::new("battery-two");
     let bat = |name: &str, now: &str, full: &str, status: &str| {
@@ -529,8 +529,8 @@ fn two_batteries_count_as_one_and_a_usb_c_charger_is_power() {
 
 #[test]
 fn a_laptop_whose_battery_shows_up_late_finds_it() {
-    use corewatch_core::battery::BatteryCollector;
     use std::time::Instant;
+    use tuxvitals_core::battery::BatteryCollector;
 
     let t = Tree::new("battery-late");
     t.write("sys/class/dmi/id/chassis_type", "10\n");
@@ -548,13 +548,13 @@ fn a_laptop_whose_battery_shows_up_late_finds_it() {
 
 #[test]
 fn missing_power_supply_disables_battery() {
-    use corewatch_core::battery::BatteryCollector;
+    use tuxvitals_core::battery::BatteryCollector;
     assert!(BatteryCollector::new(&fixture("basic")).is_err());
 }
 
 #[test]
 fn intel_gpu_load_comes_from_its_idle_time() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
+    use tuxvitals_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
 
     let root = fixture("laptop");
     let mut collector = GpuCollector::new(&root).unwrap();
@@ -583,7 +583,7 @@ fn intel_gpu_load_comes_from_its_idle_time() {
 
 #[test]
 fn gpus_of_every_vendor_report_what_their_driver_has() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing, PcieLink};
+    use tuxvitals_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing, PcieLink};
 
     let root = fixture("gpus");
     let mut collector = GpuCollector::new(&root).unwrap();
@@ -671,7 +671,7 @@ fn gpus_of_every_vendor_report_what_their_driver_has() {
 
 #[test]
 fn cards_are_told_apart_by_kind() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind};
+    use tuxvitals_core::gpu::{GpuCollector, GpuKind};
 
     let t = Tree::new("gpu-kinds");
     // An AMD APU: off bus 0, but its hwmon has the APU's vddnb voltage.
@@ -737,7 +737,7 @@ fn cards_are_told_apart_by_kind() {
 
 #[test]
 fn a_crash_dump_says_the_card_was_reset() {
-    use corewatch_core::gpu::GpuCollector;
+    use tuxvitals_core::gpu::GpuCollector;
 
     let t = Tree::new("gpu-reset");
     let card = t.pci("0000:03:00.0", "1002", "030000", "amdgpu");
@@ -753,8 +753,8 @@ fn a_crash_dump_says_the_card_was_reset() {
 
 #[test]
 fn a_card_plugged_in_later_shows_up() {
-    use corewatch_core::gpu::GpuCollector;
     use std::time::Duration;
+    use tuxvitals_core::gpu::GpuCollector;
 
     let t = Tree::new("gpu-hotplug");
     let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
@@ -790,8 +790,8 @@ fn a_card_plugged_in_later_shows_up() {
 
 #[test]
 fn intel_arc_reports_through_xe_hwmon() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind, Missing, Throttle};
     use std::time::Duration;
+    use tuxvitals_core::gpu::{GpuCollector, GpuKind, Missing, Throttle};
 
     let t = Tree::new("gpu-arc");
     let arc = t.pci("0000:03:00.0", "8086", "030000", "xe");
@@ -856,7 +856,7 @@ fn intel_arc_reports_through_xe_hwmon() {
 
 #[test]
 fn nouveau_reports_its_sensors_but_no_load() {
-    use corewatch_core::gpu::{GpuCollector, Missing};
+    use tuxvitals_core::gpu::{GpuCollector, Missing};
 
     let t = Tree::new("gpu-nouveau");
     let card = t.pci("0000:01:00.0", "10de", "030000", "nouveau");
@@ -882,8 +882,8 @@ fn nouveau_reports_its_sensors_but_no_load() {
 
 #[test]
 fn intel_integrated_power_needs_root() {
-    use corewatch_core::gpu::GpuCollector;
-    use corewatch_core::helper::rapl;
+    use tuxvitals_core::gpu::GpuCollector;
+    use tuxvitals_core::helper::rapl;
 
     let t = Tree::new("gpu-igpu-power");
     let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
@@ -902,7 +902,7 @@ fn intel_integrated_power_needs_root() {
 
 #[test]
 fn an_arm_gpu_is_named_and_read_from_devfreq_and_thermal_zones() {
-    use corewatch_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
+    use tuxvitals_core::gpu::{GpuCollector, GpuKind, GpuVendor, Missing};
 
     let t = Tree::new("gpu-arm");
     let gpu = "sys/devices/platform/fb000000.gpu";
@@ -960,8 +960,8 @@ fn an_arm_gpu_is_named_and_read_from_devfreq_and_thermal_zones() {
 /// NVML stand-ins: a library that is not there, one from an older driver
 /// than the one running, and one with a single card.
 mod fake_nvml {
-    use corewatch_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
-    use corewatch_core::gpu::{EngineClass, Fan, Reading, Specs, Temp, Throttle};
+    use tuxvitals_core::gpu::nvml::{NvmlLibrary, NvmlProcess, NvmlSession, NvmlUnavailable};
+    use tuxvitals_core::gpu::{EngineClass, Fan, Reading, Specs, Temp, Throttle};
 
     pub struct Absent;
     impl NvmlLibrary for Absent {
@@ -1054,12 +1054,12 @@ mod fake_nvml {
 
 #[test]
 fn nvidia_cards_are_read_through_nvml() {
-    use corewatch_core::gpu::{EngineClass, GpuCollector, Missing};
+    use tuxvitals_core::gpu::{EngineClass, GpuCollector, Missing};
 
     let t = Tree::new("gpu-nvml");
     t.pci("0000:01:00.0", "10de", "030000", "nvidia");
     let root = t.root();
-    let read = |lib: Box<dyn corewatch_core::gpu::nvml::NvmlLibrary>| {
+    let read = |lib: Box<dyn tuxvitals_core::gpu::nvml::NvmlLibrary>| {
         let mut collector = GpuCollector::with_nvml(&root, lib).unwrap();
         let mut snap = Snapshot::new();
         collector.collect(&root, &mut snap).unwrap();
@@ -1076,7 +1076,7 @@ fn nvidia_cards_are_read_through_nvml() {
     assert_eq!(card.fans.len(), 2);
     assert_eq!(
         card.throttle,
-        Some(vec![corewatch_core::gpu::Throttle::PowerLimit])
+        Some(vec![tuxvitals_core::gpu::Throttle::PowerLimit])
     );
     assert_eq!(card.engines[1], (EngineClass::VideoDecode, 0.2));
     let specs = card.info.specs.as_ref().unwrap();
@@ -1100,8 +1100,8 @@ fn nvidia_cards_are_read_through_nvml() {
 
 #[test]
 fn network_collector_lists_physical_interfaces_and_tunnels() {
-    use corewatch_core::network::{InterfaceKind, NetworkCollector};
     use std::time::Instant;
+    use tuxvitals_core::network::{InterfaceKind, NetworkCollector};
 
     let root = fixture("desktop");
     let t0 = Instant::now();
@@ -1139,7 +1139,7 @@ fn network_collector_lists_physical_interfaces_and_tunnels() {
 
 #[test]
 fn sensor_collector_reads_temperatures_and_fans() {
-    use corewatch_core::sensors::{ChipKind, SensorCollector};
+    use tuxvitals_core::sensors::{ChipKind, SensorCollector};
 
     let root = fixture("desktop");
     let mut collector = SensorCollector::new(&root).unwrap();
@@ -1180,8 +1180,8 @@ fn sensor_collector_reads_temperatures_and_fans() {
 
 #[test]
 fn a_process_whose_name_is_not_utf8_is_listed() {
-    use corewatch_core::process::{ProcessCollector, ProcessSource};
     use std::sync::atomic::AtomicBool;
+    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
 
     static ACTIVE: AtomicBool = AtomicBool::new(true);
     let root = fixture("odd-name");
@@ -1195,8 +1195,8 @@ fn a_process_whose_name_is_not_utf8_is_listed() {
 
 #[test]
 fn process_collector_lists_processes_with_full_names() {
-    use corewatch_core::process::{ProcessCollector, ProcessSource};
     use std::sync::atomic::AtomicBool;
+    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
 
     static ACTIVE: AtomicBool = AtomicBool::new(true);
     let root = fixture("desktop");
@@ -1223,7 +1223,7 @@ fn process_collector_lists_processes_with_full_names() {
 
 #[test]
 fn system_collector_reads_uptime_and_load() {
-    use corewatch_core::system::SystemCollector;
+    use tuxvitals_core::system::SystemCollector;
 
     let mut snap = Snapshot::new();
     SystemCollector
@@ -1236,12 +1236,12 @@ fn system_collector_reads_uptime_and_load() {
 
 #[test]
 fn gpu_usage_per_process_comes_from_drm_fdinfo() {
-    use corewatch_core::process::{ProcessCollector, ProcessSource};
     use std::sync::atomic::AtomicBool;
+    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
 
     static ACTIVE: AtomicBool = AtomicBool::new(true);
     // A fake /proc, written here: the fdinfo must change between two scans.
-    let base = std::env::temp_dir().join(format!("corewatch-gpu-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("tuxvitals-gpu-{}", std::process::id()));
     let proc_ = base.join("proc");
     let pid = proc_.join("500");
     std::fs::create_dir_all(pid.join("fd")).unwrap();
@@ -1275,7 +1275,7 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
     collector.collect(&root, &mut snap).unwrap();
     let wall = started.elapsed().as_secs_f32();
     let sample = snap.processes.unwrap();
-    use corewatch_core::process::GpuAccess;
+    use tuxvitals_core::process::GpuAccess;
     assert!(matches!(sample.gpu_access, GpuAccess::Own | GpuAccess::All));
     let game = &sample.processes[0];
     let gpu = game.gpu.expect("own process: GPU usage known");
@@ -1289,15 +1289,15 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
 
 /// A system service on `root`, at the other end of a socket pair, and a
 /// client connected to it.
-fn service(root: &SysRoot) -> corewatch_core::helper::Helper {
+fn service(root: &SysRoot) -> tuxvitals_core::helper::Helper {
     use std::os::unix::net::UnixStream;
     let (client, server) = UnixStream::pair().unwrap();
-    let service = corewatch_core::helper::server::Service::new(root.clone());
+    let service = tuxvitals_core::helper::server::Service::new(root.clone());
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let _ = corewatch_core::helper::server::serve(&service, &|| true, input, server);
+        let _ = tuxvitals_core::helper::server::serve(&service, &|| true, input, server);
     });
-    corewatch_core::helper::Helper::with_stream(client).unwrap()
+    tuxvitals_core::helper::Helper::with_stream(client).unwrap()
 }
 
 /// RAPL zones: a package and its `uncore` (Intel graphics).
@@ -1324,8 +1324,8 @@ fn rapl_zones(t: &Tree, package_uj: u64, uncore_uj: u64) {
 
 #[test]
 fn intel_integrated_power_comes_through_the_service() {
-    use corewatch_core::gpu::GpuCollector;
-    use corewatch_core::helper::rapl;
+    use tuxvitals_core::gpu::GpuCollector;
+    use tuxvitals_core::helper::rapl;
 
     let t = Tree::new("gpu-igpu-service");
     let igpu = t.pci("0000:00:02.0", "8086", "030000", "i915");
@@ -1351,7 +1351,7 @@ fn intel_integrated_power_comes_through_the_service() {
 
 #[test]
 fn processor_power_from_its_energy_counters() {
-    use corewatch_core::helper::rapl;
+    use tuxvitals_core::helper::rapl;
 
     let t = Tree::new("cpu-rapl");
     let basic = fixture("basic");
@@ -1441,10 +1441,10 @@ fn a_refused_client_is_told_so() {
     let (client, server) = UnixStream::pair().unwrap();
     std::thread::spawn(move || {
         let input = std::io::BufReader::new(server.try_clone().unwrap());
-        let service = corewatch_core::helper::server::Service::new(SysRoot::at("/nonexistent"));
-        let _ = corewatch_core::helper::server::serve(&service, &|| false, input, server);
+        let service = tuxvitals_core::helper::server::Service::new(SysRoot::at("/nonexistent"));
+        let _ = tuxvitals_core::helper::server::serve(&service, &|| false, input, server);
     });
-    let err = corewatch_core::helper::Helper::with_stream(client)
+    let err = tuxvitals_core::helper::Helper::with_stream(client)
         .err()
         .unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
@@ -1452,7 +1452,7 @@ fn a_refused_client_is_told_so() {
 
 #[test]
 fn no_service_means_no_connection() {
-    let mut helper = corewatch_core::helper::Helper::at("/nonexistent/daemon.sock");
+    let mut helper = tuxvitals_core::helper::Helper::at("/nonexistent/daemon.sock");
     assert!(!helper.connected());
     assert!(helper.socket_owners().is_none());
 }
@@ -1460,15 +1460,15 @@ fn no_service_means_no_connection() {
 /// A hardware dump read back gives what the machine itself gave.
 #[test]
 fn a_hardware_dump_reads_back_the_same() {
-    use corewatch_core::gpu::GpuCollector;
-    use corewatch_core::sensors::SensorCollector;
+    use tuxvitals_core::gpu::GpuCollector;
+    use tuxvitals_core::sensors::SensorCollector;
 
     for name in ["desktop", "gpus", "laptop"] {
         let root = fixture(name);
         let out =
-            std::env::temp_dir().join(format!("corewatch-dump-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("tuxvitals-dump-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
-        let stats = corewatch_core::dump::dump(&root, &out).unwrap();
+        let stats = tuxvitals_core::dump::dump(&root, &out).unwrap();
         assert!(stats.files > 0, "{name}");
         // Card names come from the pci.ids of the computer reading the
         // dump, not from the dump.
@@ -1515,7 +1515,7 @@ fn a_hardware_dump_reads_back_the_same() {
 /// reads without a value that should never be shown.
 #[test]
 fn real_machines_read_cleanly() {
-    use corewatch_core::sensors::{plausible, SensorCollector};
+    use tuxvitals_core::sensors::{plausible, SensorCollector};
 
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/real");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1539,11 +1539,11 @@ fn real_machines_read_cleanly() {
             }
         }
         if let Ok(mut c) =
-            corewatch_core::gpu::GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
+            tuxvitals_core::gpu::GpuCollector::with_nvml(&root, Box::new(fake_nvml::Absent))
         {
             c.collect(&root, &mut snap).unwrap();
         }
-        if let Ok(mut c) = corewatch_core::disk::DiskCollector::new(&root) {
+        if let Ok(mut c) = tuxvitals_core::disk::DiskCollector::new(&root) {
             let _ = c.collect(&root, &mut snap);
         }
     }
@@ -1551,7 +1551,7 @@ fn real_machines_read_cleanly() {
 
 #[test]
 fn usb_drives_and_emmc_are_told_apart() {
-    use corewatch_core::disk::{DiskCollector, DiskKind};
+    use tuxvitals_core::disk::{DiskCollector, DiskKind};
 
     let t = Tree::new("disk-kinds");
     let mut stats = String::new();
@@ -1607,8 +1607,8 @@ fn usb_drives_and_emmc_are_told_apart() {
 
 #[test]
 fn each_process_reads_and_writes_at_some_speed() {
-    use corewatch_core::process::{ProcessCollector, ProcessSource};
     use std::sync::atomic::AtomicBool;
+    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
 
     static ACTIVE: AtomicBool = AtomicBool::new(true);
     let t = Tree::new("process-io");
@@ -1706,7 +1706,7 @@ fn memory_modules_come_from_udev_or_through_the_service() {
 
 #[test]
 fn a_containers_traffic_is_found_by_its_namespace() {
-    use corewatch_core::process::net;
+    use tuxvitals_core::process::net;
     let t = Tree::new("netns");
     let link = |pid: u32, ns: u64| {
         let dir = t.0.join(format!("proc/{pid}/ns"));
@@ -1749,7 +1749,7 @@ fn an_arm_board_reports_processor_power_through_hwmon() {
     let root = t.root();
     let mut cpu = CpuCollector::new(&root)
         .unwrap()
-        .with_rapl(corewatch_core::helper::rapl::Reader::with_service(None));
+        .with_rapl(tuxvitals_core::helper::rapl::Reader::with_service(None));
     let mut snap = Snapshot::new();
     cpu.collect(&root, &mut snap).unwrap();
     let cpu = snap.cpu.unwrap();
@@ -1759,7 +1759,7 @@ fn an_arm_board_reports_processor_power_through_hwmon() {
 
 #[test]
 fn thermal_zones_that_repeat_coretemp_are_left_out() {
-    use corewatch_core::sensors::SensorCollector;
+    use tuxvitals_core::sensors::SensorCollector;
     let t = Tree::new("intel-zones");
     let h = "sys/class/hwmon/hwmon1";
     t.write(&format!("{h}/name"), "coretemp\n");
@@ -1800,7 +1800,7 @@ fn thermal_zones_that_repeat_coretemp_are_left_out() {
 
 #[test]
 fn every_kind_of_sensor_is_read() {
-    use corewatch_core::sensors::{ChipKind, MeasureKind, SensorCollector};
+    use tuxvitals_core::sensors::{ChipKind, MeasureKind, SensorCollector};
     let t = Tree::new("all-sensors");
     // A motherboard chip: voltages (one unwired, at 0 V), a fan and its
     // control, an empty header's control, a current, power, humidity.
@@ -1909,7 +1909,7 @@ fn every_kind_of_sensor_is_read() {
 /// its own unit after it started: both are followed.
 #[test]
 fn a_process_that_becomes_another_program_is_renamed() {
-    use corewatch_core::process::{ProcessCollector, ProcessSource};
+    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
     static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
     let t = Tree::new("process-exec");

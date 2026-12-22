@@ -10,7 +10,7 @@ use crate::CollectError;
 /// units here, whatever the disk's real block size.
 pub const SECTOR_BYTES: u64 = 512;
 
-/// The counters Corewatch needs for one device. All values count up since boot.
+/// The counters TuxVitals needs for one device. All values count up since boot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IoCounters {
     pub sectors_read: u64,

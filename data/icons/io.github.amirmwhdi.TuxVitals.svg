@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <title>TuxVitals</title>
+  <!-- Plate: GNOME palette Dark 3, its front Dark 4, and a light rim for dark backgrounds -->
+  <rect x="16" y="18" width="96" height="96" rx="24" fill="#241f31"/>
+  <rect x="16" y="14" width="96" height="96" rx="24" fill="#3d3846"/>
+  <rect x="16.5" y="14.5" width="95" height="95" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity=".15"/>
+  <!-- Five cores that draw the V of Vitals; one is busy (Green 3) -->
+  <rect x="28" y="32" width="12" height="36" rx="6" fill="#ffffff"/>
+  <rect x="43" y="44" width="12" height="36" rx="6" fill="#ffffff"/>
+  <rect x="58" y="56" width="12" height="36" rx="6" fill="#33d17a"/>
+  <rect x="73" y="44" width="12" height="36" rx="6" fill="#ffffff"/>
+  <rect x="88" y="32" width="12" height="36" rx="6" fill="#ffffff"/>
+</svg>

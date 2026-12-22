@@ -10,7 +10,7 @@ option(
   'daemon',
   type: 'boolean',
   value: true,
-  description: 'install corewatch-daemon and its systemd unit, which read what only root may (off for Flatpak and the AppImage)',
+  description: 'install tuxvitals-daemon and its systemd unit, which read what only root may (off for Flatpak and the AppImage)',
 )
 
 option(

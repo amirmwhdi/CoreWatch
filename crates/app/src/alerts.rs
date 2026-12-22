@@ -12,13 +12,13 @@
 
 use crate::format;
 use crate::settings::{AlertSettings, AppSettings};
-use corewatch_core::process::ProcessInfo;
-use corewatch_core::Snapshot;
 use gtk::gio;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
+use tuxvitals_core::process::ProcessInfo;
+use tuxvitals_core::Snapshot;
 
 /// One condition's state: past its limit since when, and whether its alert
 /// is out.
@@ -183,7 +183,7 @@ pub fn check(app: &gio::Application, snapshot: &Snapshot) {
     }
 }
 
-/// Take back every alert that is out: alerts were turned off, or Corewatch
+/// Take back every alert that is out: alerts were turned off, or TuxVitals
 /// ends and nobody would take them back later.
 pub fn withdraw_all(app: &gio::Application) {
     for id in STATE.with_borrow_mut(State::clear) {
@@ -298,7 +298,7 @@ impl Busy {
 /// limit of Preferences and the card's own), its video memory almost full,
 /// or slowed down for a minute.
 fn gpu_alerts(s: &Snapshot, limits: &AlertSettings, list: &mut Vec<Alert>) {
-    use corewatch_core::gpu::Throttle;
+    use tuxvitals_core::gpu::Throttle;
     let Some(gpu) = &s.gpu else { return };
     for d in &gpu.devices {
         let name = &d.info.name;
@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn limits_decide_which_conditions_are_past() {
-        use corewatch_core::disk::{DiskSample, Filesystem, Space};
+        use tuxvitals_core::disk::{DiskSample, Filesystem, Space};
         let mut snapshot = Snapshot::new();
         let fs = |mount: &str, used: u64, available: u64| Filesystem {
             mount_point: mount.into(),

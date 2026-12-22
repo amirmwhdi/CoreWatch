@@ -1,4 +1,4 @@
-//! Toasts with text from outside Corewatch: process names, error messages.
+//! Toasts with text from outside TuxVitals: process names, error messages.
 
 /// A toast that shows `text` as it is. A plain `adw::Toast` reads its title
 /// as markup, and an `&` or `<` in it leaves the toast empty.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-/// The fields Corewatch needs from `/proc/<pid>/stat`.
+/// The fields TuxVitals needs from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcStat {
     pub pid: u32,

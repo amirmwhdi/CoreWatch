@@ -1,6 +1,6 @@
 //! Text for the UI: named templates, plurals, and numbers with units.
 //!
-//! Corewatch is in English only. Log messages and `--help` are English too.
+//! TuxVitals is in English only. Log messages and `--help` are English too.
 
 use gtk::glib;
 use std::cell::Cell;
@@ -48,7 +48,7 @@ pub fn plural<'a>(n: impl TryInto<u64>, one: &'a str, many: &'a str) -> &'a str 
 
 /// How long tasks waited for a resource, for a "Pressure" row:
 /// "Some tasks waited 12% of the time, all tasks 2% (last 10 s)".
-pub fn pressure(p: &corewatch_core::pressure::Pressure, with_full: bool) -> String {
+pub fn pressure(p: &tuxvitals_core::pressure::Pressure, with_full: bool) -> String {
     match p.full.filter(|_| with_full) {
         Some(full) => fmt(
             "Some tasks waited {some} of the time, all tasks {full} (last 10 s)",
@@ -64,7 +64,7 @@ pub fn pressure(p: &corewatch_core::pressure::Pressure, with_full: bool) -> Stri
 /// Show a "Pressure" row with `p`, or hide it when there is none.
 pub fn set_pressure_row(
     row: &adw::ActionRow,
-    p: Option<&corewatch_core::pressure::Pressure>,
+    p: Option<&tuxvitals_core::pressure::Pressure>,
     with_full: bool,
 ) {
     use adw::prelude::*;

@@ -1,6 +1,6 @@
 //! Graphics pages: one per graphics card, in the sidebar under the card's
 //! name (just "Graphics" with a single card). A page belongs to its card for
-//! as long as the card is there; cards plugged in or out while Corewatch
+//! as long as the card is there; cards plugged in or out while TuxVitals
 //! runs get and lose theirs ([`sync`]).
 //!
 //! A page shows, from the top: warnings, the card's state when it sleeps or
@@ -14,13 +14,13 @@ use super::{Module, PageChanges, ResourcePage};
 use crate::format;
 use crate::widgets::SensorGroup;
 use adw::prelude::*;
-use corewatch_core::gpu::{
-    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, GpuSample, Missing, Throttle,
-};
-use corewatch_core::sensors::Home;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
+use tuxvitals_core::gpu::{
+    EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, GpuSample, Missing, Throttle,
+};
+use tuxvitals_core::sensors::Home;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 mod slots;
 mod text;
@@ -53,7 +53,7 @@ impl Collector for LateGpu {
         if self.collector.is_none() && Instant::now() >= self.next_try {
             self.next_try = Instant::now() + LOOK_EVERY;
             // Without a card this is one listing of /sys/class/drm.
-            if !corewatch_core::gpu::discover::find_cards(root).is_empty() {
+            if !tuxvitals_core::gpu::discover::find_cards(root).is_empty() {
                 self.collector = GpuCollector::new(root).ok();
             }
         }
@@ -228,7 +228,7 @@ impl GpuPage {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(18)
-            .css_classes(["cw-page"])
+            .css_classes(["tv-page"])
             .build();
         let view = CardView::new(&content);
         let group = adw::PreferencesGroup::builder()
@@ -289,7 +289,7 @@ impl ResourcePage for GpuPage {
     }
 
     fn icon_name(&self) -> &'static str {
-        "cw-graphics-symbolic"
+        "tv-graphics-symbolic"
     }
 
     fn widget(&self) -> gtk::Widget {

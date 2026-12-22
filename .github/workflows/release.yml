@@ -93,20 +93,20 @@ jobs:
       - name: Build
         run: |
           v=${{ needs.source.outputs.version }}
-          cp "corewatch-$v.tar.xz" "corewatch_$v.orig.tar.xz"
-          tar -xf "corewatch-$v.tar.xz"
-          cd "corewatch-$v"
+          cp "tuxvitals-$v.tar.xz" "tuxvitals_$v.orig.tar.xz"
+          tar -xf "tuxvitals-$v.tar.xz"
+          cd "tuxvitals-$v"
           cp -r packaging/debian debian
           # -d: cargo and rustc come from rustup above, not from apt.
           # debhelper points HOME elsewhere: say where rustup's toolchains are.
           export RUSTUP_HOME="$HOME/.rustup"
           dpkg-buildpackage -us -uc -b -d
           mkdir -p ../out
-          cp ../corewatch_*.deb "../out/corewatch-$v-${{ matrix.file }}.deb"
+          cp ../tuxvitals_*.deb "../out/tuxvitals-$v-${{ matrix.file }}.deb"
       - name: The package installs
         run: |
           apt-get install -y ./out/*.deb
-          test -x /usr/bin/corewatch
+          test -x /usr/bin/tuxvitals
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deb-${{ matrix.arch }}
@@ -132,15 +132,15 @@ jobs:
       - name: Build
         run: |
           v=${{ needs.source.outputs.version }}
-          spec=packaging/rpm/corewatch.spec
+          spec=packaging/rpm/tuxvitals.spec
           dnf builddep -y "$spec"
           rpmdev-setuptree
           # The same tarball GitHub serves for the tag, which the spec names.
           git config --global --add safe.directory "$PWD"
-          git archive --prefix="CoreWatch-$v/" -o ~/rpmbuild/SOURCES/CoreWatch-$v.tar.gz HEAD
+          git archive --prefix="TuxVitals-$v/" -o ~/rpmbuild/SOURCES/TuxVitals-$v.tar.gz HEAD
           rpmbuild -bb "$spec"
           mkdir -p out
-          cp ~/rpmbuild/RPMS/*/corewatch-*.rpm "out/corewatch-$v-${{ matrix.arch }}.rpm"
+          cp ~/rpmbuild/RPMS/*/tuxvitals-*.rpm "out/tuxvitals-$v-${{ matrix.arch }}.rpm"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rpm-${{ matrix.arch }}
@@ -164,33 +164,33 @@ jobs:
           v=${{ needs.source.outputs.version }}
           pkg=/home/builder/pkg
           mkdir -p "$pkg"
-          cp packaging/arch/PKGBUILD packaging/arch/corewatch.install "$pkg/"
+          cp packaging/arch/PKGBUILD packaging/arch/tuxvitals.install "$pkg/"
           # This commit, under the name the PKGBUILD downloads, so makepkg
           # uses it instead of the tag tarball on GitHub.
           git config --global --add safe.directory "$PWD"
-          git archive --prefix="CoreWatch-$v/" -o "$pkg/corewatch-$v.tar.gz" HEAD
+          git archive --prefix="TuxVitals-$v/" -o "$pkg/tuxvitals-$v.tar.gz" HEAD
           chown -R builder "$pkg"
           # makepkg refuses to run as root. The checksum in the PKGBUILD is
           # of GitHub's tarball, not of this one.
           su builder -c "cd $pkg && makepkg --noconfirm --skipchecksums"
           mkdir -p out
-          cp "$pkg"/corewatch-[0-9]*.pkg.tar.zst "out/corewatch-$v-x86_64.pkg.tar.zst"
+          cp "$pkg"/tuxvitals-[0-9]*.pkg.tar.zst "out/tuxvitals-$v-x86_64.pkg.tar.zst"
           # The same package under the .pacman name some people look for
           # (pacman reads a package by its contents, not its name).
-          cp "out/corewatch-$v-x86_64.pkg.tar.zst" "out/corewatch-$v-x86_64.pacman"
+          cp "out/tuxvitals-$v-x86_64.pkg.tar.zst" "out/tuxvitals-$v-x86_64.pacman"
       - name: The package installs, under either name
         run: |
           v=${{ needs.source.outputs.version }}
-          for f in "out/corewatch-$v-x86_64.pacman" "out/corewatch-$v-x86_64.pkg.tar.zst"; do
+          for f in "out/tuxvitals-$v-x86_64.pacman" "out/tuxvitals-$v-x86_64.pkg.tar.zst"; do
             pacman -U --noconfirm "$f"
-            test -x /usr/bin/corewatch
-            test -f /usr/lib/systemd/system/corewatch-daemon.service
-            test -f /usr/lib/sysusers.d/corewatch.conf
+            test -x /usr/bin/tuxvitals
+            test -f /usr/lib/systemd/system/tuxvitals-daemon.service
+            test -f /usr/lib/sysusers.d/tuxvitals.conf
             # pacman's systemd hook made the service's user.
-            getent passwd corewatch >/dev/null
-            pacman -Qi corewatch | grep -q "^Version *: $v-"
-            pacman -R --noconfirm corewatch
-            ! test -e /usr/bin/corewatch
+            getent passwd tuxvitals >/dev/null
+            pacman -Qi tuxvitals | grep -q "^Version *: $v-"
+            pacman -R --noconfirm tuxvitals
+            ! test -e /usr/bin/tuxvitals
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -229,8 +229,8 @@ jobs:
       - name: Build into a staging tree
         run: |
           v=${{ needs.source.outputs.version }}
-          tar -xf "corewatch-$v.tar.xz"
-          cd "corewatch-$v"
+          tar -xf "tuxvitals-$v.tar.xz"
+          cd "tuxvitals-$v"
           . scripts/cargo-offline.sh
           # No system service: an AppImage cannot install one.
           meson setup build --prefix=/usr -Ddaemon=false
@@ -240,7 +240,7 @@ jobs:
         run: |
           v=${{ needs.source.outputs.version }}
           arch=${{ matrix.arch }}
-          app=io.github.amirmwhdi.Corewatch
+          app=io.github.amirmwhdi.TuxVitals
           mkdir -p out AppDir
           cp -r stage/usr AppDir/usr
           cp "AppDir/usr/share/applications/$app.desktop" AppDir/
@@ -248,7 +248,7 @@ jobs:
           rsvg-convert -w 256 -h 256 -o "AppDir/$app.png" \
             "AppDir/usr/share/icons/hicolor/scalable/apps/$app.svg"
           ln -s "$app.png" AppDir/.DirIcon
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/corewatch" "$@"\n' >AppDir/AppRun
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/tuxvitals" "$@"\n' >AppDir/AppRun
           chmod +x AppDir/AppRun
           # Fixed versions, checked: these run here and inside the AppImage.
           case $arch in
@@ -265,7 +265,7 @@ jobs:
           printf '%s  %s\n' "$tool" appimagetool "$runtime" runtime | sha256sum -c -
           chmod +x appimagetool
           ARCH=$arch ./appimagetool --appimage-extract-and-run --runtime-file runtime \
-            AppDir "out/corewatch-$v-$arch.AppImage"
+            AppDir "out/tuxvitals-$v-$arch.AppImage"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: appimage-${{ matrix.arch }}
@@ -289,15 +289,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
         with:
-          bundle: corewatch-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
-          manifest-path: packaging/flatpak/io.github.amirmwhdi.Corewatch.json
+          bundle: tuxvitals-${{ needs.source.outputs.version }}-${{ matrix.arch }}.flatpak
+          manifest-path: packaging/flatpak/io.github.amirmwhdi.TuxVitals.json
           arch: ${{ matrix.arch }}
           cache-key: flatpak-release-${{ github.sha }}
           upload-artifact: false
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak-${{ matrix.arch }}
-          path: corewatch-*.flatpak
+          path: tuxvitals-*.flatpak
           if-no-files-found: error
 
   publish:
@@ -317,16 +317,16 @@ jobs:
           merge-multiple: true
       - name: Only installable packages, named by architecture
         # GitHub lists a release's files by name. Every file is named
-        # corewatch-<version>-<architecture>.<format>, so each architecture's
+        # tuxvitals-<version>-<architecture>.<format>, so each architecture's
         # packages are listed together: aarch64's, then x86_64's.
         run: |
           v=${{ needs.source.outputs.version }}
           cd artifacts
-          rm -f corewatch-*[0-9].tar.xz
+          rm -f tuxvitals-*[0-9].tar.xz
           for f in *; do
             case "$f" in
-              "corewatch-$v-x86_64."* | "corewatch-$v-aarch64."*) ;;
-              *) echo "::error::$f is not named corewatch-$v-<x86_64|aarch64>.<format>"; exit 1 ;;
+              "tuxvitals-$v-x86_64."* | "tuxvitals-$v-aarch64."*) ;;
+              *) echo "::error::$f is not named tuxvitals-$v-<x86_64|aarch64>.<format>"; exit 1 ;;
             esac
             case "$f" in
               *.deb | *.rpm | *.pkg.tar.zst | *.pacman | *.AppImage | *.flatpak) ;;
@@ -340,7 +340,7 @@ jobs:
           sha256sum * >SHA256SUMS
           cat SHA256SUMS
       # Anyone can check that a file was built here, from this commit:
-      #   gh attestation verify <file> --repo amirmwhdi/CoreWatch
+      #   gh attestation verify <file> --repo amirmwhdi/TuxVitals
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         if: github.ref_type == 'tag'
         with:
@@ -348,7 +348,7 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         if: github.ref_type == 'tag'
         with:
-          name: Corewatch ${{ needs.source.outputs.version }}
+          name: TuxVitals ${{ needs.source.outputs.version }}
           files: artifacts/*
           fail_on_unmatched_files: true
           generate_release_notes: true
@@ -369,7 +369,7 @@ jobs:
       - name: Fill in the commit and the checksum
         run: |
           v=${{ needs.source.outputs.version }}
-          manifest=packaging/flathub/io.github.amirmwhdi.Corewatch.json
+          manifest=packaging/flathub/io.github.amirmwhdi.TuxVitals.json
           pkgbuild=packaging/arch/PKGBUILD
           sed -i "s/\"commit\": \"FILL-IN-AFTER-TAGGING\"/\"commit\": \"$GITHUB_SHA\"/" "$manifest"
           curl -fL -o /tmp/tag.tar.gz \

@@ -8,10 +8,10 @@ use crate::widgets::sensor_group::{readings, value_label, Reading};
 use crate::widgets::{set_label, text_row};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::sensors::{Chip, ChipKind, Home, SensorCollector};
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use gtk::glib;
 use std::cell::RefCell;
+use tuxvitals_core::sensors::{Chip, ChipKind, Home, SensorCollector};
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(SensorCollector::new(root)?))
@@ -63,7 +63,7 @@ impl SensorsPage {
         let mut widgets: Vec<gtk::Widget> = Vec::new();
         if readings.is_empty() {
             let status = adw::StatusPage::builder()
-                .icon_name("cw-temperature-symbolic")
+                .icon_name("tv-temperature-symbolic")
                 .title("No Other Sensors")
                 .description("The sensors of the processor, graphics card, drives, network and battery are shown on their own pages.")
                 .vexpand(true)
@@ -112,7 +112,7 @@ impl ResourcePage for SensorsPage {
     }
 
     fn icon_name(&self) -> &'static str {
-        "cw-temperature-symbolic"
+        "tv-temperature-symbolic"
     }
 
     fn widget(&self) -> gtk::Widget {
@@ -171,7 +171,7 @@ fn chip_title(chip: &Chip) -> String {
     }
 }
 
-// The `CwSensorsPage` template from `data/ui/stable/sensors-page.blp`.
-page_template!(SensorsView, "CwSensorsPage", "/io/github/amirmwhdi/Corewatch/ui/sensors-page.ui", {
+// The `TvSensorsPage` template from `data/ui/stable/sensors-page.blp`.
+page_template!(SensorsView, "TvSensorsPage", "/io/github/amirmwhdi/TuxVitals/ui/sensors-page.ui", {
     chips_box: gtk::Box,
 });

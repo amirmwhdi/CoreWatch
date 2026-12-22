@@ -1,4 +1,4 @@
-//! Data collection for Corewatch.
+//! Data collection for TuxVitals.
 //!
 //! This crate turns kernel files (`/proc`, `/sys`) into typed numbers. It knows
 //! nothing about GTK, formatting or translation: fractions are 0.0..=1.0 and

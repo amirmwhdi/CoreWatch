@@ -1,17 +1,15 @@
-//! `corewatch-daemon`: Corewatch's system service.
+//! `tuxvitals-daemon`: TuxVitals's system service.
 //!
-//! It runs under systemd (`corewatch-daemon.service`) as its own user with
+//! It runs under systemd (`tuxvitals-daemon.service`) as its own user with
 //! two capabilities, listens on
-//! `/run/corewatch/daemon.sock` and answers Corewatch's read-only requests
+//! `/run/tuxvitals/daemon.sock` and answers TuxVitals's read-only requests
 //! for what only root may read: other users' GPU use, disk reads and
 //! writes and sockets, and the processor's energy counters. The protocol
-//! and the answers are in `corewatch_core::helper`; this program only
+//! and the answers are in `tuxvitals_core::helper`; this program only
 //! accepts connections and checks who is asking.
 //!
-//! Usage: `corewatch-daemon [--socket <path>]`
+//! Usage: `tuxvitals-daemon [--socket <path>]`
 
-use corewatch_core::helper::{self, server};
-use corewatch_core::SysRoot;
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
@@ -20,8 +18,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use tuxvitals_core::helper::{self, server};
+use tuxvitals_core::SysRoot;
 
-/// The most clients served at once, and of one user. Corewatch opens three
+/// The most clients served at once, and of one user. TuxVitals opens three
 /// or four; no user can keep the others out.
 const MAX_CLIENTS: usize = 64;
 const MAX_PER_USER: usize = 12;
@@ -37,17 +37,17 @@ fn main() {
         match (arg.as_str(), args.next()) {
             ("--socket", Some(path)) => socket = PathBuf::from(path),
             ("--version", _) => {
-                println!("corewatch-daemon {}", env!("CARGO_PKG_VERSION"));
+                println!("tuxvitals-daemon {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
             _ => {
-                eprintln!("usage: corewatch-daemon [--socket <path>]");
+                eprintln!("usage: tuxvitals-daemon [--socket <path>]");
                 std::process::exit(2);
             }
         }
     }
     if let Err(e) = run(&socket) {
-        eprintln!("corewatch-daemon: {}: {e}", socket.display());
+        eprintln!("tuxvitals-daemon: {}: {e}", socket.display());
         std::process::exit(1);
     }
 }
@@ -65,7 +65,7 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
     // Anyone may connect; who is answered is decided per connection, from
     // the peer's credentials.
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
-    eprintln!("corewatch-daemon: listening on {}", socket.display());
+    eprintln!("tuxvitals-daemon: listening on {}", socket.display());
 
     let service = Arc::new(server::Service::new(SysRoot::host()));
     let clients = Clients::default();
@@ -73,7 +73,7 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
         let stream = match stream {
             Ok(stream) => stream,
             Err(e) => {
-                eprintln!("corewatch-daemon: accept: {e}");
+                eprintln!("tuxvitals-daemon: accept: {e}");
                 // Out of descriptors or memory: it fails again at once.
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
@@ -95,7 +95,7 @@ fn run(socket: &std::path::Path) -> std::io::Result<()> {
                 serve(&service, &slot, &allowed, stream);
             });
         if let Err(e) = spawned {
-            eprintln!("corewatch-daemon: {e}");
+            eprintln!("tuxvitals-daemon: {e}");
         }
     }
     Ok(())
@@ -171,10 +171,10 @@ fn serve(service: &server::Service, slot: &Slot, allowed: &dyn Fn() -> bool, str
         let now = allowed();
         if last_answer.replace(Some(now)) != Some(now) && slot.logs(now) {
             if now {
-                eprintln!("corewatch-daemon: uid {} connected", slot.uid);
+                eprintln!("tuxvitals-daemon: uid {} connected", slot.uid);
             } else {
                 eprintln!(
-                    "corewatch-daemon: uid {} refused: not an administrator",
+                    "tuxvitals-daemon: uid {} refused: not an administrator",
                     slot.uid
                 );
             }
@@ -184,7 +184,7 @@ fn serve(service: &server::Service, slot: &Slot, allowed: &dyn Fn() -> bool, str
     let Ok(reader) = stream.try_clone() else {
         return;
     };
-    // A client that sends nothing for this long is gone or stuck; Corewatch
+    // A client that sends nothing for this long is gone or stuck; TuxVitals
     // reconnects by itself.
     let _ = reader.set_read_timeout(Some(std::time::Duration::from_secs(3600)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));

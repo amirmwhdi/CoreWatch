@@ -3,7 +3,7 @@ using Adw 1;
 
 // Memory page: usage graph, then used, available, cache and swap, then
 // the installed modules.
-template $CwMemoryPage: Adw.Bin {
+template $TvMemoryPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -15,10 +15,10 @@ template $CwMemoryPage: Adw.Bin {
         spacing: 18;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
-        $CwGraph graph {
+        $TvGraph graph {
           height-request: 160;
         }
 

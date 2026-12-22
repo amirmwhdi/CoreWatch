@@ -2,15 +2,14 @@
 //!
 //! - stderr: `warn` by default, `debug` with `--verbose`
 //! - file: `info` by default, `debug` with `--verbose`, in
-//!   `$XDG_STATE_HOME/corewatch/logs` (usually `~/.local/state/corewatch/logs`),
+//!   `$XDG_STATE_HOME/tuxvitals/logs` (usually `~/.local/state/tuxvitals/logs`),
 //!   rotated daily, 7 files kept, written on a background thread
-//! - `COREWATCH_LOG=<filter>` overrides both levels (same syntax as `RUST_LOG`)
+//! - `TUXVITALS_LOG=<filter>` overrides both levels (same syntax as `RUST_LOG`)
 //! - one day's file stops growing at [`MAX_BYTES`]
 //! - a panic is written to the file by the thread that panics: one inside a
 //!   GTK callback ends the process before the background thread gets to it
 
 use crate::config;
-use corewatch_core::SysRoot;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,9 +18,10 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::{format::Writer, time::FormatTime};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use tuxvitals_core::SysRoot;
 
-/// Environment variable with a tracing filter, e.g. `corewatch_core=debug`.
-pub const LOG_ENV: &str = "COREWATCH_LOG";
+/// Environment variable with a tracing filter, e.g. `tuxvitals_core=debug`.
+pub const LOG_ENV: &str = "TUXVITALS_LOG";
 
 /// Log files kept before the oldest is deleted (one per day).
 const KEEP_FILES: usize = 7;
@@ -35,7 +35,7 @@ pub struct LogGuard {
     _file: Option<WorkerGuard>,
 }
 
-/// `$XDG_STATE_HOME/corewatch/logs`, falling back to `~/.local/state/...`.
+/// `$XDG_STATE_HOME/tuxvitals/logs`, falling back to `~/.local/state/...`.
 /// Inside Flatpak, `XDG_STATE_HOME` already points into the app's sandbox.
 pub fn log_dir() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME")
@@ -43,7 +43,7 @@ pub fn log_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))
         .unwrap_or_else(std::env::temp_dir);
-    state.join("corewatch").join("logs")
+    state.join("tuxvitals").join("logs")
 }
 
 /// Set up logging. Call first in `main`, before GTK starts.
@@ -73,7 +73,7 @@ pub fn init(verbose: bool) -> LogGuard {
             // The subscriber does not exist yet, so this is the one place
             // where printing directly is correct.
             eprintln!(
-                "corewatch: file logging disabled ({}): {error}",
+                "tuxvitals: file logging disabled ({}): {error}",
                 dir.display()
             );
             install_panic_hook(None);
@@ -92,18 +92,18 @@ fn open_log_file(dir: &Path) -> Result<RollingFileAppender, Box<dyn std::error::
     std::fs::create_dir_all(dir)?;
     Ok(Builder::new()
         .rotation(Rotation::DAILY)
-        .filename_prefix("corewatch")
+        .filename_prefix("tuxvitals")
         .filename_suffix("log")
         .max_log_files(KEEP_FILES)
         .build(dir)?)
 }
 
-/// The size of the newest log file, which is today's: an earlier Corewatch
+/// The size of the newest log file, which is today's: an earlier TuxVitals
 /// may have written to it.
 fn size_today(dir: &Path) -> u64 {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     files
-        .filter(|f| f.file_name().to_string_lossy().starts_with("corewatch."))
+        .filter(|f| f.file_name().to_string_lossy().starts_with("tuxvitals."))
         .max_by_key(std::fs::DirEntry::file_name)
         .and_then(|f| f.metadata().ok())
         .map_or(0, |m| m.len())
@@ -212,7 +212,7 @@ fn install_panic_hook(file: Option<LogFile>) {
 fn panic_text(thread: &str, panic: &str, backtrace: &str) -> String {
     let mut time = String::new();
     let _ = tracing_subscriber::fmt::time::SystemTime.format_time(&mut Writer::new(&mut time));
-    format!("{time} ERROR {thread} corewatch: panic: {panic}\n{backtrace}\n")
+    format!("{time} ERROR {thread} tuxvitals: panic: {panic}\n{backtrace}\n")
 }
 
 /// One `info` line that answers "what system is this?" in every bug report.
@@ -238,7 +238,7 @@ pub fn log_startup_banner(sysroot: &SysRoot) {
         adw = %format!("{}.{}.{}", adw::major_version(), adw::minor_version(), adw::micro_version()),
         %distro,
         %kernel,
-        flatpak = corewatch_core::in_flatpak(),
+        flatpak = tuxvitals_core::in_flatpak(),
         session = %env_or("XDG_SESSION_TYPE"),
         desktop = %env_or("XDG_CURRENT_DESKTOP"),
         ?sysroot,
@@ -271,14 +271,14 @@ mod tests {
 
     #[test]
     fn a_panic_is_written_by_the_thread_that_panics() {
-        let dir = std::env::temp_dir().join(format!("corewatch-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuxvitals-log-{}", std::process::id()));
         let file = LogFile::new(open_log_file(&dir).unwrap(), 0);
         file.write_now(&panic_text("main", "boom", "0: here"));
         let size = size_today(&dir);
         let path = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap();
         let text = std::fs::read_to_string(path.path()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(text.contains("ERROR main corewatch: panic: boom\n0: here"));
+        assert!(text.contains("ERROR main tuxvitals: panic: boom\n0: here"));
         assert_eq!(size, text.len() as u64);
     }
 }

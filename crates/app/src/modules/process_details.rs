@@ -4,21 +4,21 @@
 //!
 //! It refreshes every second while open. The live numbers the process list
 //! already has (CPU, memory, GPU) come from its row; the rest is read for
-//! this one process only (`corewatch_core::process::details`).
+//! this one process only (`tuxvitals_core::process::details`).
 
 use super::processes::guard::{self, Act, Verdict};
 use super::processes::{confirm_end, row::ProcessRow};
 use crate::{format, toast};
 use adw::prelude::*;
-use corewatch_core::process::net::{tcp_connections, Connection, TcpState};
-use corewatch_core::process::{
-    details, send_signal, set_priority, Details, ProcessSignal, ProcessSource,
-};
-use corewatch_core::SysRoot;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tuxvitals_core::process::net::{tcp_connections, Connection, TcpState};
+use tuxvitals_core::process::{
+    details, send_signal, set_priority, Details, ProcessSignal, ProcessSource,
+};
+use tuxvitals_core::SysRoot;
 
 /// Niceness levels offered, with their names. Without root a process can
 /// only be made nicer, so the list starts at "Normal".
@@ -125,7 +125,7 @@ pub fn show(parent: &gtk::Widget, process: &ProcessRow) {
     glib::spawn_future_local(async move {
         let mut first = true;
         while !closed.get() {
-            // Nothing to show while Corewatch only runs in the background.
+            // Nothing to show while TuxVitals only runs in the background.
             if std::mem::take(&mut first) || window.dialog.is_mapped() {
                 window.live();
                 // Closed while the details were read: show nothing more.
@@ -163,7 +163,7 @@ fn read(
     Ok((found, connections))
 }
 
-/// Whether the process is in another network namespace than Corewatch (a
+/// Whether the process is in another network namespace than TuxVitals (a
 /// container's): the kernel lists only the connections of one's own.
 fn own_network(pid: u32) -> bool {
     let namespace = |of: &str| std::fs::read_link(format!("/proc/{of}/ns/net"));
@@ -719,7 +719,7 @@ mod tests {
         assert!(!own_network(std::process::id()));
         let me = std::process::id();
         let stat = std::fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
-        let start = corewatch_core::process::parse_proc_stat(stat.trim_end())
+        let start = tuxvitals_core::process::parse_proc_stat(stat.trim_end())
             .unwrap()
             .start_ticks;
         let (_, connections) = read(ProcessSource::Direct, me, start).unwrap();

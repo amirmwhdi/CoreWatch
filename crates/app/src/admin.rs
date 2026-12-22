@@ -1,17 +1,17 @@
 //! Preferences > Administrator Access: turns the system service
-//! (`corewatch-daemon`, see `corewatch_core::helper`) on and off.
+//! (`tuxvitals-daemon`, see `tuxvitals_core::helper`) on and off.
 //!
-//! Turning it on runs `pkexec systemctl enable --now corewatch-daemon.service`:
+//! Turning it on runs `pkexec systemctl enable --now tuxvitals-daemon.service`:
 //! polkit asks for an administrator's password once, and systemd starts the
 //! service now and with every boot. The collectors connect to it by
 //! themselves within a few seconds, so nothing restarts.
 
 use crate::toast;
 use adw::prelude::*;
-use corewatch_core::helper::{self, Availability};
 use gtk::{gio, glib};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
+use tuxvitals_core::helper::{self, Availability};
 
 /// How long a started service may take to open its socket.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -95,7 +95,7 @@ enum Outcome {
     Failed(String),
 }
 
-/// `pkexec systemctl <verb> --now corewatch-daemon.service` (`restart`
+/// `pkexec systemctl <verb> --now tuxvitals-daemon.service` (`restart`
 /// without `--now`).
 async fn systemctl(verb: &str) -> Outcome {
     let failed = |message: &str| Outcome::Failed(message.to_owned());
@@ -151,13 +151,13 @@ fn outcome(verb: &str, code: Option<i32>, stderr: &str) -> Outcome {
 fn show(row: &adw::ActionRow, button: &gtk::Button, state: Availability) {
     let (subtitle, label, sensitive) = match state {
         Availability::Root => (
-            "Not needed: Corewatch runs as root and reads everything already",
+            "Not needed: TuxVitals runs as root and reads everything already",
             None,
             false,
         ),
         Availability::Sandboxed => (
             "Not available in the Flatpak: the sandbox cannot reach a system service. \
-             Corewatch from your distribution's package (deb, rpm or Arch) has it.",
+             TuxVitals from your distribution's package (deb, rpm or Arch) has it.",
             None,
             false,
         ),
@@ -173,7 +173,7 @@ fn show(row: &adw::ActionRow, button: &gtk::Button, state: Availability) {
             false,
         ),
         Availability::Outdated => (
-            "On, but from another version of Corewatch: restart it to use it",
+            "On, but from another version of TuxVitals: restart it to use it",
             Some("Restart"),
             true,
         ),

@@ -1,6 +1,6 @@
-# Contributing to Corewatch
+# Contributing to TuxVitals
 
-Thank you for helping. Corewatch reads a lot of different hardware, and
+Thank you for helping. TuxVitals reads a lot of different hardware, and
 nobody owns all of it: a bug report from a machine we have never seen is
 worth as much as a patch.
 
@@ -23,10 +23,10 @@ maintainers remove comments that do otherwise.
 
 | You have… | You can… |
 | --- | --- |
-| A computer | Run `corewatch --check-readings` and report every `DIFF` and `MISS` |
+| A computer | Run `tuxvitals --check-readings` and report every `DIFF` and `MISS` |
 | Unusual hardware (a server, an ARM board, several graphics cards or batteries) | Send a [hardware copy](#a-copy-of-your-hardwares-files), so the tests cover it |
-| An idea | Open a [feature request](https://github.com/amirmwhdi/CoreWatch/issues/new/choose) |
-| Some Rust | Take an [open issue](https://github.com/amirmwhdi/CoreWatch/issues); say so in a comment, so nobody does it twice |
+| An idea | Open a [feature request](https://github.com/amirmwhdi/TuxVitals/issues/new/choose) |
+| Some Rust | Take an [open issue](https://github.com/amirmwhdi/TuxVitals/issues); say so in a comment, so nobody does it twice |
 | An eye for design or accessibility | Tell us what is hard to read, reach or understand |
 
 For anything larger than a bug fix, open an issue before you write the code.
@@ -37,29 +37,29 @@ It saves you from building something that does not fit.
 
 ## Reporting a bug
 
-Use the [bug report form](https://github.com/amirmwhdi/CoreWatch/issues/new/choose).
+Use the [bug report form](https://github.com/amirmwhdi/TuxVitals/issues/new/choose).
 What helps most:
 
 1. What you did, what you expected, and what happened.
-2. Today's log file, from `~/.local/state/corewatch/logs/` (in Flatpak
-   `~/.var/app/io.github.amirmwhdi.Corewatch/.local/state/corewatch/logs/`).
+2. Today's log file, from `~/.local/state/tuxvitals/logs/` (in Flatpak
+   `~/.var/app/io.github.amirmwhdi.TuxVitals/.local/state/tuxvitals/logs/`).
    Its first lines name your versions of everything. Read it before you
    attach it.
-3. For a wrong or missing value, the output of `corewatch --check-readings`.
+3. For a wrong or missing value, the output of `tuxvitals --check-readings`.
 
 ### A copy of your hardware's files
 
 ```sh
-corewatch --dump-hardware
+tuxvitals --dump-hardware
 ```
 
-saves the `/proc` and `/sys` files Corewatch reads as
-`~/corewatch-hardware-<date>.tar.gz`. It leaves out processes and replaces
+saves the `/proc` and `/sys` files TuxVitals reads as
+`~/tuxvitals-hardware-<date>.tar.gz`. It leaves out processes and replaces
 serial numbers, network addresses, UUIDs and names with made-up ones. Issues
 are public, so **look through it before you attach it** all the same, and
 tell us if it holds anything personal: that is a bug.
 
-Do not send a copy made by Corewatch 0.7.0 or older. Those hold your Wi-Fi
+Do not send a copy made by version 0.7.0 or older (Corewatch). Those hold your Wi-Fi
 card's address, serial numbers and your user name.
 
 ## Setting up
@@ -69,21 +69,21 @@ You need Rust 1.92 or newer, GTK 4.14, libadwaita 1.5 and
 [packages for each distribution](README.md#build-from-source).
 
 ```sh
-git clone https://github.com/amirmwhdi/CoreWatch.git
-cd CoreWatch
-cargo run -p corewatch
+git clone https://github.com/amirmwhdi/TuxVitals.git
+cd TuxVitals
+cargo run -p tuxvitals
 ```
 
-Corewatch runs once per session: quit an installed one first (Ctrl+Q), or it
+TuxVitals runs once per session: quit an installed one first (Ctrl+Q), or it
 will only show its window.
 
 Useful while developing:
 
 ```sh
-cargo run -p corewatch -- --verbose                 # detailed logs
-cargo run -p corewatch-core --example print         # the readings, without a window
-COREWATCH_SYSROOT=crates/core/tests/fixtures/laptop \
-    cargo run -p corewatch                          # another machine's hardware
+cargo run -p tuxvitals -- --verbose                 # detailed logs
+cargo run -p tuxvitals-core --example print         # the readings, without a window
+TUXVITALS_SYSROOT=crates/core/tests/fixtures/laptop \
+    cargo run -p tuxvitals                          # another machine's hardware
 ```
 
 ## How the code is laid out
@@ -196,7 +196,7 @@ The window and the sampler do not change.
 
 ## Working on the system service
 
-`corewatch-daemon` reads other users' processes, so it gets the strictest
+`tuxvitals-daemon` reads other users' processes, so it gets the strictest
 review:
 
 - It only reads. No request takes a path or anything else but numbers.
@@ -212,7 +212,7 @@ To try it on your machine, install from source with Meson
 
 ## License
 
-Corewatch is licensed under the
+TuxVitals is licensed under the
 [GNU General Public License, version 3 or later](LICENSE). By contributing
 you agree that your work is published under it, and that you have the right
 to submit it. You keep your copyright, and contributors are named in the

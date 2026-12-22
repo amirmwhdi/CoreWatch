@@ -1,12 +1,12 @@
 #!/bin/sh
-# Build corewatch-<version>.tar.xz: the source tree plus every crate from
+# Build tuxvitals-<version>.tar.xz: the source tree plus every crate from
 # Cargo.lock in vendor/, so distribution packages build without network.
 # Usage: scripts/vendored-tarball.sh <version> <output-dir>
 set -eu
 
 version=$1
 out=$(realpath "$2")
-name="corewatch-$version"
+name="tuxvitals-$version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

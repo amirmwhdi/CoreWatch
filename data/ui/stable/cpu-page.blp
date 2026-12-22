@@ -3,7 +3,7 @@ using Adw 1;
 
 // CPU page. The per-core graphs are added to core_grid at run time, once the
 // first sample says how many cores there are.
-template $CwCpuPage: Adw.Bin {
+template $TvCpuPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -15,10 +15,10 @@ template $CwCpuPage: Adw.Bin {
         spacing: 18;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
-        $CwGraph total {
+        $TvGraph total {
           height-request: 160;
         }
 

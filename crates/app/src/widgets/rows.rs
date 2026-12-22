@@ -1,7 +1,7 @@
 //! Rows and level bars every page builds the same way.
 //!
 //! libadwaita reads a row's title and subtitle as Pango markup unless told
-//! otherwise. What Corewatch shows there mostly comes from outside (mount
+//! otherwise. What TuxVitals shows there mostly comes from outside (mount
 //! points, Wi-Fi names, process names, drive models): `R&D` would show as
 //! nothing, and `<b>` would style the row. Rows made here show plain text.
 
@@ -59,9 +59,9 @@ pub fn plain_bar(bar: &gtk::LevelBar) {
 pub fn set_bar(bar: &gtk::LevelBar, share: f32, warn: bool, what: &str) {
     bar.set_value(f64::from(share.clamp(0.0, 1.0)));
     if warn {
-        bar.add_css_class("cw-warning");
+        bar.add_css_class("tv-warning");
     } else {
-        bar.remove_css_class("cw-warning");
+        bar.remove_css_class("tv-warning");
     }
     // Set once per name: every change goes over the accessibility bus.
     if bar.widget_name() != what {

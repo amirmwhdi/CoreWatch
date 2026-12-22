@@ -6,10 +6,10 @@ use crate::format;
 use crate::widgets::{set_label, set_subtitle, Graph, SensorGroup};
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use corewatch_core::cpu::{CoreKind, CoreSample, CpuCollector, CpuSample, Topology};
-use corewatch_core::sensors::Home;
-use corewatch_core::{CollectError, Collector, Snapshot, SysRoot};
 use std::cell::{Cell, RefCell};
+use tuxvitals_core::cpu::{CoreKind, CoreSample, CpuCollector, CpuSample, Topology};
+use tuxvitals_core::sensors::Home;
+use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(CpuCollector::new(root)?))
@@ -221,7 +221,7 @@ impl ResourcePage for CpuPage {
     }
 
     fn icon_name(&self) -> &'static str {
-        "cw-processor-symbolic"
+        "tv-processor-symbolic"
     }
 
     fn widget(&self) -> gtk::Widget {
@@ -304,8 +304,8 @@ fn kind_letter(kind: CoreKind) -> &'static str {
     }
 }
 
-// The `CwCpuPage` template from `data/ui/stable/cpu-page.blp`.
-page_template!(CpuView, "CwCpuPage", "/io/github/amirmwhdi/Corewatch/ui/cpu-page.ui", {
+// The `TvCpuPage` template from `data/ui/stable/cpu-page.blp`.
+page_template!(CpuView, "TvCpuPage", "/io/github/amirmwhdi/TuxVitals/ui/cpu-page.ui", {
     sensors_group: adw::PreferencesGroup,
     total: crate::widgets::Graph,
     model: adw::ActionRow,

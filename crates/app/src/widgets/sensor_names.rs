@@ -3,7 +3,7 @@
 //! control, light and air pressure. Drivers name them after the chip's pins
 //! (`in0`, `VIN3`, `3VSB`, `SVI2_P_Core`); these say what they are.
 
-use corewatch_core::sensors::{Chip, Measure, MeasureKind};
+use tuxvitals_core::sensors::{Chip, Measure, MeasureKind};
 
 /// What the reading is called on screen.
 pub fn title(chip: &Chip, m: &Measure, fan: Option<String>) -> String {
@@ -180,7 +180,7 @@ pub fn value(m: &Measure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corewatch_core::sensors::ChipKind;
+    use tuxvitals_core::sensors::ChipKind;
 
     fn chip(driver: &str) -> Chip {
         Chip {

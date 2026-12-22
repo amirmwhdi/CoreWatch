@@ -3,7 +3,7 @@
 //! The proprietary driver puts nothing about load, memory, clocks or
 //! temperature in sysfs; `nvidia-smi` and every monitor read them through
 //! `libnvidia-ml.so.1`, which comes with the driver (and with the NVIDIA GL
-//! extension inside Flatpak). It is opened at run time, so Corewatch neither
+//! extension inside Flatpak). It is opened at run time, so TuxVitals neither
 //! links to it nor needs it on other machines.
 //!
 //! The collector talks to NVML through [`NvmlLibrary`] and [`NvmlSession`],
@@ -47,7 +47,7 @@ pub struct NvmlProcess {
 /// Why NVML could not be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NvmlUnavailable {
-    /// No `libnvidia-ml.so.1`, or one too old for the calls Corewatch needs.
+    /// No `libnvidia-ml.so.1`, or one too old for the calls TuxVitals needs.
     Missing,
     /// The driver was updated and the old one still runs: a restart is
     /// needed before the library and the driver match again.

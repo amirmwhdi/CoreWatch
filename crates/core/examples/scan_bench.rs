@@ -1,11 +1,11 @@
-//! Time the process scan: `cargo run --release -p corewatch-core --example
+//! Time the process scan: `cargo run --release -p tuxvitals-core --example
 //! scan_bench [rounds]`. Prints the number of processes and the average
 //! time of one scan of /proc.
 
-use corewatch_core::process::{ProcessCollector, ProcessSource};
-use corewatch_core::{Collector, Snapshot, SysRoot};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
+use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+use tuxvitals_core::{Collector, Snapshot, SysRoot};
 
 static ACTIVE: AtomicBool = AtomicBool::new(true);
 

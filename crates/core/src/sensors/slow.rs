@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn a_slow_file_is_read_once_in_a_while() {
-        let path = std::env::temp_dir().join(format!("corewatch-slow-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("tuxvitals-slow-{}", std::process::id()));
         std::fs::write(&path, "41000\n").unwrap();
         assert_eq!(milli(&path, NVME), Some(41.0));
         std::fs::write(&path, "50000\n").unwrap();

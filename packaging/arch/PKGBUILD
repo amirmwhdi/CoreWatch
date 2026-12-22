@@ -1,14 +1,17 @@
 # Maintainer: Amirmahdi <https://github.com/amirmwhdi>
-pkgname=corewatch
+pkgname=tuxvitals
 pkgver=0.7.0
 pkgrel=1
 pkgdesc='A modern system monitor for Linux'
 arch=('x86_64' 'aarch64')
-url='https://github.com/amirmwhdi/CoreWatch'
+url='https://github.com/amirmwhdi/TuxVitals'
 license=('GPL-3.0-or-later AND MIT AND Unicode-3.0')
 depends=('gtk4' 'libadwaita' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'meson' 'blueprint-compiler')
-install=corewatch.install
+# Its name up to 0.7.
+replaces=('corewatch')
+conflicts=('corewatch')
+install=tuxvitals.install
 optdepends=('polkit: to turn on administrator access from Preferences')
 # The release profile keeps the function names, for the log's backtraces, and
 # nothing else: no -debug package, and no stripping.
@@ -19,27 +22,27 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('5b66235e5572f61dd1edb9fc907b42e4c7afb478039048ed6cfce12127a9e7d3')
 
 prepare() {
-  cd "CoreWatch-$pkgver"
+  cd "TuxVitals-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "CoreWatch-$pkgver"
+  cd "TuxVitals-$pkgver"
   export RUSTUP_TOOLCHAIN=stable CARGO_NET_OFFLINE=true
   arch-meson . build
   meson compile -C build
 }
 
 check() {
-  cd "CoreWatch-$pkgver"
+  cd "TuxVitals-$pkgver"
   meson test -C build --print-errorlogs
 }
 
 package() {
-  cd "CoreWatch-$pkgver"
+  cd "TuxVitals-$pkgver"
   meson install -C build --destdir "$pkgdir"
   install -d "$pkgdir/usr/share/licenses/$pkgname"
-  mv "$pkgdir/usr/share/doc/corewatch/THIRD-PARTY-LICENSES" "$pkgdir/usr/share/licenses/$pkgname/"
-  rmdir -p --ignore-fail-on-non-empty "$pkgdir/usr/share/doc/corewatch"
+  mv "$pkgdir/usr/share/doc/tuxvitals/THIRD-PARTY-LICENSES" "$pkgdir/usr/share/licenses/$pkgname/"
+  rmdir -p --ignore-fail-on-non-empty "$pkgdir/usr/share/doc/tuxvitals"
 }

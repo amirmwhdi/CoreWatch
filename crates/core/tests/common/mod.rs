@@ -3,7 +3,7 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
-use corewatch_core::SysRoot;
+use tuxvitals_core::SysRoot;
 
 pub fn fixture(name: &str) -> SysRoot {
     SysRoot::at(format!(
@@ -18,7 +18,7 @@ pub struct Tree(pub std::path::PathBuf);
 
 impl Tree {
     pub fn new(name: &str) -> Self {
-        let base = std::env::temp_dir().join(format!("corewatch-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("tuxvitals-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("sys/bus/pci/devices")).unwrap();
         std::fs::create_dir_all(base.join("sys/class/drm")).unwrap();

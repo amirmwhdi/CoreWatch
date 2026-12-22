@@ -252,7 +252,7 @@ struct Input {
     index: u32,
     path: PathBuf,
     critical: Option<f32>,
-    /// A fan: whether it has ever turned since Corewatch started.
+    /// A fan: whether it has ever turned since TuxVitals started.
     turned: bool,
     /// What the file's thousandths are multiplied by: 1, or 100 for a
     /// battery's tenths of a degree.
@@ -294,7 +294,7 @@ pub fn plausible(kind: ChipKind, celsius: f32) -> bool {
         }
         _ => MAX_C,
     };
-    // A chip Corewatch does not know may be a motherboard's all the same:
+    // A chip TuxVitals does not know may be a motherboard's all the same:
     // 127 and 127.5 °C are its unwired inputs.
     if kind == ChipKind::Other && (126.9..=128.0).contains(&celsius) {
         return false;

@@ -1,5 +1,5 @@
 name: An idea
-description: Something Corewatch should do or show
+description: Something TuxVitals should do or show
 labels: [enhancement]
 body:
   - type: textarea
@@ -12,7 +12,7 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: What should Corewatch do?
+      label: What should TuxVitals do?
     validations:
       required: true
   - type: textarea

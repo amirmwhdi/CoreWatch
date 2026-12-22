@@ -3,15 +3,15 @@
 
 use super::{all, ResourcePage};
 use adw::prelude::*;
-use corewatch_core::disk::{DiskSample, Filesystem, Space};
-use corewatch_core::gpu::GpuKind;
-use corewatch_core::sensors::SensorSample;
-use corewatch_core::{Sampler, Snapshot, SysRoot};
 use std::time::Duration;
+use tuxvitals_core::disk::{DiskSample, Filesystem, Space};
+use tuxvitals_core::gpu::GpuKind;
+use tuxvitals_core::sensors::SensorSample;
+use tuxvitals_core::{Sampler, Snapshot, SysRoot};
 
 /// The narrowest window the README promises.
 const NARROWEST: i32 = 360;
-/// `.cw-page` in style.css, which only the running app loads.
+/// `.tv-page` in style.css, which only the running app loads.
 const PAGE_MARGINS: i32 = 2 * 12;
 
 pub fn run() {
@@ -148,7 +148,7 @@ fn empty_machines_say_so() {
     let mut snapshot = Snapshot::new();
     snapshot.disk = Some(DiskSample::default());
     snapshot.sensors = Some(SensorSample { chips: vec![] });
-    snapshot.network = Some(corewatch_core::network::NetworkSample::default());
+    snapshot.network = Some(tuxvitals_core::network::NetworkSample::default());
     for (id, says) in [
         ("disk", "No disks found"),
         ("sensors", "No Other Sensors"),
@@ -172,8 +172,8 @@ fn nouveau_shows_what_it_has() {
     let info = std::sync::Arc::make_mut(&mut device.info);
     info.driver = Some("nouveau".into());
     device.asleep = false;
-    device.load = Err(corewatch_core::gpu::Missing::NotSupported);
-    device.temps = vec![corewatch_core::gpu::Temp {
+    device.load = Err(tuxvitals_core::gpu::Missing::NotSupported);
+    device.temps = vec![tuxvitals_core::gpu::Temp {
         label: String::new(),
         celsius: 61.0,
         crit: None,

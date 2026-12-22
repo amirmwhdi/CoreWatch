@@ -1,7 +1,7 @@
 # Publishing on Flathub
 
-`io.github.amirmwhdi.Corewatch.json` here is the manifest for the Flathub
-repository. It is the same as `packaging/flatpak/` except that Corewatch is
+`io.github.amirmwhdi.TuxVitals.json` here is the manifest for the Flathub
+repository. It is the same as `packaging/flatpak/` except that TuxVitals is
 built from a release tag on GitHub instead of the local folder.
 
 Both leave out the system service (`-Ddaemon=false`), which a Flatpak cannot
@@ -18,7 +18,7 @@ install.
 
 2. Fork <https://github.com/flathub/flathub> on GitHub, and in the fork
    create a branch from `new-pr` (not `master`).
-3. Copy `io.github.amirmwhdi.Corewatch.json` and the release tag's
+3. Copy `io.github.amirmwhdi.TuxVitals.json` and the release tag's
    `cargo-sources.json` into the root of that branch. Take it from the tag,
    not from `main`: the manifest builds the tag, and `main` may already list
    newer crates.
@@ -27,7 +27,7 @@ install.
    git show v0.3.0:packaging/flatpak/cargo-sources.json >cargo-sources.json
    ```
 4. Open a pull request against the `new-pr` branch of `flathub/flathub`,
-   titled `Add io.github.amirmwhdi.Corewatch`.
+   titled `Add io.github.amirmwhdi.TuxVitals`.
 5. Answer the reviewers. The permissions usually get a question; the
    reasons are in `packaging/flatpak/README.md` (Network page, Processes
    page and its app icons).
@@ -39,13 +39,13 @@ Before submitting, the Flathub linter can be run locally:
 
 ```sh
 flatpak install -y flathub org.flatpak.Builder
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest io.github.amirmwhdi.Corewatch.json
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest io.github.amirmwhdi.TuxVitals.json
 ```
 
 ## Later releases
 
 After Flathub accepted the app it gets its own repository,
-`flathub/io.github.amirmwhdi.Corewatch`. For each release, update `tag` and
+`flathub/io.github.amirmwhdi.TuxVitals`. For each release, update `tag` and
 `commit` there (and `cargo-sources.json`, from the tag as above, when
 `Cargo.lock` changed) and merge the pull request once its test build
 passes.
@@ -57,7 +57,7 @@ appear only once the tag is pushed.
 
 The manifest asks for `--talk-name=org.freedesktop.Flatpak`, which lets the
 app run commands on the host (`flatpak-spawn --host`), and software centers
-show it as full access to the system. Corewatch needs it for one thing: the
+show it as full access to the system. TuxVitals needs it for one thing: the
 sandbox has its own process namespace, so the host's processes (their
 names, CPU and memory, and ending or pausing one) can only be read and
 acted on from outside. It runs two fixed shell scripts there

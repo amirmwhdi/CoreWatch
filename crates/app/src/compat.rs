@@ -1,6 +1,6 @@
 //! The only place for code that depends on the GTK or libadwaita version.
 //!
-//! Corewatch builds against a floor (GTK 4.14, libadwaita 1.5, as in Ubuntu
+//! TuxVitals builds against a floor (GTK 4.14, libadwaita 1.5, as in Ubuntu
 //! 24.04 LTS). What newer versions add is looked up at run time (the accent
 //! color of libadwaita 1.6, in `widgets::graph`), and what they replace is
 //! kept here, behind functions that name no version.

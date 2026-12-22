@@ -3,7 +3,7 @@ using Adw 1;
 
 // Disk page. One block per disk is added to disks_box at run time (disks come
 // and go); filesystem rows are added to fs_group the same way.
-template $CwDiskPage: Adw.Bin {
+template $TvDiskPage: Adw.Bin {
   child: ScrolledWindow {
     hscrollbar-policy: never;
 
@@ -15,7 +15,7 @@ template $CwDiskPage: Adw.Bin {
         spacing: 18;
 
         styles [
-          "cw-page",
+          "tv-page",
         ]
 
         Box disks_box {

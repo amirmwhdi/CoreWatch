@@ -90,7 +90,7 @@ impl NetworkSample {
 /// interface connects or disconnects.
 #[derive(Debug, Clone)]
 struct Facts {
-    /// `None`: an interface Corewatch does not show (veth, containers'
+    /// `None`: an interface TuxVitals does not show (veth, containers'
     /// bridges, a virtual machine's end of a cable).
     kind: Option<InterfaceKind>,
     /// Can change: many Wi-Fi networks get an address made up for them.
