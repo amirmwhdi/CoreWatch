@@ -391,7 +391,10 @@ mod tests {
         let (release, hold) = mpsc::channel();
         sampler.add(Box::new(Hangs { runs: 0, hold }));
         sampler.add(Box::new(MemoryCollector::default()));
-        let (tx, rx) = async_channel::bounded(1);
+        // Not the window's channel of one, where a newer snapshot takes the
+        // place of an unread one: the late reading is in a single snapshot,
+        // and a busy computer may not read it in time.
+        let (tx, rx) = async_channel::unbounded();
         let handle = sampler.spawn(tx).unwrap();
         let first = rx.recv_blocking().unwrap();
         assert!(first.system.is_some() && first.memory.is_some());
@@ -402,8 +405,10 @@ mod tests {
         }
         // It answers at last: what it brings goes into a later snapshot.
         release.send(()).unwrap();
-        let late = (0..20).any(|_| rx.recv_blocking().unwrap().system.is_some());
-        assert!(late);
+        let released = Instant::now();
+        while rx.recv_blocking().unwrap().system.is_none() {
+            assert!(released.elapsed() < Duration::from_secs(20), "never came");
+        }
         // Hanging again, it does not hold up the end either.
         let started = Instant::now();
         drop(handle);
