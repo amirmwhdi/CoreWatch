@@ -75,6 +75,10 @@ impl Pages {
         for (module, page) in found {
             this.add(module, page);
         }
+        // A page is made and drawn for the first time as it opens, which
+        // leaves much freed memory behind.
+        stack.connect_visible_child_notify(|_| release_memory_later());
+        release_memory_later();
         // The rows' values are not written while nobody sees them.
         sidebar.connect_map(glib::clone!(
             #[weak]
@@ -236,6 +240,21 @@ impl Pages {
         }
         self.show_rows();
     }
+}
+
+/// Give freed memory back once the page that just opened has settled, on a
+/// thread of its own. Opening several pages in a row does it once.
+fn release_memory_later() {
+    thread_local! {
+        static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let this = OPENED.get().wrapping_add(1);
+    OPENED.set(this);
+    glib::timeout_add_seconds_local_once(3, move || {
+        if OPENED.get() == this {
+            gio::spawn_blocking(tuxvitals_core::release_free_memory);
+        }
+    });
 }
 
 impl Entry {

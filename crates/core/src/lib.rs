@@ -38,3 +38,15 @@ pub use error::{CollectError, ErrorChain};
 pub use root::{in_flatpak, SysRoot};
 pub use sampler::{Sampler, SamplerCommand, SamplerHandle};
 pub use snapshot::Snapshot;
+
+/// Give memory that was freed back to the system. The C library keeps it for
+/// the next use, which may never come: making the graphics driver's shaders
+/// the first time leaves a hundred megabytes. Takes a few milliseconds; other
+/// C libraries than glibc need no such call.
+pub fn release_free_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: malloc_trim takes no pointer and may be called from any thread.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
