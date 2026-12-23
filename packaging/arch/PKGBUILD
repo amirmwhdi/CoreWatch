@@ -19,7 +19,7 @@ options=('!debug' '!strip')
 checkdepends=('appstream' 'desktop-file-utils')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by the Release workflow once the tag is published.
-sha256sums=('SKIP')
+sha256sums=('1ac82646a46854c5f74bf00e8254e03700bf620031dfbc6f7138c6cd3c4978f4')
 
 prepare() {
   cd "TuxVitals-$pkgver"
