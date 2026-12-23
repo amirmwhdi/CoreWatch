@@ -1,9 +1,10 @@
 //! Processes module: every running process with its CPU share and memory.
 //!
 //! Scanning `/proc` costs a few hundred file reads, so the collector scans
-//! every tick only while someone looks at the list (the `active` flag the
-//! page sets), and every [`IDLE_EVERY`] ticks otherwise, which keeps the
-//! process count in the sidebar current.
+//! every tick only while someone looks at the list (what the pages set in
+//! [`Watched`]), and every [`IDLE_EVERY`] ticks otherwise, which keeps the
+//! process count in the sidebar current. Network, storage and graphics use
+//! per process cost more, and are read only while a page shows them.
 
 pub mod cgroup;
 mod details;
@@ -12,20 +13,23 @@ pub mod net;
 mod parse;
 mod source;
 mod users;
+mod watched;
 
 pub use details::{details, Details};
 pub(crate) use details::{parse_io, parse_pss};
+use parse::RawProcess;
 pub use parse::{parse_passwd, parse_proc_stat, parse_statm, ProcStat};
 pub use source::{current_uid, send_signal, set_priority, ProcessSignal, ProcessSource};
-pub(crate) use source::{gpu_fds, socket_owners_direct};
+pub(crate) use source::{gpu_fds, pids, socket_owners};
+pub use watched::{Parts, Watched};
 
 use crate::cpu::{parse_stat, CpuTimes};
 use crate::helper::Helper;
 use crate::{CollectError, Collector, Snapshot, SysRoot};
-use net::{NamespaceTracker, NetTracker};
+use net::{NamespaceTracker, Namespaces, NetTracker};
 use source::Reader;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use users::UserNames;
 
@@ -51,13 +55,13 @@ pub struct ProcessInfo {
     /// Start time after boot, in clock ticks. With the pid it names one
     /// process even after the pid is reused; [`send_signal`] checks it.
     pub start_ticks: u64,
-    /// Bytes per second received and sent over TCP while the list is shown;
-    /// `None` when unknown (another user's process, or the list hidden).
+    /// Bytes per second received and sent over TCP while a page shows them;
+    /// `None` when unknown (another user's process, or not shown).
     pub download: Option<u64>,
     pub upload: Option<u64>,
-    /// Bytes per second read from and written to storage while the list
-    /// is shown; `None` when unknown (another user's process without the
-    /// system service, Flatpak, the list hidden, the first scan).
+    /// Bytes per second read from and written to storage while a page shows
+    /// them; `None` when unknown (another user's process without the
+    /// system service, Flatpak, not shown, the first scan).
     pub disk_read: Option<u64>,
     pub disk_write: Option<u64>,
     /// The app (its ID, the name of its `.desktop` file) or service it
@@ -67,8 +71,8 @@ pub struct ProcessInfo {
     /// A kernel thread: kthreadd (pid 2) or one of its children.
     pub kernel_thread: bool,
     /// How busy the process keeps the graphics cards (the busiest engine of
-    /// the busiest card), 0.0..=1.0, from DRM fdinfo while the list is
-    /// shown; `None` when unknown (see [`ProcessSample::gpu_access`]).
+    /// the busiest card), 0.0..=1.0, from DRM fdinfo while a page shows
+    /// it; `None` when unknown (see [`ProcessSample::gpu_access`]).
     pub gpu: Option<f32>,
     /// What it does on each card it uses: engines and memory, from DRM
     /// fdinfo. NVIDIA's proprietary driver reports this through NVML
@@ -76,7 +80,7 @@ pub struct ProcessInfo {
     pub gpu_cards: Vec<gpu::CardUsage>,
 }
 
-/// Whose GPU usage the process list knows.
+/// Whose GPU usage the process list knows, or would if it were shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GpuAccess {
     /// Not read: the list is not shown.
@@ -123,9 +127,20 @@ struct Known {
     group: Option<Arc<str>>,
 }
 
+/// A process whose private files (open files, `io`) can be read.
+#[derive(Clone, Copy)]
+struct Readable {
+    start_ticks: u64,
+    cpu_ticks: u64,
+    /// By this process itself; otherwise through the service.
+    direct: bool,
+    /// A kernel thread, which has no files open.
+    kernel: bool,
+}
+
 pub struct ProcessCollector {
     reader: Reader,
-    active: &'static AtomicBool,
+    watched: &'static Watched,
     users: UserNames,
     known: HashMap<u32, Known>,
     prev_cpu: Option<CpuTimes>,
@@ -133,7 +148,8 @@ pub struct ProcessCollector {
     last: ProcessSample,
     idle_countdown: u32,
     net: NetTracker,
-    namespaces: NamespaceTracker,
+    namespaces: Namespaces,
+    namespace_rates: NamespaceTracker,
     gpu: gpu::GpuTracker,
     /// Card id by DRM node (`renderD128`), from the last search.
     gpu_nodes: HashMap<String, String>,
@@ -149,18 +165,18 @@ pub struct ProcessCollector {
 }
 
 impl ProcessCollector {
-    /// Scans once, so the first sample already holds the list. `active` tells
-    /// the collector whether the list is on screen.
+    /// Scans once, so the first sample already holds the list. `watched` tells
+    /// the collector what of the processes is on screen.
     pub fn new(
         root: &SysRoot,
         source: ProcessSource,
-        active: &'static AtomicBool,
+        watched: &'static Watched,
     ) -> Result<Self, CollectError> {
         let mut reader = Reader::new(source);
         let users = UserNames::new(&reader.passwd(), root, source);
         let mut collector = Self {
             reader,
-            active,
+            watched,
             users,
             known: HashMap::new(),
             prev_cpu: None,
@@ -168,7 +184,8 @@ impl ProcessCollector {
             last: ProcessSample::default(),
             idle_countdown: 0,
             net: NetTracker::default(),
-            namespaces: NamespaceTracker::default(),
+            namespaces: Namespaces::default(),
+            namespace_rates: NamespaceTracker::default(),
             gpu: gpu::GpuTracker::default(),
             gpu_nodes: HashMap::new(),
             my_uid: current_uid(),
@@ -192,22 +209,26 @@ impl ProcessCollector {
         Ok(self)
     }
 
-    /// Storage speeds by pid, for the processes in `own` (whose start times
-    /// it has): their `io` files, other users' through the service. `None`
-    /// inside Flatpak (the host's files are not read for this).
+    /// Storage speeds by pid, for the processes in `own`: their `io` files,
+    /// other users' through the service. `None` while nobody looks at them,
+    /// and inside Flatpak (the host's files are not read for this).
     fn disk_rates(
         &mut self,
         root: &SysRoot,
-        own: &HashMap<u32, u64>,
-        direct: &dyn Fn(u32) -> bool,
+        own: &HashMap<u32, Readable>,
+        wanted: bool,
     ) -> Option<HashMap<u32, (u64, u64)>> {
-        if !self.reader.reads_gpu() {
+        if !wanted || !self.reader.reads_gpu() {
+            // Shown again later, the speeds start fresh instead of as the
+            // average over all the time they were hidden.
+            self.io_prev.clear();
+            self.io_at = None;
             return None;
         }
         let mut now: HashMap<u32, (u64, u64)> = HashMap::new();
         let mut others = Vec::new();
-        for &pid in own.keys() {
-            if direct(pid) {
+        for (&pid, process) in own {
+            if process.direct {
                 if let Some(io) = root
                     .read_proc(&format!("{pid}/io"))
                     .ok()
@@ -231,7 +252,7 @@ impl ProcessCollector {
         let mut rates = HashMap::new();
         let mut prev = HashMap::with_capacity(now.len());
         for (pid, io) in now {
-            let Some(&start) = own.get(&pid) else {
+            let Some(start) = own.get(&pid).map(|p| p.start_ticks) else {
                 continue;
             };
             if let (Some(secs), Some(before)) = (secs, self.io_prev.get(&(pid, start))) {
@@ -265,12 +286,17 @@ impl ProcessCollector {
         }
     }
 
-    /// Speeds by pid while the list is shown; `None` otherwise or when the
+    /// TCP speeds by pid; `None` while nobody looks at them, or when the
     /// kernel gives no socket counters.
-    fn net_rates(&mut self, root: &SysRoot, served: bool) -> Option<HashMap<u32, (u64, u64)>> {
-        if !self.active.load(Ordering::Relaxed) {
+    fn net_rates(
+        &mut self,
+        root: &SysRoot,
+        own: &HashMap<u32, Readable>,
+        wanted: bool,
+    ) -> Option<HashMap<u32, (u64, u64)>> {
+        if !wanted {
             self.net.pause();
-            self.namespaces.pause();
+            self.namespace_rates.pause();
             return None;
         }
         let sockets = match net::tcp_sockets() {
@@ -280,13 +306,16 @@ impl ProcessCollector {
                 return None;
             }
         };
-        if self.net.owners_countdown == 0 && self.net.needs_owners(&sockets) {
-            let owners = match self.helper.as_mut().filter(|_| served) {
-                Some(helper) => helper.socket_owners().unwrap_or_default(),
-                None => self.reader.socket_owners(root),
-            };
-            self.net.set_owners(owners, &sockets);
-            self.net.owners_countdown = net::OWNERS_EVERY;
+        // `known` still has the last scan's processes: one that ended since
+        // keeps its sockets for one scan more.
+        let known = &self.known;
+        self.net.retain(&sockets, |pid| known.contains_key(&pid));
+        if self.net.owners_countdown == 0 {
+            let wanted = self.net.ownerless(&sockets);
+            if !wanted.is_empty() {
+                self.find_owners(root, own, wanted);
+                self.net.owners_countdown = net::OWNERS_EVERY;
+            }
         }
         self.net.owners_countdown = self.net.owners_countdown.saturating_sub(1);
         let mut rates = self.net.rates(sockets);
@@ -294,43 +323,88 @@ impl ProcessCollector {
         // users' containers (Docker's) through the service. Not from inside
         // Flatpak, which cannot see the host's processes' namespaces.
         if self.reader.reads_gpu() {
-            let namespaces = match self.helper.as_mut().filter(|_| served) {
+            let namespaces = match self.helper.as_mut().filter(|_| self.served) {
                 Some(helper) => helper.namespaces().unwrap_or_default(),
-                None => net::namespaces(root),
+                None => self.namespaces.read(root),
             };
-            self.namespaces.add_rates(&namespaces, &mut rates);
+            self.namespace_rates.add_rates(&namespaces, &mut rates);
         }
         Some(rates)
     }
 
-    /// What each process does on each card while the list is shown, by
-    /// pid; `None` otherwise or when it cannot be read. `own`: the
-    /// processes whose descriptors can be read, with their start times;
-    /// those not `direct` are read through the service.
+    /// Look for the owners of the sockets in `wanted`: first in the
+    /// processes that have others already (a browser opens connections all
+    /// the time), then in the newest ones, and in other users' last.
+    fn find_owners(&mut self, root: &SysRoot, own: &HashMap<u32, Readable>, wanted: HashSet<u32>) {
+        let before: HashSet<u32> = self.net.owners.sockets.values().copied().collect();
+        let mut mine: Vec<(u32, u64)> = own
+            .iter()
+            .filter(|(_, p)| p.direct && !p.kernel)
+            .map(|(pid, p)| (*pid, p.start_ticks))
+            .collect();
+        mine.sort_unstable_by_key(|&(pid, start)| (!before.contains(&pid), Reverse((start, pid))));
+        let mine: Vec<u32> = mine.into_iter().map(|(pid, _)| pid).collect();
+        let mut owners = self.reader.socket_owners(root, &mine, &wanted);
+        if let Some(helper) = self.helper.as_mut().filter(|_| self.served) {
+            let left: Vec<u32> = wanted
+                .iter()
+                .filter(|inode| !owners.sockets.contains_key(inode))
+                .copied()
+                .collect();
+            if !left.is_empty() {
+                for (inode, pid) in helper.socket_owners(&left).unwrap_or_default().sockets {
+                    owners.sockets.entry(inode).or_insert(pid);
+                }
+            }
+        }
+        self.net.found(owners, wanted);
+    }
+
+    /// Look for the processes that have a graphics card open, among those
+    /// that ran since they were last searched.
+    fn find_gpu_files(&mut self, root: &SysRoot, own: &HashMap<u32, Readable>) {
+        let (mut mine, mut others) = (Vec::new(), Vec::new());
+        for (&pid, p) in own.iter().filter(|(_, p)| !p.kernel) {
+            if self.gpu.is_due(pid, p.start_ticks, p.cpu_ticks) {
+                self.gpu.fds.remove(&pid);
+                if p.direct {
+                    mine.push(pid);
+                } else {
+                    others.push(pid);
+                }
+            }
+        }
+        let mut found = self.reader.gpu_fds(root, &mine);
+        if let (Some(helper), false) = (self.helper.as_mut(), others.is_empty()) {
+            match helper.gpu_fds(&others) {
+                Some(theirs) => found.extend(theirs),
+                // No answer: search them all again when there is one.
+                None => self.gpu.search_all(),
+            }
+        }
+        // Which card each device node belongs to, for drivers that do not
+        // name the card (off PCI).
+        if !found.is_empty() {
+            self.gpu_nodes = crate::gpu::discover::node_ids(root);
+        }
+        self.gpu.fds.extend(found);
+        self.gpu.find_countdown = gpu::FIND_EVERY;
+    }
+
+    /// What each process does on each card, by pid; `None` while nobody
+    /// looks at it, or when it cannot be read.
     fn gpu_usage(
         &mut self,
         root: &SysRoot,
-        own: &HashMap<u32, u64>,
-        direct: &dyn Fn(u32) -> bool,
+        own: &HashMap<u32, Readable>,
+        wanted: bool,
     ) -> Option<HashMap<u32, Vec<gpu::CardUsage>>> {
-        if !self.active.load(Ordering::Relaxed) || !self.reader.reads_gpu() {
+        if !wanted || !self.reader.reads_gpu() {
             self.gpu.pause();
             return None;
         }
         if self.gpu.find_countdown == 0 {
-            let (mine, others): (Vec<u32>, Vec<u32>) = own.keys().partition(|p| direct(**p));
-            self.gpu.fds = self.reader.gpu_fds(root, &mine);
-            if let (Some(helper), false) = (self.helper.as_mut(), others.is_empty()) {
-                self.gpu
-                    .fds
-                    .extend(helper.gpu_fds(&others).unwrap_or_default());
-            }
-            // Which card each device node belongs to, for drivers that do
-            // not name the card (off PCI).
-            if !self.gpu.fds.is_empty() {
-                self.gpu_nodes = crate::gpu::discover::node_ids(root);
-            }
-            self.gpu.find_countdown = gpu::FIND_EVERY;
+            self.find_gpu_files(root, own);
         }
         self.gpu.find_countdown -= 1;
         let now = crate::stamp::Stamp::now();
@@ -340,7 +414,7 @@ impl ProcessCollector {
         // Other users' fdinfo files, all in one request.
         let wanted: Vec<(u32, u32)> = holders
             .iter()
-            .filter(|(pid, _)| !direct(*pid) && own.contains_key(pid))
+            .filter(|(pid, _)| own.get(pid).is_some_and(|p| !p.direct))
             .flat_map(|(pid, fds)| fds.iter().map(|(fd, _)| (*pid, *fd)))
             .collect();
         let mut fetched = match (self.helper.as_mut(), wanted.is_empty()) {
@@ -348,12 +422,12 @@ impl ProcessCollector {
             _ => HashMap::new(),
         };
         for (pid, fds) in holders {
-            let Some(&start) = own.get(&pid) else {
+            let Some(process) = own.get(&pid) else {
                 continue;
             };
             let mut clients: Vec<gpu::ClientCounters> = Vec::new();
             for (fd, node) in fds {
-                let text = if direct(pid) {
+                let text = if process.direct {
                     self.reader.fdinfo(root, pid, fd)
                 } else {
                     fetched.remove(&(pid, fd))
@@ -372,12 +446,13 @@ impl ProcessCollector {
                     clients.push(client);
                 }
             }
-            let cards = self.gpu.usage(pid, start, clients, now);
+            let cards = self.gpu.usage(pid, process.start_ticks, clients, now);
             if !cards.is_empty() {
                 usage.insert(pid, cards);
             }
         }
-        self.gpu.retain(own);
+        self.gpu
+            .retain(|pid, start| own.get(&pid).is_some_and(|p| p.start_ticks == start));
         Some(usage)
     }
 
@@ -385,7 +460,8 @@ impl ProcessCollector {
         let scan = self.reader.scan(root)?;
         // Only while the list is shown: the service is asked for nothing
         // else, and a scan in the background does not connect.
-        let shown = self.active.load(Ordering::Relaxed);
+        let parts = self.watched.get();
+        let shown = parts.has(Parts::LIST);
         let served = shown && self.helper.as_mut().is_some_and(Helper::connected);
         if served != self.served {
             // Other users' processes came into reach, or went out of it:
@@ -393,35 +469,32 @@ impl ProcessCollector {
             self.served = served;
             self.net.unowned.clear();
             self.net.owners_countdown = 0;
-            self.gpu.find_countdown = 0;
+            self.gpu.search_all();
         }
         let everyone = self.my_uid == 0 || served;
-        let rates = self.net_rates(root, served);
-        let my_uid = self.my_uid;
-        let uids: HashMap<u32, Option<u32>> =
-            scan.processes.iter().map(|p| (p.stat.pid, p.uid)).collect();
-        let direct = move |pid: u32| my_uid == 0 || uids.get(&pid) == Some(&Some(my_uid));
-        let own: HashMap<u32, u64> = scan
+        let mine = |p: &RawProcess| self.my_uid == 0 || p.uid == Some(self.my_uid);
+        let own: HashMap<u32, Readable> = scan
             .processes
             .iter()
-            .filter(|p| everyone || p.uid == Some(self.my_uid))
-            .map(|p| (p.stat.pid, p.stat.start_ticks))
+            .filter(|p| shown && (everyone || mine(p)))
+            .map(|p| {
+                let readable = Readable {
+                    start_ticks: p.stat.start_ticks,
+                    cpu_ticks: p.stat.cpu_ticks,
+                    direct: mine(p),
+                    kernel: is_kernel(&p.stat),
+                };
+                (p.stat.pid, readable)
+            })
             .collect();
-        let gpu_usage = self.gpu_usage(root, &own, &direct);
-        let disk_rates = if shown {
-            self.disk_rates(root, &own, &direct)
-        } else {
-            // Shown again later, the speeds start fresh instead of as the
-            // average over all the time the list was hidden.
-            self.io_prev.clear();
-            self.io_at = None;
-            None
-        };
-        let gpu_access = match (&gpu_usage, self.reader.reads_gpu()) {
+        let rates = self.net_rates(root, &own, parts.has(Parts::NETWORK));
+        let gpu_usage = self.gpu_usage(root, &own, parts.has(Parts::GPU));
+        let disk_rates = self.disk_rates(root, &own, parts.has(Parts::DISK));
+        let gpu_access = match (shown, self.reader.reads_gpu()) {
             (_, false) => GpuAccess::None,
-            (None, true) => GpuAccess::Paused,
-            (Some(_), true) if everyone => GpuAccess::All,
-            (Some(_), true) => GpuAccess::Own,
+            (false, true) => GpuAccess::Paused,
+            (true, true) if everyone => GpuAccess::All,
+            (true, true) => GpuAccess::Own,
         };
         let cpu_now = scan
             .cpu_line
@@ -571,7 +644,7 @@ impl Collector for ProcessCollector {
     }
 
     fn collect(&mut self, root: &SysRoot, out: &mut Snapshot) -> Result<(), CollectError> {
-        if self.active.load(Ordering::Relaxed) || self.idle_countdown == 0 {
+        if self.watched.get().has(Parts::LIST) || self.idle_countdown == 0 {
             self.scan(root)?;
             self.idle_countdown = IDLE_EVERY;
         }

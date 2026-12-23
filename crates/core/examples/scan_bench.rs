@@ -2,12 +2,11 @@
 //! scan_bench [rounds]`. Prints the number of processes and the average
 //! time of one scan of /proc.
 
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
 use tuxvitals_core::{Collector, Snapshot, SysRoot};
 
-static ACTIVE: AtomicBool = AtomicBool::new(true);
+static WATCHED: Watched = Watched::new(Parts::ALL);
 
 fn main() {
     let rounds: u32 = std::env::args()
@@ -16,7 +15,7 @@ fn main() {
         .unwrap_or(200);
     let root = SysRoot::host();
     let mut collector =
-        ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).expect("process collector");
+        ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).expect("process collector");
     let mut snapshot = Snapshot::new();
     // Warm up the page cache and the collector's own state.
     for _ in 0..5 {

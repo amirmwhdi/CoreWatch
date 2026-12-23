@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Bytes sent (acknowledged by the peer) and received on one socket.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,10 +24,20 @@ pub struct SocketBytes {
     pub received: u64,
 }
 
-/// At least this many scans between two reads of every process's sockets.
-/// The read happens only when a socket moves data and its owner is not
+/// At least this many scans between two searches for the owners of sockets.
+/// A search happens only when a socket moves data and its owner is not
 /// known yet, so on a quiet machine it hardly ever runs.
 pub const OWNERS_EVERY: u32 = 3;
+
+/// How long the network namespaces found are taken as all there are: finding
+/// them takes a look at every process.
+const NAMESPACES_EVERY: Duration = Duration::from_secs(5);
+
+/// The TCP states (`tcp_states.h`) in which a socket can move data or has
+/// moved its last: ESTABLISHED, FIN_WAIT1, FIN_WAIT2, CLOSE_WAIT, LAST_ACK
+/// and CLOSING. Asked for the others too, the kernel also goes through its
+/// tables of listening and of bound sockets.
+const MOVING: u32 = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 8 | 1 << 9 | 1 << 11;
 
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const NLMSG_ERROR: u16 = 2;
@@ -40,10 +50,11 @@ const DIAG_MSG: usize = 72;
 const BYTES_ACKED: usize = 120;
 const BYTES_RECEIVED: usize = 128;
 
-/// Every TCP socket's byte counters by inode, IPv4 and IPv6.
+/// The byte counters by inode of every TCP socket that is connected, IPv4
+/// and IPv6.
 pub fn tcp_sockets() -> io::Result<HashMap<u32, SocketBytes>> {
     let mut out = HashMap::new();
-    dump_tcp(|buf| parse_dump(buf, &mut out))?;
+    dump_tcp(MOVING, |buf| parse_dump(buf, &mut out))?;
     Ok(out)
 }
 
@@ -67,19 +78,19 @@ pub enum TcpState {
 /// Every TCP socket's addresses and state by inode, IPv4 and IPv6.
 pub fn tcp_connections() -> io::Result<HashMap<u32, Connection>> {
     let mut out = HashMap::new();
-    dump_tcp(|buf| parse_connections(buf, &mut out))?;
+    dump_tcp(u32::MAX, |buf| parse_connections(buf, &mut out))?;
     Ok(out)
 }
 
-/// Dump every TCP socket and hand each received buffer to `parse`, which
+/// Dump every TCP socket in one of `states` (a bit each) and hand each received buffer to `parse`, which
 /// returns `true` at the end of the dump. Fails when the kernel gives no
 /// dump (no `tcp_diag`), so that is not taken for "no connections"; without
 /// IPv6, IPv4's sockets are all there are.
-fn dump_tcp(mut parse: impl FnMut(&[u8]) -> io::Result<bool>) -> io::Result<()> {
+fn dump_tcp(states: u32, mut parse: impl FnMut(&[u8]) -> io::Result<bool>) -> io::Result<()> {
     let socket = NetlinkSocket::open()?;
+    let mut buf = vec![0u8; 32 * 1024];
     for (seq, family) in [(1, libc::AF_INET), (2, libc::AF_INET6)] {
-        socket.send(&dump_request(family as u8, seq))?;
-        let mut buf = vec![0u8; 32 * 1024];
+        socket.send(&dump_request(family as u8, states, seq))?;
         loop {
             let n = socket.recv(&mut buf)?;
             if n == 0 {
@@ -176,9 +187,9 @@ fn connection(body: &[u8]) -> Option<(u32, Connection)> {
     ))
 }
 
-/// A `SOCK_DIAG_BY_FAMILY` dump of every TCP socket in every state, asking
-/// for `tcp_info`.
-fn dump_request(family: u8, seq: u32) -> Vec<u8> {
+/// A `SOCK_DIAG_BY_FAMILY` dump of every TCP socket in one of `states`,
+/// asking for `tcp_info`.
+fn dump_request(family: u8, states: u32, seq: u32) -> Vec<u8> {
     let len = NLMSG_HDR + 56;
     let mut msg = Vec::with_capacity(len);
     msg.extend_from_slice(&(len as u32).to_ne_bytes());
@@ -192,7 +203,7 @@ fn dump_request(family: u8, seq: u32) -> Vec<u8> {
     msg.push(libc::IPPROTO_TCP as u8);
     msg.push(1 << (INET_DIAG_INFO - 1));
     msg.push(0);
-    msg.extend_from_slice(&u32::MAX.to_ne_bytes()); // all states
+    msg.extend_from_slice(&states.to_ne_bytes());
     msg.resize(len, 0); // struct inet_diag_sockid: match any
     msg
 }
@@ -344,8 +355,8 @@ pub struct NetTracker {
     prev_time: Option<Instant>,
     pub owners: Owners,
     pub owners_countdown: u32,
-    /// Sockets no readable process owned at the last read (other users'
-    /// processes): their traffic does not ask for another read.
+    /// Sockets no readable process owned when they were looked for (other
+    /// users' processes): their traffic does not ask for another search.
     pub unowned: HashSet<u32>,
 }
 
@@ -369,25 +380,35 @@ impl NetTracker {
         Some(self.prev.get(&inode).copied().unwrap_or(opened))
     }
 
-    /// Whether `now` holds a socket that moved data since the last call
-    /// and whose owner is not known yet.
-    pub fn needs_owners(&self, now: &HashMap<u32, SocketBytes>) -> bool {
-        now.iter().any(|(inode, bytes)| {
-            self.before(*inode)
-                .is_some_and(|b| bytes.sent > b.sent || bytes.received > b.received)
-                && !self.owners.sockets.contains_key(inode)
-                && !self.unowned.contains(inode)
-        })
+    /// The sockets in `now` that moved data since the last call and whose
+    /// owner is not known yet.
+    pub fn ownerless(&self, now: &HashMap<u32, SocketBytes>) -> HashSet<u32> {
+        now.iter()
+            .filter(|(inode, bytes)| {
+                self.before(**inode)
+                    .is_some_and(|b| bytes.sent > b.sent || bytes.received > b.received)
+                    && !self.owners.sockets.contains_key(inode)
+                    && !self.unowned.contains(inode)
+            })
+            .map(|(inode, _)| *inode)
+            .collect()
     }
 
-    /// Take a fresh read of the owners of `now`'s sockets.
-    pub fn set_owners(&mut self, owners: Owners, now: &HashMap<u32, SocketBytes>) {
-        self.unowned = now
-            .keys()
-            .filter(|inode| !owners.sockets.contains_key(inode))
-            .copied()
-            .collect();
-        self.owners = owners;
+    /// Take the `owners` a search for the sockets in `wanted` found.
+    pub fn found(&mut self, owners: Owners, wanted: HashSet<u32>) {
+        self.owners.sockets.extend(owners.sockets);
+        let known = &self.owners.sockets;
+        self.unowned
+            .extend(wanted.into_iter().filter(|i| !known.contains_key(i)));
+    }
+
+    /// Forget the sockets that are closed (not in `now`), and owners that
+    /// ended: a child may have their sockets.
+    pub fn retain(&mut self, now: &HashMap<u32, SocketBytes>, alive: impl Fn(u32) -> bool) {
+        self.owners
+            .sockets
+            .retain(|inode, pid| now.contains_key(inode) && alive(*pid));
+        self.unowned.retain(|inode| now.contains_key(inode));
     }
 
     /// Bytes per second received and sent, by pid, since the last call.
@@ -447,6 +468,52 @@ fn host_namespace(root: &crate::SysRoot) -> Option<u64> {
 /// Every other network namespace that a readable process is in, with its
 /// traffic.
 pub fn namespaces(root: &crate::SysRoot) -> Vec<Namespace> {
+    Namespaces::default().read(root)
+}
+
+/// The network namespaces besides the machine's own. Which ones there are is
+/// looked up every [`NAMESPACES_EVERY`], their traffic at every read.
+#[derive(Debug, Default)]
+pub struct Namespaces {
+    /// Each with its first process.
+    found: Vec<(u64, u32)>,
+    found_at: Option<Instant>,
+}
+
+impl Namespaces {
+    pub fn read(&mut self, root: &crate::SysRoot) -> Vec<Namespace> {
+        let fresh = self
+            .found_at
+            .is_some_and(|at| at.elapsed() < NAMESPACES_EVERY);
+        // A process that ended, or its reused pid, stands for no namespace:
+        // another one may be left in it.
+        if !fresh || !self.found.iter().all(|(id, pid)| is_in(root, *pid, *id)) {
+            self.found = find_namespaces(root);
+            self.found_at = Some(Instant::now());
+        }
+        self.found
+            .iter()
+            .filter_map(|&(id, pid)| {
+                let text = std::fs::read_to_string(root.proc_path(&format!("{pid}/net/dev")));
+                Some(Namespace {
+                    id,
+                    pid,
+                    bytes: parse_net_dev(&text.ok()?),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether process `pid` is in the network namespace `id`.
+fn is_in(root: &crate::SysRoot, pid: u32, id: u64) -> bool {
+    std::fs::read_link(root.proc_path(&format!("{pid}/ns/net")))
+        .is_ok_and(|link| namespace_id(&link) == Some(id))
+}
+
+/// Every network namespace but the machine's that a readable process is in,
+/// with the lowest pid in it.
+fn find_namespaces(root: &crate::SysRoot) -> Vec<(u64, u32)> {
     let Some(host) = host_namespace(root) else {
         return Vec::new();
     };
@@ -473,19 +540,9 @@ pub fn namespaces(root: &crate::SysRoot) -> Vec<Namespace> {
             *p = (*p).min(pid);
         }
     }
-    let mut out: Vec<Namespace> = first
-        .into_iter()
-        .filter_map(|(id, pid)| {
-            let text = std::fs::read_to_string(root.proc_path(&format!("{pid}/net/dev"))).ok()?;
-            Some(Namespace {
-                id,
-                pid,
-                bytes: parse_net_dev(&text),
-            })
-        })
-        .collect();
-    out.sort_unstable_by_key(|n| n.id);
-    out
+    let mut found: Vec<(u64, u32)> = first.into_iter().collect();
+    found.sort_unstable();
+    found
 }
 
 /// Interfaces that carry what another one carries again: tunnels, and the
@@ -647,11 +704,18 @@ mod tests {
         let bytes = |sent, received| SocketBytes { sent, received };
         let mut tracker = NetTracker::default();
         // The very first dump has nothing to compare with.
-        assert!(!tracker.needs_owners(&HashMap::from([(7, bytes(500, 500))])));
+        assert!(tracker
+            .ownerless(&HashMap::from([(7, bytes(500, 500))]))
+            .is_empty());
         tracker.rates(HashMap::new());
         // Opened, nothing sent but the SYN: no need to look for its owner.
-        assert!(!tracker.needs_owners(&HashMap::from([(9, bytes(1, 0))])));
-        assert!(tracker.needs_owners(&HashMap::from([(9, bytes(1, 700))])));
+        assert!(tracker
+            .ownerless(&HashMap::from([(9, bytes(1, 0))]))
+            .is_empty());
+        assert_eq!(
+            tracker.ownerless(&HashMap::from([(9, bytes(1, 700))])),
+            HashSet::from([9])
+        );
         tracker.owners.sockets.insert(9, 3);
         std::thread::sleep(std::time::Duration::from_millis(20));
         let rates = tracker.rates(HashMap::from([(9, bytes(1, 700))]));
@@ -673,21 +737,30 @@ mod tests {
     }
 
     #[test]
-    fn owners_are_read_only_for_new_traffic() {
+    fn owners_are_searched_only_for_new_traffic() {
         let bytes = |sent, received| SocketBytes { sent, received };
         let mut tracker = NetTracker::default();
         tracker.rates(HashMap::from([(7, bytes(0, 0)), (8, bytes(0, 0))]));
-        // Nothing moved: no read.
+        // Nothing moved: no search.
         let quiet = HashMap::from([(7, bytes(0, 0)), (8, bytes(0, 0))]);
-        assert!(!tracker.needs_owners(&quiet));
-        // Socket 7 moved data and its owner is unknown: read.
+        assert!(tracker.ownerless(&quiet).is_empty());
+        // Both moved data and their owners are unknown.
         let busy = HashMap::from([(7, bytes(10, 0)), (8, bytes(0, 5))]);
-        assert!(tracker.needs_owners(&busy));
-        // The read found 7's owner; 8 belongs to another user: no more reads.
+        let wanted = tracker.ownerless(&busy);
+        assert_eq!(wanted, HashSet::from([7, 8]));
+        // The search found 7's owner; 8 belongs to another user: no more
+        // searches.
         let mut owners = Owners::default();
         owners.sockets.insert(7, 1);
-        tracker.set_owners(owners, &busy);
-        assert!(!tracker.needs_owners(&busy));
+        tracker.found(owners, wanted);
+        tracker.retain(&busy, |_| true);
+        assert!(tracker.ownerless(&busy).is_empty());
+        // The owner ended, and left its socket to a child.
+        tracker.retain(&busy, |pid| pid != 1);
+        assert_eq!(tracker.ownerless(&busy), HashSet::from([7]));
+        // Closed sockets are forgotten.
+        tracker.retain(&HashMap::new(), |_| true);
+        assert!(tracker.unowned.is_empty());
     }
 
     #[test]

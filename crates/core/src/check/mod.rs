@@ -26,13 +26,12 @@ use crate::disk::DiskCollector;
 use crate::gpu::GpuCollector;
 use crate::memory::MemoryCollector;
 use crate::network::NetworkCollector;
-use crate::process::{ProcessCollector, ProcessSource};
+use crate::process::{Parts, ProcessCollector, ProcessSource, Watched};
 use crate::sensors::SensorCollector;
 use crate::{Collector, Snapshot, SysRoot};
 use cpu::{cpuinfo_clock, rapl_energy, Rapl};
 use report::Report;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tools::run;
 
@@ -40,7 +39,7 @@ use tools::run;
 /// compare. Four readings a second apart come first, so speeds and power
 /// have two readings to work from.
 pub fn check(root: &SysRoot) -> Vec<Check> {
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    static WATCHED: Watched = Watched::new(Parts::ALL);
     let mut collectors: Vec<Box<dyn Collector>> = Vec::new();
     if let Ok(c) = CpuCollector::new(root) {
         collectors.push(Box::new(c));
@@ -61,7 +60,7 @@ pub fn check(root: &SysRoot) -> Vec<Check> {
     if let Ok(c) = SensorCollector::new(root) {
         collectors.push(Box::new(c));
     }
-    if let Ok(c) = ProcessCollector::new(root, ProcessSource::detect(root), &ACTIVE) {
+    if let Ok(c) = ProcessCollector::new(root, ProcessSource::detect(root), &WATCHED) {
         collectors.push(Box::new(c));
     }
 

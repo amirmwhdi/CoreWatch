@@ -3,12 +3,17 @@
 //!     cargo run -p tuxvitals-core --example print
 //!     TUXVITALS_SYSROOT=crates/core/tests/fixtures/basic cargo run -p tuxvitals-core --example print
 
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tuxvitals_core::{
-    battery::BatteryCollector, cpu::CpuCollector, disk::DiskCollector, gpu::GpuCollector,
-    memory::MemoryCollector, network::NetworkCollector, process::ProcessCollector,
-    process::ProcessSource, sensors::SensorCollector, system::SystemCollector,
+    battery::BatteryCollector,
+    cpu::CpuCollector,
+    disk::DiskCollector,
+    gpu::GpuCollector,
+    memory::MemoryCollector,
+    network::NetworkCollector,
+    process::{Parts, ProcessCollector, ProcessSource, Watched},
+    sensors::SensorCollector,
+    system::SystemCollector,
 };
 use tuxvitals_core::{Sampler, SysRoot};
 
@@ -41,8 +46,8 @@ fn main() {
         Ok(sensors) => sampler.add(Box::new(sensors)),
         Err(e) => eprintln!("sensors disabled: {e}"),
     }
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
-    match ProcessCollector::new(&root, ProcessSource::detect(&root), &ACTIVE) {
+    static WATCHED: Watched = Watched::new(Parts::ALL);
+    match ProcessCollector::new(&root, ProcessSource::detect(&root), &WATCHED) {
         Ok(processes) => sampler.add(Box::new(processes)),
         Err(e) => eprintln!("processes disabled: {e}"),
     }

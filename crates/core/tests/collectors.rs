@@ -1180,12 +1180,11 @@ fn sensor_collector_reads_temperatures_and_fans() {
 
 #[test]
 fn a_process_whose_name_is_not_utf8_is_listed() {
-    use std::sync::atomic::AtomicBool;
-    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
 
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    static WATCHED: Watched = Watched::new(Parts::ALL);
     let root = fixture("odd-name");
-    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).unwrap();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
     let mut snap = Snapshot::new();
     collector.collect(&root, &mut snap).unwrap();
     let list = snap.processes.unwrap().processes;
@@ -1195,12 +1194,11 @@ fn a_process_whose_name_is_not_utf8_is_listed() {
 
 #[test]
 fn process_collector_lists_processes_with_full_names() {
-    use std::sync::atomic::AtomicBool;
-    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
 
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    static WATCHED: Watched = Watched::new(Parts::ALL);
     let root = fixture("desktop");
-    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).unwrap();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
     let mut snap = Snapshot::new();
     collector.collect(&root, &mut snap).unwrap();
     let sample = snap.processes.unwrap();
@@ -1236,10 +1234,9 @@ fn system_collector_reads_uptime_and_load() {
 
 #[test]
 fn gpu_usage_per_process_comes_from_drm_fdinfo() {
-    use std::sync::atomic::AtomicBool;
-    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
 
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    static WATCHED: Watched = Watched::new(Parts::ALL);
     // A fake /proc, written here: the fdinfo must change between two scans.
     let base = std::env::temp_dir().join(format!("tuxvitals-gpu-{}", std::process::id()));
     let proc_ = base.join("proc");
@@ -1266,7 +1263,7 @@ fn gpu_usage_per_process_comes_from_drm_fdinfo() {
 
     let root = SysRoot::at(&base);
     // The first scan, in `new`, takes the first reading.
-    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).unwrap();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
     let started = std::time::Instant::now();
     std::thread::sleep(Duration::from_millis(200));
     // 100 ms of work in the ~200 ms that passed: about half.
@@ -1419,7 +1416,7 @@ fn the_service_reads_other_processes_files() {
     assert_eq!(infos.len(), 1);
     assert!(infos[&(4242, 3)].contains("drm-engine-gfx:\t1000 ns\n"));
 
-    let owners = helper.socket_owners().unwrap();
+    let owners = helper.socket_owners(&[]).unwrap();
     assert_eq!(owners.sockets.get(&9001), Some(&4242));
 
     let extras = helper.process(4242).unwrap().unwrap();
@@ -1454,7 +1451,7 @@ fn a_refused_client_is_told_so() {
 fn no_service_means_no_connection() {
     let mut helper = tuxvitals_core::helper::Helper::at("/nonexistent/daemon.sock");
     assert!(!helper.connected());
-    assert!(helper.socket_owners().is_none());
+    assert!(helper.socket_owners(&[]).is_none());
 }
 
 /// A hardware dump read back gives what the machine itself gave.
@@ -1607,10 +1604,9 @@ fn usb_drives_and_emmc_are_told_apart() {
 
 #[test]
 fn each_process_reads_and_writes_at_some_speed() {
-    use std::sync::atomic::AtomicBool;
-    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
 
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    static WATCHED: Watched = Watched::new(Parts::ALL);
     let t = Tree::new("process-io");
     t.write("proc/stat", "cpu  1 0 1 10 0 0 0 0\n");
     t.write(
@@ -1620,7 +1616,7 @@ fn each_process_reads_and_writes_at_some_speed() {
     t.write("proc/77/statm", "100 50 10 0 0 0 0\n");
     t.write("proc/77/io", "read_bytes: 1000\nwrite_bytes: 0\n");
     let root = t.root();
-    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &ACTIVE).unwrap();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
     let mut snap = Snapshot::new();
     collector.collect(&root, &mut snap).unwrap();
     std::thread::sleep(Duration::from_millis(200));
@@ -1909,8 +1905,8 @@ fn every_kind_of_sensor_is_read() {
 /// its own unit after it started: both are followed.
 #[test]
 fn a_process_that_becomes_another_program_is_renamed() {
-    use tuxvitals_core::process::{ProcessCollector, ProcessSource};
-    static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
+    static WATCHED: Watched = Watched::new(Parts::ALL);
 
     let t = Tree::new("process-exec");
     let basic = fixture("basic");
@@ -1929,7 +1925,7 @@ fn a_process_that_becomes_another_program_is_renamed() {
     };
     let root = t.root();
     become_program("launcher", "session-2.scope");
-    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &SHOWN).unwrap();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
     let mut seen = || {
         let mut snap = Snapshot::new();
         collector.collect(&root, &mut snap).unwrap();
@@ -1945,4 +1941,127 @@ fn a_process_that_becomes_another_program_is_renamed() {
         seen(),
         ("browser".into(), Some("org.example.Browser".into()))
     );
+}
+
+/// A process with one GPU descriptor and one socket, on a tree with nothing
+/// else.
+fn busy_tree(name: &str, cpu_ticks: u32) -> Tree {
+    let t = Tree::new(name);
+    t.write("proc/stat", "cpu  1 0 1 10 0 0 0 0\n");
+    t.write("proc/77/stat", &stat_line(cpu_ticks));
+    t.write("proc/77/statm", "100 50 10 0 0 0 0\n");
+    t.write("proc/77/io", "read_bytes: 1000\nwrite_bytes: 0\n");
+    t.write(
+        "proc/77/fdinfo/3",
+        "drm-driver:\tamdgpu\ndrm-client-id:\t9\ndrm-resident-vram:\t2048 KiB\n",
+    );
+    std::fs::create_dir_all(t.0.join("proc/77/fd")).unwrap();
+    t
+}
+
+fn stat_line(cpu_ticks: u32) -> String {
+    format!("77 (game) S 1 77 77 0 -1 0 0 0 0 0 {cpu_ticks} 0 0 0 20 0 1 0 500 4096 0\n")
+}
+
+#[test]
+fn only_what_is_shown_is_read() {
+    use tuxvitals_core::process::{
+        GpuAccess, Parts, ProcessCollector, ProcessInfo, ProcessSource, Watched,
+    };
+
+    static WATCHED: Watched = Watched::new(Parts::LIST);
+    let t = busy_tree("process-parts", 10);
+    t.link("proc/77/fd/3", "/dev/dri/renderD128");
+    let root = t.root();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
+    let mut read = |parts: Parts| -> ProcessInfo {
+        WATCHED.set(parts);
+        let mut snap = Snapshot::new();
+        // Speeds need two readings.
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(5));
+            collector.collect(&root, &mut snap).unwrap();
+        }
+        let sample = snap.processes.unwrap();
+        // Whose use is known does not depend on whether it is read.
+        assert_ne!(sample.gpu_access, GpuAccess::Paused);
+        sample.processes[0].clone()
+    };
+    let list = read(Parts::LIST);
+    assert_eq!(
+        (list.gpu, list.disk_read, list.download),
+        (None, None, None)
+    );
+    assert!(list.memory > 0);
+    let disk = read(Parts::DISK);
+    assert_eq!((disk.gpu, disk.disk_read), (None, Some(0)));
+    let gpu = read(Parts::GPU);
+    assert_eq!((gpu.gpu, gpu.disk_read), (Some(0.0), None));
+    assert_eq!(gpu.gpu_cards[0].memory, Some(2 << 20));
+}
+
+#[test]
+fn a_gpu_opened_later_is_found_once_the_process_ran() {
+    use tuxvitals_core::process::{gpu, Parts, ProcessCollector, ProcessSource, Watched};
+
+    static WATCHED: Watched = Watched::new(Parts::GPU);
+    let t = busy_tree("process-gpu-later", 10);
+    let root = t.root();
+    let mut collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED).unwrap();
+    let mut cards = || {
+        let mut snap = Snapshot::new();
+        for _ in 0..=gpu::FIND_EVERY {
+            collector.collect(&root, &mut snap).unwrap();
+        }
+        snap.processes.unwrap().processes[0].gpu_cards.len()
+    };
+    assert_eq!(cards(), 0);
+    t.link("proc/77/fd/3", "/dev/dri/renderD128");
+    t.write("proc/77/stat", &stat_line(25));
+    assert_eq!(cards(), 1);
+    // It sleeps: what it has open stays known.
+    assert_eq!(cards(), 1);
+    std::fs::remove_file(t.0.join("proc/77/fd/3")).unwrap();
+    t.write("proc/77/stat", &stat_line(30));
+    assert_eq!(cards(), 0);
+}
+
+#[test]
+fn a_kernel_thread_needs_no_file_but_its_stat() {
+    use tuxvitals_core::process::{Parts, ProcessCollector, ProcessSource, Watched};
+
+    static WATCHED: Watched = Watched::new(Parts::ALL);
+    let t = Tree::new("process-kernel");
+    t.write("proc/stat", "cpu  1 0 1 10 0 0 0 0\n");
+    t.write(
+        "proc/2/stat",
+        "2 (kthreadd) S 0 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 3 0 0\n",
+    );
+    let root = t.root();
+    let collector = ProcessCollector::new(&root, ProcessSource::Direct, &WATCHED);
+    let mut snap = Snapshot::new();
+    collector.unwrap().collect(&root, &mut snap).unwrap();
+    let list = snap.processes.unwrap().processes;
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].uid, list[0].memory), (Some(0), 0));
+    assert!(list[0].kernel_thread);
+}
+
+#[test]
+fn the_service_finds_the_owners_asked_for() {
+    let t = Tree::new("service-owners");
+    for (pid, inode) in [(10, 501), (20, 502), (30, 503)] {
+        let fd = t.0.join(format!("proc/{pid}/fd"));
+        std::fs::create_dir_all(&fd).unwrap();
+        std::os::unix::fs::symlink(format!("socket:[{inode}]"), fd.join("3")).unwrap();
+    }
+    let root = t.root();
+    let mut helper = service(&root);
+    // The newest processes first, and no further than needed.
+    let owners = helper.socket_owners(&[502]).unwrap().sockets;
+    assert_eq!(owners.get(&502), Some(&20));
+    assert!(!owners.contains_key(&501));
+    // One nobody has: looked for everywhere.
+    assert_eq!(helper.socket_owners(&[999]).unwrap().sockets.len(), 3);
+    assert_eq!(helper.socket_owners(&[]).unwrap().sockets.len(), 3);
 }

@@ -21,6 +21,8 @@ pub struct ProcStat {
     /// Start time after boot, in clock ticks. With the pid it identifies a
     /// process even when the pid is reused.
     pub start_ticks: u64,
+    /// It has memory of its own; kernel threads (and zombies) have none.
+    pub has_memory: bool,
 }
 
 /// Parse one `/proc/<pid>/stat` line.
@@ -42,6 +44,7 @@ pub fn parse_proc_stat(line: &str) -> Option<ProcStat> {
     let nice = field(19)?.parse().ok()?;
     let threads = field(20)?.parse().ok()?;
     let start_ticks = field(22)?.parse().ok()?;
+    let has_memory = field(23) != Some("0");
     Some(ProcStat {
         pid,
         comm,
@@ -51,6 +54,7 @@ pub fn parse_proc_stat(line: &str) -> Option<ProcStat> {
         cpu_ticks: utime.saturating_add(stime),
         threads,
         start_ticks,
+        has_memory,
     })
 }
 
