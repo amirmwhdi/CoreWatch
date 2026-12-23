@@ -401,6 +401,9 @@ async fn feed(
         if let Some(app) = app.upgrade() {
             alerts::check(app.upcast_ref(), &snapshot);
         }
+        if let Some(cpu) = &snapshot.cpu {
+            crate::widgets::graph::follow_load(cpu.usage);
+        }
         pages.update(snapshot);
     }
     // The channel closed. When TuxVitals stopped the sampler this is the

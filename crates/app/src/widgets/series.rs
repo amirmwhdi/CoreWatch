@@ -67,6 +67,32 @@ pub fn ease(shown: f32, target: f32) -> Option<f32> {
     ((target - next).abs() > target.abs() * 0.002).then_some(next)
 }
 
+/// The most often a scrolling graph is drawn, in times a second. The lines
+/// move slowly: more than this is hard to see, and costs as much each time.
+const MOST_DRAWN: f32 = 10.0;
+
+/// How many pixels a line that scrolls at `speed` pixels a second moves at
+/// once: whole ones, or it would limp.
+pub fn scroll_step(speed: f32) -> f32 {
+    (speed / MOST_DRAWN).ceil().max(1.0)
+}
+
+/// From this share of the whole processor on, there is no time for scrolling
+/// graphs; below [`ROOM`] there is again.
+const OVERLOAD: f32 = 0.9;
+const ROOM: f32 = 0.7;
+
+/// Whether the processor, `usage` of it busy, became `overloaded` or is no
+/// longer; `None` when nothing changed.
+pub fn overload(overloaded: bool, usage: f32) -> Option<bool> {
+    let now = if overloaded {
+        usage >= ROOM
+    } else {
+        usage >= OVERLOAD
+    };
+    (now != overloaded).then_some(now)
+}
+
 /// How much time one drawn point covers, for a graph `width` pixels wide
 /// that shows `span` µs: 0 (every value drawn) unless there are more values
 /// than about one per two pixels.
@@ -166,6 +192,22 @@ mod tests {
             second: 0.0,
             after_gap: false,
         }
+    }
+
+    #[test]
+    fn a_wide_graph_moves_by_more_pixels_not_more_often() {
+        assert_eq!(scroll_step(0.3), 1.0);
+        assert_eq!(scroll_step(9.0), 1.0);
+        assert_eq!(scroll_step(15.0), 2.0);
+        assert_eq!(scroll_step(60.0), 6.0);
+    }
+
+    #[test]
+    fn scrolling_waits_for_clear_room() {
+        assert_eq!(overload(false, 0.85), None);
+        assert_eq!(overload(false, 0.95), Some(true));
+        assert_eq!(overload(true, 0.85), None);
+        assert_eq!(overload(true, 0.4), Some(false));
     }
 
     #[test]

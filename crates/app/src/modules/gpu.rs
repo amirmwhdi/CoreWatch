@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use tuxvitals_core::gpu::{
     EngineClass, GpuCollector, GpuDevice, GpuInfo, GpuKind, GpuSample, Missing, Throttle,
 };
+use tuxvitals_core::process::Parts;
 use tuxvitals_core::sensors::Home;
 use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
@@ -245,8 +246,8 @@ impl GpuPage {
             .child(&clamp)
             .build();
         // The processes on the card need the process list scanned.
-        scroll.connect_map(|_| super::processes::watch(true));
-        scroll.connect_unmap(|_| super::processes::watch(false));
+        scroll.connect_map(move |_| super::processes::watch(id, Parts::GPU));
+        scroll.connect_unmap(move |_| super::processes::watch(id, Parts::NONE));
         Self {
             id,
             name,

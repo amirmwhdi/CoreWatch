@@ -21,7 +21,7 @@
 //! |---|---|
 //! | `g <pid>…` | `D <pid> <fd> <node>`: GPU descriptors (`/dev/dri/<node>`) |
 //! | `i <pid>:<fd>…` | `I <pid> <fd>`, then the fdinfo lines, each as `L <line>`; only for GPU descriptors |
-//! | `f` | `O <inode> <pid>`: the owner of every socket |
+//! | `f <inode>…` | `O <inode> <pid>`: the owners of these sockets, and of others met on the way; without any, of every socket |
 //! | `o <pid>…` | `B <pid> <read> <written>`: bytes each process read from and wrote to storage |
 //! | `p <pid>` | `X <exe>`, `I <read> <written>`, `M <pss bytes>`, `S <inode>`… for one process; `N` if it is gone |
 //! | `r` | `A <age µs>`, then `R <zone> <energy µJ> <range µJ> <name>`: RAPL zones, read that long ago (see [`server::RAPL_EVERY`]) |
@@ -339,10 +339,17 @@ impl Helper {
         Some(found)
     }
 
-    /// The owner of every socket of every process.
-    pub fn socket_owners(&mut self) -> Option<Owners> {
+    /// The owners of the sockets in `wanted` (by inode), and of others met
+    /// on the way; of every socket of every process when `wanted` is empty,
+    /// or longer than one request.
+    pub fn socket_owners(&mut self, wanted: &[u32]) -> Option<Owners> {
         let mut owners = Owners::default();
-        for answer in self.request("f")? {
+        let line = if wanted.is_empty() || wanted.len() > server::MAX_ITEMS {
+            String::from("f")
+        } else {
+            request_line('f', wanted.iter().map(u32::to_string))
+        };
+        for answer in self.request(&line)? {
             let mut words = answer.split(' ');
             if let (Some("O"), Some(inode), Some(pid)) = (words.next(), words.next(), words.next())
             {

@@ -9,6 +9,7 @@
 use super::rapl::{self, Zone};
 use crate::process::{self, net};
 use crate::SysRoot;
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ pub const RAPL_EVERY: Duration = Duration::from_millis(200);
 pub struct Service {
     root: SysRoot,
     energy: Mutex<Option<(Instant, Vec<Zone>)>>,
+    namespaces: Mutex<net::Namespaces>,
 }
 
 impl Service {
@@ -40,7 +42,15 @@ impl Service {
         Self {
             root,
             energy: Mutex::new(None),
+            namespaces: Mutex::default(),
         }
+    }
+
+    fn namespaces(&self) -> Vec<net::Namespace> {
+        self.namespaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(&self.root)
     }
 
     /// The energy counters and their age; see [`RAPL_EVERY`].
@@ -168,7 +178,15 @@ pub fn respond(service: &Service, request: &str, out: &mut Vec<u8>) {
             }
         }
         "f" => {
-            let owners = process::socket_owners_direct(root);
+            let wanted: HashSet<u32> = items().filter_map(|a| a.parse().ok()).collect();
+            let mut pids = process::pids(root);
+            let owners = if wanted.is_empty() {
+                process::socket_owners(root, &pids, None)
+            } else {
+                // A new connection is a new process's more often than not.
+                pids.reverse();
+                process::socket_owners(root, &pids, Some(&wanted))
+            };
             let mut list: Vec<(u32, u32)> = owners.sockets.into_iter().collect();
             list.sort_unstable();
             for (inode, pid) in list {
@@ -191,7 +209,7 @@ pub fn respond(service: &Service, request: &str, out: &mut Vec<u8>) {
             }
         }
         "n" => {
-            for ns in net::namespaces(root) {
+            for ns in service.namespaces() {
                 push_line(
                     out,
                     &format!(
@@ -216,9 +234,9 @@ pub fn respond(service: &Service, request: &str, out: &mut Vec<u8>) {
 /// The processes with a DRM device open, from debugfs
 /// (`/sys/kernel/debug/dri/<n>/clients`: command, tgid, …); `None` when
 /// debugfs is not there or not readable.
-fn drm_clients(root: &SysRoot) -> Option<std::collections::HashSet<u32>> {
+fn drm_clients(root: &SysRoot) -> Option<HashSet<u32>> {
     let dir = std::fs::read_dir(root.sys_path("kernel/debug/dri")).ok()?;
-    let mut pids = std::collections::HashSet::new();
+    let mut pids = HashSet::new();
     let mut any = false;
     for entry in dir.flatten() {
         let Ok(text) = std::fs::read_to_string(entry.path().join("clients")) else {

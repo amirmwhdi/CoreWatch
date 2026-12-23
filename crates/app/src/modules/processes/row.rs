@@ -346,66 +346,95 @@ impl ProcessRow {
     }
 
     /// Fill the number columns. An idle process, most of them, has the same
-    /// numbers as before and costs one comparison.
+    /// numbers as before and costs one comparison; of the others, only the
+    /// numbers that changed are written out. `relabel` writes them all.
     fn show(&self, values: Values, relabel: bool) -> bool {
         if *self.imp().values.borrow() == values && !relabel {
             return false;
         }
-        let v = &values;
+        let v = values.clone();
+        let old = self.imp().values.replace(values);
         // 0 when unknown, so unknown sorts with idle.
         let known = |n: Option<u64>| n.unwrap_or(0);
-        set_number!(self, cpu, notify_cpu, v.cpu);
-        set_text!(self, cpu_text, notify_cpu_text, cpu_text(v.cpu));
-        set_number!(self, memory, notify_memory, v.memory);
-        set_text!(
-            self,
-            memory_text,
-            notify_memory_text,
-            format::size(v.memory)
-        );
-        set_number!(self, download, notify_download, known(v.download));
-        set_text!(
-            self,
-            download_text,
-            notify_download_text,
-            amount(v.download, format::net_speed)
-        );
-        set_number!(self, upload, notify_upload, known(v.upload));
-        set_text!(
-            self,
-            upload_text,
-            notify_upload_text,
-            amount(v.upload, format::net_speed)
-        );
-        set_number!(self, disk_read, notify_disk_read, known(v.disk_read));
-        set_text!(
-            self,
-            disk_read_text,
-            notify_disk_read_text,
-            amount(v.disk_read, format::speed)
-        );
-        set_number!(self, disk_write, notify_disk_write, known(v.disk_write));
-        set_text!(
-            self,
-            disk_write_text,
-            notify_disk_write_text,
-            amount(v.disk_write, format::speed)
-        );
-        set_number!(self, gpu, notify_gpu, v.gpu.busy.unwrap_or(0.0));
-        set_text!(self, gpu_text, notify_gpu_text, gpu_text(v.gpu.busy));
-        set_text!(self, gpu_detail, notify_gpu_detail, v.gpu.detail.clone());
-        set_number!(self, gpu_memory, notify_gpu_memory, known(v.gpu.memory));
-        // A process whose GPU use is known and that holds no memory uses none.
-        let gpu_memory = v.gpu.memory.or(v.gpu.busy.map(|_| 0));
-        set_text!(
-            self,
-            gpu_memory_text,
-            notify_gpu_memory_text,
-            amount(gpu_memory, format::size)
-        );
-        set_text!(self, gpu_card, notify_gpu_card, v.gpu.cards.clone());
-        *self.imp().values.borrow_mut() = values;
+        if relabel || old.cpu != v.cpu {
+            set_number!(self, cpu, notify_cpu, as_shown(v.cpu));
+            set_text!(self, cpu_text, notify_cpu_text, cpu_text(v.cpu));
+        }
+        if relabel || old.memory != v.memory {
+            set_number!(self, memory, notify_memory, v.memory);
+            set_text!(
+                self,
+                memory_text,
+                notify_memory_text,
+                format::size(v.memory)
+            );
+        }
+        if relabel || old.download != v.download {
+            set_number!(self, download, notify_download, known(v.download));
+            set_text!(
+                self,
+                download_text,
+                notify_download_text,
+                amount(v.download, format::net_speed)
+            );
+        }
+        if relabel || old.upload != v.upload {
+            set_number!(self, upload, notify_upload, known(v.upload));
+            set_text!(
+                self,
+                upload_text,
+                notify_upload_text,
+                amount(v.upload, format::net_speed)
+            );
+        }
+        if relabel || old.disk_read != v.disk_read {
+            set_number!(self, disk_read, notify_disk_read, known(v.disk_read));
+            set_text!(
+                self,
+                disk_read_text,
+                notify_disk_read_text,
+                amount(v.disk_read, format::speed)
+            );
+        }
+        if relabel || old.disk_write != v.disk_write {
+            set_number!(self, disk_write, notify_disk_write, known(v.disk_write));
+            set_text!(
+                self,
+                disk_write_text,
+                notify_disk_write_text,
+                amount(v.disk_write, format::speed)
+            );
+        }
+        if relabel || old.gpu != v.gpu {
+            let gpu = as_shown(v.gpu.busy.unwrap_or(0.0));
+            set_number!(self, gpu, notify_gpu, gpu);
+            set_text!(self, gpu_text, notify_gpu_text, gpu_text(v.gpu.busy));
+            set_text!(self, gpu_detail, notify_gpu_detail, v.gpu.detail);
+            set_number!(self, gpu_memory, notify_gpu_memory, known(v.gpu.memory));
+            // A process whose GPU use is known and that holds no memory
+            // uses none.
+            let gpu_memory = v.gpu.memory.or(v.gpu.busy.map(|_| 0));
+            set_text!(
+                self,
+                gpu_memory_text,
+                notify_gpu_memory_text,
+                amount(gpu_memory, format::size)
+            );
+            set_text!(self, gpu_card, notify_gpu_card, v.gpu.cards);
+        }
         true
+    }
+}
+
+/// `share` as precise as [`cpu_text`] writes it. Rows are sorted by this:
+/// those that show the same number keep their order, instead of changing
+/// places over differences nobody sees.
+fn as_shown(share: f32) -> f32 {
+    let value = share * 100.0;
+    if value < 9.95 {
+        (value * 10.0).round() / 1000.0
+    } else {
+        value.round() / 100.0
     }
 }
 
@@ -451,6 +480,10 @@ mod tests {
         assert_eq!(cpu_text(0.0996), "10%");
         assert_eq!(cpu_text(0.37), "37%");
         assert_eq!(gpu_text(Some(0.0)), "");
+        // Sorted by what they show.
+        assert_eq!(as_shown(0.0011), as_shown(0.0009));
+        assert!(as_shown(0.0994) < as_shown(0.0996));
+        assert!(as_shown(0.361) > as_shown(0.354));
         assert_eq!(gpu_text(None), "—");
     }
 

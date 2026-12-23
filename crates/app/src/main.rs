@@ -355,6 +355,7 @@ mod tests {
         let pages = [("cpu".to_owned(), "Processor".to_owned())];
         let _pref = super::preferences::PreferencesDialog::new(&pages);
         super::window::check_sidebar(&app);
+        super::modules::processes::places::check();
         super::modules::processes::check_list();
         for module in super::modules::all() {
             let page = (module.page)();

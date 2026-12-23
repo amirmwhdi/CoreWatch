@@ -5,12 +5,14 @@
 //! - `columns`: the table's columns and how each cell is drawn;
 //! - `filter`: the search and the toolbar's filters;
 //! - `end`: the End Process dialog and the signal it sends;
+//! - `places`: the table's rows as places that stay while processes move;
 //! - `guard`: which processes are protected, or need a warning first;
 //! - `view`: the Blueprint template of the page.
 //!
 //! Rows are GObjects kept per pid and updated in place, so a tick changes a
 //! few properties instead of rebuilding the table, and only the rows on
-//! screen redraw.
+//! screen redraw. The rows themselves are places (`places`): a new order
+//! changes what is in them, and the selection moves along with its process.
 
 use super::{Module, ResourcePage};
 use crate::app_icons::AppIcons;
@@ -22,56 +24,62 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tuxvitals_core::helper::{self, Availability};
 use tuxvitals_core::process::gpu::CardUsage;
-use tuxvitals_core::process::{GpuAccess, ProcessCollector, ProcessInfo, ProcessSource};
+use tuxvitals_core::process::{
+    GpuAccess, Parts, ProcessCollector, ProcessInfo, ProcessSource, Watched,
+};
 use tuxvitals_core::{CollectError, Collector, Snapshot, SysRoot};
 
 mod columns;
 mod end;
 mod filter;
 pub(crate) mod guard;
+pub(crate) mod places;
 pub(crate) mod row;
 mod view;
 
 pub(crate) use end::confirm_end;
 use filter::Filters;
+use places::{Place, Places};
 use row::ProcessRow;
 
-/// Set while a page that shows processes is on screen (this one, or a
-/// graphics card's); the collector scans every tick only then.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// What the pages on screen show of the processes (this one, or a graphics
+/// card's): the collector reads only that, and every tick only while there
+/// is any.
+static WATCHED: Watched = Watched::new(Parts::NONE);
 
 thread_local! {
-    /// How many such pages are on screen.
-    static WATCHERS: Cell<u32> = const { Cell::new(0) };
+    /// What each such page on screen shows, by the page's id.
+    static WATCHERS: RefCell<HashMap<&'static str, Parts>> = RefCell::default();
 }
 
-/// A page that shows processes appeared (`true`) or went away.
-pub(crate) fn watch(on: bool) {
-    let before = WATCHERS.get();
-    let n = if on {
-        before + 1
-    } else {
-        before.saturating_sub(1)
-    };
-    WATCHERS.set(n);
-    ACTIVE.store(n > 0, Ordering::Relaxed);
-    if before == 0 && on {
-        // The last scan is up to ten samples old: read now, not at the next
-        // tick.
+/// `page` shows `parts` of the processes from now on; [`Parts::NONE`] when it
+/// goes off the screen.
+pub(crate) fn watch(page: &'static str, parts: Parts) {
+    let all = WATCHERS.with_borrow_mut(|watchers| {
+        watchers.insert(page, parts);
+        watchers.values().fold(Parts::NONE, |all, p| all | *p)
+    });
+    let before = WATCHED.get();
+    WATCHED.set(all);
+    if !before.has(all) {
+        // The last scan is up to ten samples old, or has not read this:
+        // read now, not at the next tick.
         crate::sampling::refresh();
     }
 }
+
+/// This page's id.
+const ID: &str = "processes";
 
 fn collector(root: &SysRoot) -> Result<Box<dyn Collector>, CollectError> {
     Ok(Box::new(ProcessCollector::new(
         root,
         ProcessSource::detect(root),
-        &ACTIVE,
+        &WATCHED,
     )?))
 }
 
@@ -108,7 +116,11 @@ struct Table {
     filters: Filters,
     /// Sorts the tree of rows: the plain list, or the apps.
     sorted: gtk::SortListModel,
+    /// The sorted rows, as the list view sees them.
+    places: Places,
     selection: gtk::SingleSelection,
+    /// The process (or app) the user selected, wherever it is now.
+    chosen: RefCell<Option<ProcessRow>>,
     /// Every process, for the plain list.
     store: gio::ListStore,
     /// One row per app or service, its processes as children. Kept up only
@@ -128,8 +140,8 @@ struct Table {
     icons_loading: Cell<bool>,
     /// Tells when an app is installed or removed.
     apps: gio::AppInfoMonitor,
-    /// Set while the page itself sorts and filters again after an update,
-    /// which is not a new order the user chose.
+    /// Set while the page itself changes the list after an update, which is
+    /// not a new order or selection the user chose.
     refreshing: Cell<bool>,
     generation: Cell<u64>,
     /// The units the row texts were made with.
@@ -175,6 +187,11 @@ fn process_of(tree_row: Option<glib::Object>) -> Option<ProcessRow> {
         .and_downcast()
 }
 
+/// The process (or app) in a place of the table.
+fn process_in(place: Option<glib::Object>) -> Option<ProcessRow> {
+    process_of(place.and_downcast::<Place>()?.row().and_upcast())
+}
+
 impl Table {
     fn new() -> Rc<Self> {
         let view = view::ProcessesView::new();
@@ -211,8 +228,9 @@ impl Table {
             Some(tree_of(shown, filters.all())),
             Some(gtk::TreeListRowSorter::new(columns.sorter())),
         );
+        let places = Places::new(&sorted);
         let selection = gtk::SingleSelection::builder()
-            .model(&sorted)
+            .model(&places)
             .autoselect(false)
             .can_unselect(true)
             .build();
@@ -224,7 +242,9 @@ impl Table {
             columns,
             filters,
             sorted,
+            places,
             selection,
+            chosen: RefCell::default(),
             store,
             groups,
             group_rows: RefCell::default(),
@@ -328,11 +348,30 @@ impl Table {
     /// What can be done with the selected row: its details, and ending it.
     fn connect_rows(self: &Rc<Self>) {
         let ui = self.view.imp();
+        // The selection is a place; the user means the process in it.
+        self.selection.connect_selected_item_notify(glib::clone!(
+            #[weak(rename_to = table)]
+            self,
+            move |selection| {
+                if !table.refreshing.get() && !table.places.filling() {
+                    table.chosen.replace(process_in(selection.selected_item()));
+                }
+            }
+        ));
+        self.sorted.connect_items_changed(glib::clone!(
+            #[weak(rename_to = table)]
+            self,
+            move |_, _, _, _| {
+                if !table.refreshing.get() {
+                    table.follow_chosen();
+                }
+            }
+        ));
         let enable = |button: &gtk::Button, when: fn(&ProcessRow) -> bool| {
             self.selection
                 .bind_property("selected-item", button, "sensitive")
                 .transform_to(move |_, item: Option<glib::Object>| {
-                    Some(process_of(item).is_some_and(|p| when(&p)))
+                    Some(process_in(item).is_some_and(|p| when(&p)))
                 })
                 .sync_create()
                 .build();
@@ -346,8 +385,8 @@ impl Table {
             #[weak(rename_to = selection)]
             self.selection,
             move |columns, position| {
-                let Some(tree_row) = selection.item(position).and_downcast::<gtk::TreeListRow>()
-                else {
+                let place = selection.item(position).and_downcast::<Place>();
+                let Some(tree_row) = place.and_then(|p| p.row()) else {
                     return;
                 };
                 match tree_row.item().and_downcast::<ProcessRow>() {
@@ -405,11 +444,36 @@ impl Table {
             #[weak(rename_to = table)]
             self,
             move |_| {
-                watch(true);
+                table.watch();
                 table.load_icons();
             }
         ));
-        self.view.connect_unmap(|_| watch(false));
+        self.view.connect_unmap(|_| watch(ID, Parts::NONE));
+        // Another column shown, another order or filter: other readings.
+        for column in self.columns.columns().iter::<gtk::ColumnViewColumn>() {
+            let Ok(column) = column else { continue };
+            column.connect_visible_notify(glib::clone!(
+                #[weak(rename_to = table)]
+                self,
+                move |_| table.watch()
+            ));
+        }
+        if let Some(sorter) = self.columns.sorter() {
+            sorter.connect_changed(glib::clone!(
+                #[weak(rename_to = table)]
+                self,
+                move |_, _| {
+                    if !table.refreshing.get() {
+                        table.watch();
+                    }
+                }
+            ));
+        }
+        self.view.imp().gpu_only.connect_toggled(glib::clone!(
+            #[weak(rename_to = table)]
+            self,
+            move |_| table.watch()
+        ));
         self.apps.connect_changed(glib::clone!(
             #[weak(rename_to = table)]
             self,
@@ -420,6 +484,30 @@ impl Table {
                 }
             }
         ));
+    }
+
+    /// Have the collector read what the table shows, sorts and filters by.
+    fn watch(&self) {
+        if !self.view.is_mapped() {
+            return;
+        }
+        let sorted_by = self
+            .columns
+            .sorter()
+            .and_downcast::<gtk::ColumnViewSorter>()
+            .and_then(|s| s.primary_sort_column());
+        let mut parts = Parts::LIST;
+        for spec in &columns::COLUMNS {
+            let used = columns::find(&self.columns, spec.id)
+                .is_some_and(|c| c.is_visible() || Some(&c) == sorted_by.as_ref());
+            if used {
+                parts = parts | spec.needs();
+            }
+        }
+        if self.view.imp().gpu_only.is_active() {
+            parts = parts | Parts::GPU;
+        }
+        watch(ID, parts);
     }
 
     /// Read the installed apps on a worker thread, unless that was done.
@@ -458,7 +546,55 @@ impl Table {
 
     /// The process (or app) of the selected row.
     fn selected(&self) -> Option<ProcessRow> {
-        process_of(self.selection.selected_item())
+        self.chosen.borrow().clone()
+    }
+
+    /// Select the place the chosen process is in now; none when it ended or
+    /// a filter hides it.
+    fn follow_chosen(&self) {
+        let Some(chosen) = self.selected() else {
+            return;
+        };
+        let before = self.selection.selected();
+        let is_chosen = |i: u32| process_of(self.sorted.item(i)).as_ref() == Some(&chosen);
+        let now = if is_chosen(before) {
+            Some(before)
+        } else {
+            (0..self.sorted.n_items()).find(|i| is_chosen(*i))
+        };
+        let refreshing = self.refreshing.replace(true);
+        match now {
+            Some(place) if place == before => {}
+            Some(place) => {
+                self.selection.set_selected(place);
+                self.focus_place(place);
+            }
+            None => {
+                self.chosen.replace(None);
+                self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+            }
+        }
+        self.refreshing.set(refreshing);
+    }
+
+    /// Move the keyboard focus, if the list has it, to a place on screen:
+    /// the arrow keys go on from the selected process. One off the screen is
+    /// left alone, so the list does not scroll by itself.
+    fn focus_place(&self, place: u32) {
+        let focus = self.columns.root().and_then(|r| r.focus());
+        let (true, Some(view), count) = (
+            focus.is_some_and(|f| f.is_ancestor(&self.columns)),
+            self.columns.vadjustment(),
+            self.sorted.n_items().max(1),
+        ) else {
+            return;
+        };
+        let height = view.upper() / f64::from(count);
+        let top = height * f64::from(place);
+        if top >= view.value() && top + height <= view.value() + view.page_size() {
+            self.columns
+                .scroll_to(place, None, gtk::ListScrollFlags::FOCUS, None);
+        }
     }
 
     /// `nvml`: GPU usage by pid that NVIDIA's driver reports, merged with the
@@ -469,9 +605,7 @@ impl Table {
         gpus: &GpuNames,
         nvml: &HashMap<u32, Vec<CardUsage>>,
     ) {
-        // At the top, stay at the top: the rows move every update, and GTK
-        // would otherwise follow the row that was first to its new place.
-        let at_top = self.columns.vadjustment().is_none_or(|a| a.value() < 1.0);
+        self.refreshing.set(true);
         let units = format::units_generation();
         let relabel = self.units.replace(units) != units;
         let mut changed = false;
@@ -509,27 +643,38 @@ impl Table {
             changed |= self.sync_groups(processes, relabel);
         }
         if changed {
-            // Values changed in place: filter and sort again.
-            self.refreshing.set(true);
+            // GTK places rows that come and go by itself, but not the ones
+            // whose values changed.
             self.filter_again();
-            if let Some(sorter) = self.columns.sorter() {
-                sorter.changed(gtk::SorterChange::Different);
-            }
-            self.refreshing.set(false);
+            self.sort_again();
         }
-        if at_top {
-            scroll_to_top(&self.columns);
+        self.refreshing.set(false);
+        self.follow_chosen();
+    }
+
+    /// Sort again if the rows are out of order. One look along them tells:
+    /// sorted by name, or while little happens, they are not.
+    fn sort_again(&self) {
+        let (Some(sorter), Some(by_column)) = (self.sorted.sorter(), self.columns.sorter()) else {
+            return;
+        };
+        let mut last: Option<glib::Object> = None;
+        let in_order = self.sorted.iter::<glib::Object>().flatten().all(|row| {
+            last.replace(row.clone())
+                .is_none_or(|before| sorter.compare(&before, &row) != gtk::Ordering::Larger)
+        });
+        if !in_order {
+            by_column.changed(gtk::SorterChange::Different);
         }
     }
 
     /// Run the filters in use again. The rows between the first and the last
-    /// that came or went are made anew by GTK, so the open apps and the
-    /// selection are put back.
+    /// that came or went are made anew by GTK, so the open apps are opened
+    /// again.
     fn filter_again(&self) {
         if !self.filters.active() {
             return;
         }
-        let selected = self.selected();
         let tree_rows = || {
             self.sorted
                 .iter::<glib::Object>()
@@ -556,13 +701,6 @@ impl Table {
                 .collect();
             for row in closed {
                 row.set_expanded(true);
-            }
-        }
-        if let Some(selected) = selected.filter(|s| self.selected().as_ref() != Some(s)) {
-            let position = tree_rows()
-                .position(|r| r.item().and_downcast::<ProcessRow>().as_ref() == Some(&selected));
-            if let Some(position) = position.and_then(|p| u32::try_from(p).ok()) {
-                self.selection.set_selected(position);
             }
         }
     }
@@ -705,7 +843,7 @@ fn sync_children(children: &gio::ListStore, list: &[ProcessRow]) -> bool {
 
 impl ResourcePage for ProcessesPage {
     fn id(&self) -> &'static str {
-        "processes"
+        ID
     }
 
     fn title(&self) -> String {
@@ -988,5 +1126,53 @@ pub(crate) fn check_list() {
     let settings = AppSettings::load();
     assert_eq!(settings.sort_column, "memory");
     assert!(!settings.sort_descending);
+
+    // The table follows the values, and the selection its process.
+    ui.group.set_active(false);
+    let order = || -> Vec<String> {
+        (0..table.places.n_items())
+            .filter_map(|i| process_in(table.places.item(i)))
+            .map(|p| p.name())
+            .collect()
+    };
+    for (i, p) in list.iter_mut().enumerate() {
+        p.memory = (i as u64 + 1) << 20;
+    }
+    sync(&list);
+    assert_eq!(
+        order(),
+        [
+            "firefox",
+            "Isolated Web Co",
+            "bash",
+            "blender",
+            "webgl-thing"
+        ]
+    );
+    table.selection.set_selected(1);
+    list[1].memory = 1 << 30;
+    sync(&list);
+    assert_eq!(
+        order(),
+        [
+            "firefox",
+            "bash",
+            "blender",
+            "webgl-thing",
+            "Isolated Web Co"
+        ]
+    );
+    assert_eq!(table.selection.selected(), 4);
+    let selected = || process_in(table.selection.selected_item()).map(|p| p.name());
+    assert_eq!(selected().as_deref(), Some("Isolated Web Co"));
+    assert!(ui.end_button.is_sensitive());
+    // It ends: another process in its place is not selected instead.
+    list.remove(1);
+    list.push(info(1400, "zsh", None));
+    list[4].memory = 1 << 30;
+    sync(&list);
+    assert_eq!(order().last().map(String::as_str), Some("zsh"));
+    assert_eq!(selected(), None);
+    assert!(table.selected().is_none() && !ui.end_button.is_sensitive());
     ui.group.set_active(false);
 }

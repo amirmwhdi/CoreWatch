@@ -9,7 +9,8 @@
 use super::net::{parse_fd_listing, Owners};
 use super::parse::{self, parse_proc_stat, parse_statm, parse_status_uid, RawProcess};
 use crate::{CollectError, SysRoot};
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -147,10 +148,12 @@ impl Reader {
         root.read_proc(&format!("{pid}/fdinfo/{fd}")).ok()
     }
 
-    /// Which process owns which socket. Empty when it cannot be read.
-    pub fn socket_owners(&mut self, root: &SysRoot) -> Owners {
+    /// The owners, among `pids`, of the sockets in `wanted`, and of others
+    /// met on the way (see [`socket_owners`]); inside Flatpak of every
+    /// socket. Empty when it cannot be read.
+    pub fn socket_owners(&mut self, root: &SysRoot, pids: &[u32], wanted: &HashSet<u32>) -> Owners {
         match self {
-            Self::Direct { .. } => socket_owners_direct(root),
+            Self::Direct { .. } => socket_owners(root, pids, Some(wanted)),
             Self::Host(shell) => with_shell(shell, |s| s.request("f"))
                 .map(|lines| parse_fd_listing(lines.iter().map(String::as_str)))
                 .unwrap_or_default(),
@@ -178,7 +181,7 @@ impl Reader {
 }
 
 /// One scan of `/proc`, in as few system calls as it takes (seven per
-/// process): `/proc` is opened once, a process's files are opened relative
+/// process, three per kernel thread): `/proc` is opened once, a process's files are opened relative
 /// to it (`openat`) and read in one go into one reused buffer, and the
 /// owner comes from one `fstatat`. No paths are allocated per file.
 fn scan_direct(root: &SysRoot, buf: &mut Vec<u8>) -> Result<Scan, CollectError> {
@@ -221,6 +224,16 @@ fn scan_direct(root: &SysRoot, buf: &mut Vec<u8>) -> Result<Scan, CollectError> 
         let Some(stat) = parse_proc_stat(String::from_utf8_lossy(buf).trim_end()) else {
             continue;
         };
+        // Half of all processes are kernel threads: root's, without memory.
+        if super::is_kernel(&stat) && !stat.has_memory {
+            processes.push(RawProcess {
+                stat,
+                uid: Some(0),
+                private_pages: 0,
+                cgroup: None,
+            });
+            continue;
+        }
         if file("statm", buf).is_err() {
             continue;
         }
@@ -275,24 +288,49 @@ fn read_at(dir: &impl std::os::fd::AsFd, path: &str, buf: &mut Vec<u8>) -> rusti
     }
 }
 
+/// Hand each open file of `pid` to `each`, by descriptor number and what
+/// the link in `/proc/<pid>/fd` says (cut at 128 bytes: the links looked for
+/// are short). Nothing for another user's process, which only root can read.
+/// A browser has a thousand of them, so no path is built and nothing is
+/// allocated per file.
+fn each_open_file(root: &SysRoot, pid: u32, mut each: impl FnMut(&str, &str)) {
+    use rustix::fs::{open, readlinkat_raw, Dir, Mode, OFlags};
+
+    let Ok(dir) = open(
+        root.proc_path(&format!("{pid}/fd")),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let Ok(entries) = Dir::read_from(&dir) else {
+        return;
+    };
+    let mut buf = [0u8; 128];
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        // "." and "..": not links.
+        let Ok(length) = readlinkat_raw(&dir, name, &mut buf) else {
+            continue;
+        };
+        if let (Ok(number), Ok(target)) = (name.to_str(), std::str::from_utf8(&buf[..length])) {
+            each(number, target);
+        }
+    }
+}
+
 /// Which of `pids` hold GPU descriptors (`/dev/dri/*`), with the device
 /// node each points to (`renderD128`). Other users' descriptors cannot be
 /// read without root: they are left out.
 pub(crate) fn gpu_fds(root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<(u32, String)>> {
     let mut found = HashMap::new();
     for &pid in pids {
-        let Ok(fds) = std::fs::read_dir(root.proc_path(&format!("{pid}/fd"))) else {
-            continue;
-        };
-        let gpu: Vec<(u32, String)> = fds
-            .flatten()
-            .filter_map(|fd| {
-                let target = std::fs::read_link(fd.path()).ok()?;
-                let node = target.strip_prefix("/dev/dri/").ok()?;
-                let number = fd.file_name().to_str()?.parse().ok()?;
-                Some((number, node.to_string_lossy().into_owned()))
-            })
-            .collect();
+        let mut gpu: Vec<(u32, String)> = Vec::new();
+        each_open_file(root, pid, |number, target| {
+            if let (Some(node), Ok(number)) = (target.strip_prefix("/dev/dri/"), number.parse()) {
+                gpu.push((number, node.to_owned()));
+            }
+        });
         if !gpu.is_empty() {
             found.insert(pid, gpu);
         }
@@ -300,31 +338,42 @@ pub(crate) fn gpu_fds(root: &SysRoot, pids: &[u32]) -> HashMap<u32, Vec<(u32, St
     found
 }
 
-/// Which process owns which socket, among the processes whose descriptors
-/// can be read.
-pub(crate) fn socket_owners_direct(root: &SysRoot) -> Owners {
+/// Which of `pids` owns which socket: the first in their order that has it
+/// open. Ends as soon as every socket in `wanted` (by inode) has its owner;
+/// without `wanted`, reads them all.
+pub(crate) fn socket_owners(root: &SysRoot, pids: &[u32], wanted: Option<&HashSet<u32>>) -> Owners {
     let mut owners = Owners::default();
-    let Ok(entries) = std::fs::read_dir(root.proc_path("")) else {
-        return owners;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
-            continue;
-        };
-        // Other users' descriptors cannot be read without root.
-        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
-            continue;
-        };
-        for fd in fds.flatten() {
-            let Ok(target) = std::fs::read_link(fd.path()) else {
-                continue;
-            };
-            if let Some(inode) = target.to_str().and_then(super::net::socket_inode) {
-                owners.sockets.entry(inode).or_insert(pid);
-            }
+    let mut missing = wanted.map(HashSet::len);
+    for &pid in pids {
+        if missing == Some(0) {
+            break;
         }
+        each_open_file(root, pid, |_, target| {
+            let Some(inode) = super::net::socket_inode(target) else {
+                return;
+            };
+            if let Entry::Vacant(owner) = owners.sockets.entry(inode) {
+                owner.insert(pid);
+                if let (Some(n), Some(wanted)) = (&mut missing, wanted) {
+                    *n -= usize::from(wanted.contains(&inode));
+                }
+            }
+        });
     }
     owners
+}
+
+/// Every process, the oldest pid first.
+pub(crate) fn pids(root: &SysRoot) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(root.proc_path("")) else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    pids
 }
 
 /// Run `f` on the host shell, starting it if needed. A failed request drops

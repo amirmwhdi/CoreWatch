@@ -1,10 +1,12 @@
 //! The table's columns: a label (and, for the name, an icon and the
 //! group arrow) bound to one property of the row.
 
+use super::places::Place;
 use super::row;
 use crate::settings::AppSettings;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use tuxvitals_core::process::Parts;
 
 /// One column of the table.
 pub(super) struct Column {
@@ -17,6 +19,21 @@ pub(super) struct Column {
     sort: &'static str,
     /// Texts are left-aligned and sort by alphabet, numbers right-aligned.
     is_text: bool,
+    /// The characters it has room for: in a narrow window, and at best.
+    /// Longer texts end in an ellipsis; a column can be made wider.
+    chars: (u32, u32),
+}
+
+impl Column {
+    /// What the collector has to read for it.
+    pub fn needs(&self) -> Parts {
+        match self.id {
+            "gpu" | "gpu-memory" | "graphics-card" => Parts::GPU,
+            "download" | "upload" => Parts::NETWORK,
+            "disk-read" | "disk-write" => Parts::DISK,
+            _ => Parts::LIST,
+        }
+    }
 }
 
 const fn number(
@@ -24,6 +41,7 @@ const fn number(
     title: &'static str,
     text: &'static str,
     sort: &'static str,
+    chars: (u32, u32),
 ) -> Column {
     Column {
         id,
@@ -31,16 +49,23 @@ const fn number(
         text,
         sort,
         is_text: false,
+        chars,
     }
 }
 
-const fn text(id: &'static str, title: &'static str, property: &'static str) -> Column {
+const fn text(
+    id: &'static str,
+    title: &'static str,
+    property: &'static str,
+    chars: (u32, u32),
+) -> Column {
     Column {
         id,
         title,
         text: property,
         sort: property,
         is_text: true,
+        chars,
     }
 }
 
@@ -48,49 +73,69 @@ const fn text(id: &'static str, title: &'static str, property: &'static str) -> 
 pub(super) const NAME: &str = "name";
 
 pub(super) const COLUMNS: [Column; 12] = [
-    text(NAME, "Name", "name"),
-    text("user", "User", "user"),
-    number("cpu", "CPU", "cpu-text", "cpu"),
-    number("memory", "Memory", "memory-text", "memory"),
-    number("gpu", "GPU", "gpu-text", "gpu"),
-    number("gpu-memory", "GPU Memory", "gpu-memory-text", "gpu-memory"),
-    text("graphics-card", "Graphics Card", "gpu-card"),
-    number("download", "Download", "download-text", "download"),
-    number("upload", "Upload", "upload-text", "upload"),
-    number("disk-read", "Disk Read", "disk-read-text", "disk-read"),
-    number("disk-write", "Disk Write", "disk-write-text", "disk-write"),
-    number("id", "ID", "pid-text", "pid"),
+    text(NAME, "Name", "name", (16, 16)),
+    text("user", "User", "user", (4, 9)),
+    number("cpu", "CPU", "cpu-text", "cpu", (4, 5)),
+    number("memory", "Memory", "memory-text", "memory", (9, 10)),
+    number("gpu", "GPU", "gpu-text", "gpu", (5, 5)),
+    number(
+        "gpu-memory",
+        "GPU Memory",
+        "gpu-memory-text",
+        "gpu-memory",
+        (9, 10),
+    ),
+    text("graphics-card", "Graphics Card", "gpu-card", (10, 18)),
+    number("download", "Download", "download-text", "download", (9, 10)),
+    number("upload", "Upload", "upload-text", "upload", (9, 10)),
+    number(
+        "disk-read",
+        "Disk Read",
+        "disk-read-text",
+        "disk-read",
+        (9, 10),
+    ),
+    number(
+        "disk-write",
+        "Disk Write",
+        "disk-write-text",
+        "disk-write",
+        (9, 10),
+    ),
+    number("id", "ID", "pid-text", "pid", (5, 7)),
 ];
 
 /// Make the column and add it to `columns`. Only the name column expands.
 pub(super) fn add_column(columns: &gtk::ColumnView, spec: &'static Column) {
     let property = spec.text;
-    let text = spec.is_text;
+    let (text, chars) = (spec.is_text, spec.chars);
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let label = gtk::Label::builder()
+        // Not a label: a label asks for a new size with every new text, and
+        // the whole table is measured again. An inscription has the size of
+        // its `chars`, and only draws.
+        let label = gtk::Inscription::builder()
             .xalign(if text { 0.0 } else { 1.0 })
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .text_overflow(gtk::InscriptionOverflow::EllipsizeEnd)
+            .min_chars(chars.0)
+            .nat_chars(chars.1)
+            .hexpand(true)
             .build();
         if !text {
             label.add_css_class("numeric");
         }
-        // The name keeps room for a readable name however many columns show.
-        if property == "name" {
-            label.set_width_chars(16);
-        }
-        // Each item is a tree row; its own item is the process (or app).
-        let process = item
+        // Each item is a place, which holds a tree row; the row's own item
+        // is the process (or app).
+        let tree_row = item
             .property_expression("item")
-            .chain_property::<gtk::TreeListRow>("item");
-        process.chain_property::<row::ProcessRow>(property).bind(
-            &label,
-            "label",
-            gtk::Widget::NONE,
-        );
+            .chain_property::<Place>("row");
+        let process = tree_row.chain_property::<gtk::TreeListRow>("item");
+        process
+            .chain_property::<row::ProcessRow>(property)
+            .bind(&label, "text", gtk::Widget::NONE);
         // The GPU column tells, on hover, what the process does on each card.
         if property == "gpu-text" {
             process
@@ -114,8 +159,7 @@ pub(super) fn add_column(columns: &gtk::ColumnView, spec: &'static Column) {
             .child(&cell)
             .indent_for_icon(false)
             .build();
-        item.property_expression("item")
-            .bind(&expander, "list-row", gtk::Widget::NONE);
+        tree_row.bind(&expander, "list-row", gtk::Widget::NONE);
         item.set_child(Some(&expander));
     });
     let expr = gtk::PropertyExpression::new(

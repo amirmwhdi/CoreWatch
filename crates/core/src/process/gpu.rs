@@ -27,9 +27,10 @@
 
 use crate::gpu::EngineClass;
 use crate::stamp::Stamp;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// Scans between two searches for GPU descriptors.
+/// Scans between two searches for GPU descriptors, in the processes that ran
+/// in between.
 pub const FIND_EVERY: u32 = 5;
 
 /// One GPU client's counters, by engine.
@@ -248,6 +249,9 @@ pub struct GpuTracker {
     /// (`renderD128`), from the last search.
     pub fds: HashMap<u32, Vec<(u32, String)>>,
     pub find_countdown: u32,
+    /// The processor time (ticks) each process had used when it was last
+    /// searched, by pid and start time.
+    searched: HashMap<(u32, u64), u64>,
     /// Last reading per process: pid and start time, so a reused pid does
     /// not inherit another process's counters.
     last: HashMap<(u32, u64), (Vec<ClientCounters>, Stamp)>,
@@ -258,7 +262,20 @@ impl GpuTracker {
     pub fn pause(&mut self) {
         self.fds.clear();
         self.last.clear();
+        self.search_all();
+    }
+
+    /// Search every process again at the next scan.
+    pub fn search_all(&mut self) {
+        self.searched.clear();
         self.find_countdown = 0;
+    }
+
+    /// Whether to search a process that has used `ticks` of processor time:
+    /// one that did not run since its last search opened nothing. Opening a
+    /// GPU takes many ticks. Counts as searched from here on.
+    pub fn is_due(&mut self, pid: u32, start: u64, ticks: u64) -> bool {
+        self.searched.insert((pid, start), ticks) != Some(ticks)
     }
 
     /// Record a reading of a process's clients and return what it did on
@@ -286,12 +303,14 @@ impl GpuTracker {
         usage_between(old, clients, wall_ns)
     }
 
-    /// Drop the readings of processes that are gone. `alive`: the start
-    /// time of every process still readable, by pid.
-    pub fn retain(&mut self, alive: &HashMap<u32, u64>) {
-        self.last
-            .retain(|(pid, start), _| alive.get(pid) == Some(start));
-        self.fds.retain(|pid, _| alive.contains_key(pid));
+    /// Drop what is kept of processes that are gone. `alive`: whether the
+    /// process of a pid and start time is still there and readable.
+    pub fn retain(&mut self, alive: impl Fn(u32, u64) -> bool) {
+        self.last.retain(|(pid, start), _| alive(*pid, *start));
+        self.searched.retain(|(pid, start), _| alive(*pid, *start));
+        // A reused pid has none of the old process's descriptors.
+        let searched: HashSet<u32> = self.searched.keys().map(|(pid, _)| *pid).collect();
+        self.fds.retain(|pid, _| searched.contains(pid));
     }
 }
 
