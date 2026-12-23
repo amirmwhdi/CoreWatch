@@ -1,6 +1,6 @@
 # Maintainer: Amirmahdi <https://github.com/amirmwhdi>
 pkgname=tuxvitals
-pkgver=0.7.0
+pkgver=0.8.0
 pkgrel=1
 pkgdesc='A modern system monitor for Linux'
 arch=('x86_64' 'aarch64')
@@ -19,7 +19,7 @@ options=('!debug' '!strip')
 checkdepends=('appstream' 'desktop-file-utils')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by the Release workflow once the tag is published.
-sha256sums=('5b66235e5572f61dd1edb9fc907b42e4c7afb478039048ed6cfce12127a9e7d3')
+sha256sums=('SKIP')
 
 prepare() {
   cd "TuxVitals-$pkgver"

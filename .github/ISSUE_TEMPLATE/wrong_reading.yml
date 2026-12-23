@@ -22,7 +22,7 @@ body:
     id: version
     attributes:
       label: Version, distribution and kernel
-      placeholder: TuxVitals 0.7.0, Arch Linux, kernel 6.18
+      placeholder: TuxVitals 0.8.0, Arch Linux, kernel 6.18
     validations:
       required: true
   - type: textarea

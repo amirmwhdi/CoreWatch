@@ -45,27 +45,27 @@
 
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/overview.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/overview.png</image>
       <caption>Every resource at a glance</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/processes.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/processes.png</image>
       <caption>Sort, search and end processes, with each app's download and upload speed</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/processor.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/processor.png</image>
       <caption>Total and per-core usage, frequency, power and temperature</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/graphics.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/graphics.png</image>
       <caption>Load, clocks, memory, temperature, power and fan of every graphics card</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/disks.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/disks.png</image>
       <caption>Activity, speeds, temperature and health of each drive</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.7.0/data/screenshots/light/network.png</image>
+      <image>https://raw.githubusercontent.com/amirmwhdi/TuxVitals/v0.8.0/data/screenshots/light/network.png</image>
       <caption>Download and upload speed per interface</caption>
     </screenshot>
   </screenshots>
@@ -108,6 +108,30 @@
   </branding>
 
   <releases>
+    <release version="0.8.0" date="2026-12-23">
+      <description>
+        <ul>
+          <li>A new name and logo: Corewatch is now TuxVitals. The packages replace the old ones and your settings move along; turn administrator access on again in Preferences</li>
+          <li>About half the processor time on the pages with graphs and in the process list, and a third of the memory on the first start</li>
+          <li>Graphs stop scrolling while the processor is busy, so TuxVitals stays light when the computer is not</li>
+          <li>The process list keeps its place while processes change order, and the selection stays on its process</li>
+          <li>Search processes by user, sort order that is remembered, and a menu for the columns in the toolbar</li>
+          <li>TuxVitals and the processes your desktop depends on are guarded against being ended by accident, and one that does not end can be stopped by force</li>
+          <li>Battery history over 6 hours, 24 hours or 7 days, with each charge and each time on battery</li>
+          <li>Sensors for voltages, currents, power, humidity and more, each named for what it measures</li>
+          <li>A drive or driver that does not answer leaves only its own page without data</li>
+          <li>The processor's real clock on Linux 6.14 and newer, and the power of Intel integrated graphics below one watt</li>
+          <li>ZFS pools, bridges, VPNs, virtual machines and several batteries or graphics cards are counted right</li>
+          <li>Graphs drawn over time: sleep and missed readings no longer distort them, and short spikes stay visible</li>
+          <li>One alert per app and per graphics card, and fewer false ones</li>
+          <li>Start at Login, Quit in the menu, and a window that opens at the size it was left</li>
+          <li>A laptop's sleeping graphics card is no longer woken by the sensors</li>
+          <li>Hardware copies for bug reports no longer hold serial numbers, addresses or your name</li>
+          <li>tuxvitals --check-readings compares every value with the system's own tools</li>
+          <li>Release files can be checked: gh attestation verify says which workflow built them, from which commit</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-01">
       <description>
         <ul>

@@ -1,6 +1,6 @@
 project(
   'tuxvitals',
-  version: '0.7.0',
+  version: '0.8.0',
   license: 'GPL-3.0-or-later',
   # Ubuntu 24.04 ships Meson 1.3.
   meson_version: '>= 1.3.0',

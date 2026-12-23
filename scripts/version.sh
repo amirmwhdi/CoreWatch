@@ -13,8 +13,8 @@
 # Debian changelog entry and the RPM changelog entry. <date> is YYYY-MM-DD,
 # today by default.
 #
-# After a bump: review `git diff`, commit as "release: <version>", tag
-# v<version> and push the tag. The Release workflow on GitHub builds and
+# After a bump: review `git diff`, commit as "release: <version>", merge it
+# through a pull request, tag v<version> and push the tag. The Release workflow on GitHub builds and
 # publishes the packages, then pushes a branch with the commit of the Flathub
 # manifest and the checksum of the PKGBUILD, to merge as a pull request.
 #
