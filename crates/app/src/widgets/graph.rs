@@ -17,17 +17,20 @@
 //! The line scrolls smoothly, as in GNOME System Monitor: the newest value
 //! enters just past the right edge and slides into view over one update
 //! interval, and a self-scaling graph eases to its new top. One timer serves
-//! every graph on screen and wakes only when a line has moved by a pixel, so
-//! the display's frame clock rests in between; the paths are built once per
-//! value and only moved from then on. "Smooth Graphs" in Preferences turns
-//! this off ([`set_smooth`]), and so do the system's power saver mode and its
-//! reduced motion setting while they are on ([`follow_power_saver`]).
+//! every graph on screen and wakes only when a line has moved by a pixel or
+//! more ([`series::scroll_step`]), so
+//! the display's frame clock rests in between; the lines are drawn once per
+//! value, into a picture, and only the picture moves from then on. "Smooth
+//! Graphs" in Preferences turns this off ([`set_smooth`]), and so do the
+//! system's power saver mode and its reduced motion setting while they are
+//! on ([`follow_power_saver`]), and a processor with no time to spare
+//! ([`follow_load`]).
 
 use super::series::{self, Point};
 use adw::prelude::*;
 use gio::prelude::PowerProfileMonitorExt;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, pango};
+use gtk::{cairo, gdk, glib, graphene, gsk, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -51,6 +54,10 @@ thread_local! {
     static POWER_SAVER: Cell<bool> = const { Cell::new(false) };
     /// The system asks for reduced motion: no scrolling either.
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+    /// The processor has other work: no scrolling either.
+    static OVERLOADED: Cell<bool> = const { Cell::new(false) };
+    /// How busy it has been lately, 0.0..=1.0.
+    static LOAD: Cell<f32> = const { Cell::new(0.0) };
     static POWER_MONITOR: RefCell<Option<gio::PowerProfileMonitor>> = const { RefCell::new(None) };
     /// Every live graph, so a new history length reaches them all.
     static GRAPHS: RefCell<Vec<glib::WeakRef<Graph>>> = const { RefCell::new(Vec::new()) };
@@ -88,10 +95,24 @@ pub fn follow_power_saver() {
     }
 }
 
-/// Graphs scroll: "Smooth Graphs" is on, and neither power saver mode nor
-/// reduced motion is.
+/// Stop scrolling while the whole processor is busy, `usage` being its share
+/// now: a system monitor is looked at just then, and leaves the time to those
+/// who need it. Scrolls again once there is clearly room.
+pub fn follow_load(usage: f32) {
+    // A short burst changes nothing.
+    let load = LOAD.with(Cell::get) * 0.7 + usage * 0.3;
+    LOAD.with(|l| l.set(load));
+    if let Some(now) = series::overload(OVERLOADED.with(Cell::get), load) {
+        change_scrolling(|| OVERLOADED.with(|o| o.set(now)));
+    }
+}
+
+/// Graphs scroll: "Smooth Graphs" is on, and nothing speaks against it.
 fn scrolling() -> bool {
-    SMOOTH.with(Cell::get) && !POWER_SAVER.with(Cell::get) && !REDUCED_MOTION.with(Cell::get)
+    SMOOTH.with(Cell::get)
+        && !POWER_SAVER.with(Cell::get)
+        && !REDUCED_MOTION.with(Cell::get)
+        && !OVERLOADED.with(Cell::get)
 }
 
 /// Make a `change` that may start or stop every graph's scrolling.
@@ -140,7 +161,7 @@ fn keep_moving() {
     }
 }
 
-/// Redraw the graphs whose line has moved a pixel, and come back when the
+/// Redraw the graphs whose line has moved a step, and come back when the
 /// next one will have. Ends when no graph is on screen or scrolling stops.
 fn move_after(wait: Duration) {
     glib::timeout_add_local_once(wait, || {
@@ -214,6 +235,38 @@ struct Paths {
     fill: gsk::Path,
     line: gsk::Path,
     second: Option<gsk::Path>,
+    /// The lines drawn, for as long as they only move.
+    picture: Option<Picture>,
+}
+
+/// The colors a graph's lines are drawn in.
+#[derive(Clone, Copy, PartialEq)]
+struct Colors {
+    line: gdk::RGBA,
+    fill: gdk::RGBA,
+    second: gdk::RGBA,
+}
+
+/// A graph's lines as a picture: moving it costs the graphics card next to
+/// nothing, while lines are drawn by the processor each time.
+struct Picture {
+    texture: gdk::Texture,
+    colors: Colors,
+    /// Device pixels per pixel.
+    scale: f64,
+    /// Where its left edge is, from the paths' x = 0.
+    left: f32,
+}
+
+/// The widest and highest picture; a graph beyond it draws its lines.
+const LARGEST_PICTURE: f64 = 8192.0;
+
+/// The small texts in a graph, laid out: the top's value and the time span.
+struct Captions {
+    texts: [String; 2],
+    /// The font settings they were laid out with.
+    serial: u32,
+    layouts: [pango::Layout; 2],
 }
 
 mod imp {
@@ -242,6 +295,7 @@ mod imp {
         /// Runs only while the top is on its way.
         pub easing: RefCell<Option<gtk::TickCallbackId>>,
         pub(super) paths: RefCell<Option<Paths>>,
+        pub(super) caption_layouts: RefCell<Option<Captions>>,
         /// StyleManager is global: its handlers must go when the graph does,
         /// or every removed disk block would leave two closures behind.
         pub style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
@@ -262,6 +316,7 @@ mod imp {
                 target: Cell::new(1.0),
                 easing: RefCell::default(),
                 paths: RefCell::default(),
+                caption_layouts: RefCell::default(),
                 style_handlers: RefCell::default(),
             }
         }
@@ -283,8 +338,8 @@ mod imp {
             self.obj().width() as f32 / SPAN.with(Cell::get) as f32
         }
 
-        /// Redraw if the line has moved. Returns the seconds it takes to
-        /// move by a pixel; `None` while there is nothing to move.
+        /// Redraw if the line has moved. Returns the seconds until it has
+        /// again; `None` while there is nothing to move.
         pub fn move_line(&self) -> Option<f32> {
             let obj = self.obj();
             if !obj.is_mapped() || obj.width() <= 0 {
@@ -300,11 +355,12 @@ mod imp {
             let newest = self.points.borrow().back().map_or(0, |p| p.t);
             // Everything has left on the left: nothing moves any more.
             let empty = newest < self.drawn_at.get() - SPAN.with(Cell::get);
-            // A little under a pixel: the timer wakes just about then.
-            if !empty && (right - self.drawn_at.get()) as f32 * scale >= 0.9 {
+            let step = series::scroll_step(scale * 1e6);
+            // A little under it: the timer wakes just about then.
+            if !empty && (right - self.drawn_at.get()) as f32 * scale >= step - 0.1 {
                 obj.queue_draw();
             }
-            Some(1.0 / (scale * 1e6))
+            Some(step / (scale * 1e6))
         }
 
         pub fn add(&self, value: f32, second: f32) {
@@ -428,7 +484,39 @@ mod imp {
                 fill,
                 line,
                 second: self.two_lines.get().then(|| draw(|p| p.second).0),
+                picture: None,
             })
+        }
+
+        /// The two captions, laid out again only when they or the font
+        /// changed.
+        fn caption_layouts(&self) -> [pango::Layout; 2] {
+            let top = match self.scale.get() {
+                Some(scale) => (scale.text)(self.target.get()),
+                None => String::from("100%"),
+            };
+            let texts = [top, span_text(SPAN.with(Cell::get))];
+            let serial = self.obj().pango_context().serial();
+            let mut kept = self.caption_layouts.borrow_mut();
+            if let Some(c) = kept
+                .as_ref()
+                .filter(|c| c.serial == serial && c.texts == texts)
+            {
+                return c.layouts.clone();
+            }
+            let layouts = texts.each_ref().map(|text| {
+                let layout = self.obj().create_pango_layout(Some(text));
+                let attrs = pango::AttrList::new();
+                attrs.insert(pango::AttrFloat::new_scale(0.8));
+                layout.set_attributes(Some(&attrs));
+                layout
+            });
+            *kept = Some(Captions {
+                texts,
+                serial,
+                layouts: layouts.clone(),
+            });
+            layouts
         }
 
         /// The top's value and the time span, small, at the left edge, each
@@ -439,21 +527,10 @@ mod imp {
             } else {
                 gdk::RGBA::new(1.0, 1.0, 1.0, 0.8)
             };
-            let top = match self.scale.get() {
-                Some(scale) => (scale.text)(self.target.get()),
-                None => String::from("100%"),
-            };
-            for (text, at_top) in [(top, true), (span_text(SPAN.with(Cell::get)), false)] {
-                let layout = self.obj().create_pango_layout(Some(&text));
-                let attrs = pango::AttrList::new();
-                attrs.insert(pango::AttrFloat::new_scale(0.8));
-                layout.set_attributes(Some(&attrs));
-                let y = if at_top {
-                    4.0
-                } else {
-                    height - layout.pixel_size().1 as f32 - 4.0
-                };
+            let [top, span] = self.caption_layouts();
+            for (layout, at_top) in [(top, true), (span, false)] {
                 let (w, h) = layout.pixel_size();
+                let y = if at_top { 4.0 } else { height - h as f32 - 4.0 };
                 let around = graphene::Rect::new(-4.0, -1.0, w as f32 + 8.0, h as f32 + 2.0);
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(10.0, y));
@@ -530,29 +607,135 @@ mod imp {
             {
                 *paths = self.build(w, h);
             }
-            if let Some(paths) = &*paths {
+            if let Some(paths) = &mut *paths {
                 let accent = accent_color(&*widget);
-                // Thinner in the small graphs of single cores.
-                let stroke = gsk::Stroke::new(if h < 60.0 { 1.6 } else { 2.4 });
-                stroke.set_line_cap(gsk::LineCap::Round);
-                stroke.set_line_join(gsk::LineJoin::Round);
+                let colors = Colors {
+                    line: accent,
+                    // A solid fill: GTK's push_clip only accepts a Rect, so a
+                    // gradient cannot be cut to the line.
+                    fill: gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), 0.25),
+                    second: faint(0.55),
+                };
                 let x = w - (right - paths.origin) as f32 * self.pixels_per_us();
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(x, 0.0));
-                // A solid fill: GTK's push_clip only accepts a Rect, so a
-                // gradient cannot be cut to the line.
-                let fill = gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), 0.25);
-                snapshot.append_fill(&paths.fill, gsk::FillRule::Winding, &fill);
-                snapshot.append_stroke(&paths.line, &stroke, &accent);
-                if let Some(second) = &paths.second {
-                    snapshot.append_stroke(second, &stroke, &faint(0.55));
+                // While the top moves, every frame has other lines.
+                let moves_only = scrolling() && self.easing.borrow().is_none();
+                if !moves_only || !paths.append_picture(snapshot, &*widget, x, &colors) {
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(x, 0.0));
+                    snapshot.append_fill(&paths.fill, gsk::FillRule::Winding, &colors.fill);
+                    let stroke = stroke_for(h);
+                    snapshot.append_stroke(&paths.line, &stroke, &colors.line);
+                    if let Some(second) = &paths.second {
+                        snapshot.append_stroke(second, &stroke, &colors.second);
+                    }
+                    snapshot.restore();
                 }
-                snapshot.restore();
             }
             if self.captions.get() {
                 self.draw_captions(snapshot, h, &faint(0.7));
             }
         }
+    }
+}
+
+/// The pen for a graph `height` pixels high: thinner in the small graphs of
+/// single cores.
+fn stroke_for(height: f32) -> gsk::Stroke {
+    let stroke = gsk::Stroke::new(if height < 60.0 { 1.6 } else { 2.4 });
+    stroke.set_line_cap(gsk::LineCap::Round);
+    stroke.set_line_join(gsk::LineJoin::Round);
+    stroke
+}
+
+impl Paths {
+    /// Draw the lines, with the paths' x = 0 at `x` in `widget`, as a
+    /// picture that is made once. `false`: draw them some other way.
+    fn append_picture(
+        &mut self,
+        snapshot: &gtk::Snapshot,
+        widget: &impl IsA<gtk::Widget>,
+        x: f32,
+        colors: &Colors,
+    ) -> bool {
+        let Some(native) = widget.native() else {
+            return false;
+        };
+        let scale = native.surface().map_or(1.0, |s| s.scale());
+        let fits = self
+            .picture
+            .as_ref()
+            .is_some_and(|p| p.scale == scale && p.colors == *colors);
+        if !fits {
+            self.picture = self.draw(scale, colors);
+        }
+        let Some(picture) = &self.picture else {
+            return false;
+        };
+        // On whole device pixels, or every line would be blurred.
+        let origin = widget
+            .compute_point(&native, &graphene::Point::zero())
+            .unwrap_or_else(graphene::Point::zero);
+        let (inset_x, inset_y) = native.surface_transform();
+        let snap = |at: f32, origin: f64| {
+            (((f64::from(at) + origin) * scale).round() / scale - origin) as f32
+        };
+        let (width, height) = (picture.texture.width(), picture.texture.height());
+        snapshot.append_texture(
+            &picture.texture,
+            &graphene::Rect::new(
+                snap(x + picture.left, f64::from(origin.x()) + inset_x),
+                snap(0.0, f64::from(origin.y()) + inset_y),
+                (f64::from(width) / scale) as f32,
+                (f64::from(height) / scale) as f32,
+            ),
+        );
+        true
+    }
+
+    /// The lines as a picture, at `scale` device pixels per pixel.
+    fn draw(&self, scale: f64, colors: &Colors) -> Option<Picture> {
+        let stroke = stroke_for(self.height);
+        // Without a line there is nothing to draw; the graph is empty.
+        let bounds = self.line.stroke_bounds(&stroke)?;
+        let left = bounds.x().floor();
+        let width = (f64::from(bounds.x() + bounds.width() - left) * scale).ceil();
+        let height = (f64::from(self.height) * scale).ceil();
+        let size = 1.0..=LARGEST_PICTURE;
+        if !size.contains(&width) || !size.contains(&height) {
+            return None;
+        }
+        let (width, height) = (width as i32, height as i32);
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
+        {
+            let cr = cairo::Context::new(&surface).ok()?;
+            cr.scale(scale, scale);
+            cr.translate(-f64::from(left), 0.0);
+            cr.set_source_color(&colors.fill);
+            self.fill.to_cairo(&cr);
+            cr.fill().ok()?;
+            stroke.to_cairo(&cr);
+            let second = self.second.as_ref().map(|line| (line, &colors.second));
+            for (line, color) in [(&self.line, &colors.line)].into_iter().chain(second) {
+                cr.set_source_color(color);
+                line.to_cairo(&cr);
+                cr.stroke().ok()?;
+            }
+        }
+        let stride = usize::try_from(surface.stride()).ok()?;
+        let pixels = glib::Bytes::from(&*surface.data().ok()?);
+        // Cairo's pixels are numbers in the machine's byte order.
+        let format = if cfg!(target_endian = "little") {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::A8r8g8b8Premultiplied
+        };
+        let texture = gdk::MemoryTexture::new(width, height, format, &pixels, stride);
+        Some(Picture {
+            texture: texture.upcast(),
+            colors: *colors,
+            scale,
+            left,
+        })
     }
 }
 
