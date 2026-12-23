@@ -6,7 +6,7 @@ members = ["crates/core", "crates/app", "crates/daemon"]
 default-members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 # What the GTK bindings need; CI builds with it.
 rust-version = "1.92"

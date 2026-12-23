@@ -51,7 +51,7 @@ are working, how warm everything is, and which apps are behind it.
 It follows your light or dark style and your accent color, and fits a
 phone-sized window as well as a large monitor.
 
-> **Status: 0.7, preview.** TuxVitals is young and changing quickly. Bug
+> **Status: 0.8, preview.** TuxVitals is young and changing quickly. Bug
 > reports and ideas are very welcome in
 > [Issues](https://github.com/amirmwhdi/TuxVitals/issues).
 
@@ -319,8 +319,7 @@ with vendored crates (`scripts/vendored-tarball.sh`).
 
 TuxVitals was called Corewatch up to version 0.7. The `.deb`, `.rpm` and Arch
 packages replace the old one, and your settings are taken over at the first
-start. Until the first release under the new name is out, the downloads of 0.7
-still say `corewatch`. If you had Administrator Access on, turn it on again in Preferences:
+start. If you had Administrator Access on, turn it on again in Preferences:
 the system service has a new name too. The Flatpak and the AppImage are
 separate programs under the new name; remove the old one yourself.
 
@@ -517,13 +516,13 @@ entries. When the program looks different than before, take the screenshots agai
 `scripts/screenshots/take.sh` runs it on a made-up computer, away from your
 desktop, and replaces the pictures in `data/screenshots`.
 
-Then commit `release: <version>`, tag `v<version>` and push the
-tag:
+Then commit `release: <version>` on a branch and open a pull request: `main`
+takes only what passed CI. Once it is merged, tag the merge and push the tag:
 
 ```sh
-git commit -am "release: 0.7.0"
-git tag v0.7.0
-git push && git push origin v0.7.0
+git switch main && git pull
+git tag v0.8.0
+git push origin v0.8.0
 ```
 
 The Release workflow (`.github/workflows/release.yml`) then runs the CI
@@ -534,8 +533,8 @@ them as a GitHub release with a `SHA256SUMS` and an attestation of where they
 were built, and pushes a branch with the tag's commit in the Flathub manifest
 and its checksum in the PKGBUILD. Two steps are left for you, and the run's
 summary links to them: open and merge the pull request of that branch, and
-update the Flathub repository (`packaging/flathub/README.md`). The packages of any other CI run are kept
-with it for three days, to try them.
+update the Flathub repository (`packaging/flathub/README.md`). The packages of
+any other CI run are kept with it for three days, to try them.
 
 ## License
 

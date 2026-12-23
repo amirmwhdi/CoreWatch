@@ -1,5 +1,5 @@
 Name:           tuxvitals
-Version:        0.7.0
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        A modern system monitor for Linux
 # TuxVitals itself, and the crates linked in (THIRD-PARTY-LICENSES).
@@ -80,6 +80,26 @@ export CARGO_NET_OFFLINE=true
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.amirmwhdi.TuxVitals-symbolic.svg
 
 %changelog
+* Wed Dec 23 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.8.0-1
+- A new name and logo: Corewatch is now TuxVitals. The packages replace the old ones and your settings move along; turn administrator access on again in Preferences
+- About half the processor time on the pages with graphs and in the process list, and a third of the memory on the first start
+- Graphs stop scrolling while the processor is busy, so TuxVitals stays light when the computer is not
+- The process list keeps its place while processes change order, and the selection stays on its process
+- Search processes by user, sort order that is remembered, and a menu for the columns in the toolbar
+- TuxVitals and the processes your desktop depends on are guarded against being ended by accident, and one that does not end can be stopped by force
+- Battery history over 6 hours, 24 hours or 7 days, with each charge and each time on battery
+- Sensors for voltages, currents, power, humidity and more, each named for what it measures
+- A drive or driver that does not answer leaves only its own page without data
+- The processor's real clock on Linux 6.14 and newer, and the power of Intel integrated graphics below one watt
+- ZFS pools, bridges, VPNs, virtual machines and several batteries or graphics cards are counted right
+- Graphs drawn over time: sleep and missed readings no longer distort them, and short spikes stay visible
+- One alert per app and per graphics card, and fewer false ones
+- Start at Login, Quit in the menu, and a window that opens at the size it was left
+- A laptop's sleeping graphics card is no longer woken by the sensors
+- Hardware copies for bug reports no longer hold serial numbers, addresses or your name
+- tuxvitals --check-readings compares every value with the system's own tools
+- Release files can be checked: gh attestation verify says which workflow built them, from which commit
+
 * Tue Dec 01 2026 Amirmahdi <amirmwhdi@users.noreply.github.com> - 0.7.0-1
 - A page for every graphics card, with load per engine, memory, clocks, temperatures, fans and power, for AMD, Intel, NVIDIA, nouveau and ARM GPUs
 - Graphics card usage and memory per process, and a warning for each card

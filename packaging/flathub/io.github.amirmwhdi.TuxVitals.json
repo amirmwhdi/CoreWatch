@@ -59,8 +59,8 @@
         {
           "type": "git",
           "url": "https://github.com/amirmwhdi/TuxVitals.git",
-          "tag": "v0.7.0",
-          "commit": "b63fb9761638ce1ae57b9906a521abdb410b684c"
+          "tag": "v0.8.0",
+          "commit": "FILL-IN-AFTER-TAGGING"
         },
         "cargo-sources.json"
       ]
